@@ -1,0 +1,22 @@
+package com.skillcircle.platform
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.ImageBitmap
+
+expect object AppStorage {
+    fun getString(key: String, default: String = ""): String
+    fun putString(key: String, value: String)
+    fun getBoolean(key: String, default: Boolean = false): Boolean
+    fun putBoolean(key: String, value: Boolean)
+    fun getInt(key: String, default: Int = 0): Int
+    fun putInt(key: String, value: Int)
+    fun clearAll()
+}
+
+@Composable
+expect fun PlatformBackHandler(enabled: Boolean = true, onBack: () -> Unit)
+
+@Composable
+expect fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, String) -> Unit): () -> Unit
+
+expect fun currentTimestampLabel(): String

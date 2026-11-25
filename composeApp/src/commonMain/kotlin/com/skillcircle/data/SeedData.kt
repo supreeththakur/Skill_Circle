@@ -1,0 +1,590 @@
+package com.skillcircle.data
+
+import com.skillcircle.model.ChatMessage
+import com.skillcircle.model.ChatThread
+import com.skillcircle.model.CommunityGroup
+import com.skillcircle.model.Course
+import com.skillcircle.model.ExploreArticle
+import com.skillcircle.model.HistoryItem
+import com.skillcircle.model.MembershipPlan
+import com.skillcircle.model.Mentor
+import com.skillcircle.model.ScheduleInviteState
+import com.skillcircle.model.ScheduledClass
+import com.skillcircle.model.SwapEntry
+import com.skillcircle.model.SwapStatus
+import com.skillcircle.resources.Res
+import com.skillcircle.resources.article_books
+import com.skillcircle.resources.article_internships
+import com.skillcircle.resources.avatar_3d_blonde
+import com.skillcircle.resources.avatar_3d_bun
+import com.skillcircle.resources.avatar_3d_curly
+import com.skillcircle.resources.avatar_3d_hijab
+import com.skillcircle.resources.avatar_designer_1
+import com.skillcircle.resources.avatar_designer_2
+import com.skillcircle.resources.avatar_designer_3
+import com.skillcircle.resources.avatar_designer_4
+import com.skillcircle.resources.avatar_designer_5
+import com.skillcircle.resources.avatar_designer_6
+import com.skillcircle.resources.avatar_designer_7
+import com.skillcircle.resources.avatar_designer_8
+import com.skillcircle.resources.avatar_elvin
+import com.skillcircle.resources.avatar_group_1
+import com.skillcircle.resources.avatar_group_2
+import com.skillcircle.resources.avatar_group_3
+import com.skillcircle.resources.avatar_james
+import com.skillcircle.resources.avatar_jessamine
+import com.skillcircle.resources.avatar_marcus
+import com.skillcircle.resources.avatar_neha
+import com.skillcircle.resources.avatar_olivia
+import com.skillcircle.resources.avatar_robbie
+import com.skillcircle.resources.avatar_teams_sc
+import com.skillcircle.resources.course_ux_designer
+import org.jetbrains.compose.resources.DrawableResource
+
+object SeedData {
+
+    val occupations = listOf(
+        "Musician",
+        "Graphic Designer",
+        "UI/UX Designer",
+        "Fitness Coach",
+        "Dancer",
+        "Coder / Software Engineer",
+        "Stock Trader",
+        "Photographer",
+        "Content Creator"
+    )
+
+    val communityCategories = listOf(
+        "MUSICIAN",
+        "GRAPHIC DESIGNER",
+        "FITNESS COACH",
+        "DANCER",
+        "CODER"
+    )
+
+    val timingOptions = listOf(
+        "9:00 - 11:00 am",
+        "11:30 am - 1:30 pm",
+        "4:00 - 6:00 pm",
+        "6:30 - 8:30 pm",
+        "8:30 - 10:00 pm"
+    )
+
+    val languageOptions = listOf(
+        "English",
+        "Hindi",
+        "Spanish",
+        "French",
+        "German",
+        "Japanese"
+    )
+
+    val presetAvatars: List<Pair<String, DrawableResource>> = listOf(
+        "Classic Portrait" to Res.drawable.avatar_robbie,
+        "Studio Musician" to Res.drawable.avatar_james,
+        "Creative Pro" to Res.drawable.avatar_neha,
+        "3D Avatar Peach" to Res.drawable.avatar_3d_bun,
+        "3D Avatar Curly" to Res.drawable.avatar_3d_curly,
+        "3D Avatar Studio" to Res.drawable.avatar_3d_hijab,
+        "3D Avatar Blonde" to Res.drawable.avatar_3d_blonde
+    )
+
+    val mentors: List<Mentor> = listOf(
+        Mentor(
+            id = "james_smith",
+            name = "James Smith",
+            role = "Musician",
+            rating = 4.6f,
+            experienceYears = 5,
+            likesLabel = "5K+",
+            swapsLabel = "60+",
+            reviewsCount = 128,
+            avatar = Res.drawable.avatar_james,
+            phone = "030-29843-74598",
+            email = "james.smith@skillcircle.app",
+            linkedInUrl = "https://www.linkedin.com/feed/",
+            description = "I am a highly skilled and passionate musician with over 5 years of experience in the music industry. With a strong background in composing and producing, I have successfully created captivating melodies and arrangements across various genres. My ability to connect with audiences through my music has earned me a solid reputation and a consistent 4.6/5 rating.",
+            achievements = listOf(
+                "Released two successful albums that garnered positive reviews and substantial airplay",
+                "Awarded \"Best Original Soundtrack\" at the XYZ Film Festival for my composition in the film \"Dreamscape\"",
+                "Collaborated with renowned artists and musicians, broadening my musical horizons."
+            ),
+            categoryTags = listOf("Musician", "Producer", "Guitar", "Audio")
+        ),
+        Mentor(
+            id = "robbie_harrison",
+            name = "Robbie Harrison",
+            role = "Musician",
+            rating = 4.8f,
+            experienceYears = 8,
+            likesLabel = "3K+",
+            swapsLabel = "65+",
+            reviewsCount = 146,
+            avatar = Res.drawable.avatar_robbie,
+            phone = "030-29843-74598",
+            email = "robbie.harrison@skillcircle.app",
+            linkedInUrl = "https://www.linkedin.com/feed/",
+            description = "I am a highly skilled and passionate musician with over 8 years of experience in the music industry. With a strong background in composing and producing, I have successfully created captivating melodies and arrangements across various genres. My ability to connect with audiences through my music has earned me a solid reputation and a consistent 4/5 rating.",
+            achievements = listOf(
+                "Released two successful albums that garnered positive reviews and substantial airplay",
+                "Awarded \"Best Original Soundtrack\" at the XYZ Film Festival for my composition in the film \"Dreamscape\"",
+                "Collaborated with renowned artists and musicians, broadening my musical horizons."
+            ),
+            categoryTags = listOf("Musician", "Acoustic", "Songwriting", "Vocals")
+        ),
+        Mentor(
+            id = "elvin_bond",
+            name = "Elvin Bond",
+            role = "Musician",
+            rating = 4.5f,
+            experienceYears = 4,
+            likesLabel = "4K+",
+            swapsLabel = "50+",
+            reviewsCount = 151,
+            avatar = Res.drawable.avatar_elvin,
+            phone = "041-88210-19204",
+            email = "elvin.bond@skillcircle.app",
+            linkedInUrl = "https://www.linkedin.com/feed/",
+            description = "Session guitarist and live sound engineer specializing in fingerstyle acoustic arrangements, music theory coaching, and home studio mixing workflows.",
+            achievements = listOf(
+                "Performed over 120 live acoustic sets across Europe and North America",
+                "Mentored 45+ beginner guitarists in chord progressions and rhythm timing",
+                "Published an open-source ear-training progression workbook"
+            ),
+            categoryTags = listOf("Musician", "Guitar", "Mixing")
+        ),
+        Mentor(
+            id = "neha_mayumi",
+            name = "Neha Mayumi",
+            role = "Musician",
+            rating = 4.9f,
+            experienceYears = 6,
+            likesLabel = "7K+",
+            swapsLabel = "70+",
+            reviewsCount = 228,
+            avatar = Res.drawable.avatar_neha,
+            phone = "022-48120-93411",
+            email = "neha.mayumi@skillcircle.app",
+            linkedInUrl = "https://www.linkedin.com/feed/",
+            description = "Classical pianist and electronic music composer blending orchestral harmony with modern synth production. Always excited to swap piano sessions for UI design or coding skills.",
+            achievements = listOf(
+                "Featured composer at Indie Sound Showcase 2024",
+                "Coached 80+ students in piano sight-reading and Ableton Live",
+                "Produced score for 4 award-nominated short documentaries"
+            ),
+            categoryTags = listOf("Musician", "Piano", "Synth", "Composition")
+        ),
+        Mentor(
+            id = "jessamine_mumtaz",
+            name = "Jessamine Mumtaz",
+            role = "Designer",
+            rating = 4.7f,
+            experienceYears = 4,
+            likesLabel = "258",
+            swapsLabel = "23",
+            reviewsCount = 19,
+            avatar = Res.drawable.avatar_jessamine,
+            phone = "055-31209-44108",
+            email = "jessamine.mumtaz@skillcircle.app",
+            linkedInUrl = "https://www.linkedin.com/feed/",
+            description = "Product and brand graphic designer crafting cohesive design systems, mobile prototypes, and expressive editorial typography.",
+            achievements = listOf(
+                "Led UI/UX redesign for 3 consumer mobile apps exceeding 250K downloads",
+                "Speaker at Community Design Jam on accessible color contrast",
+                "Published 15+ Figma UI kits used across SkillCircle design circles"
+            ),
+            categoryTags = listOf("Graphic Designer", "Designer", "Figma", "UI/UX")
+        ),
+        Mentor(
+            id = "marcus_vance",
+            name = "Marcus Vance",
+            role = "Stock Trader",
+            rating = 4.6f,
+            experienceYears = 5,
+            likesLabel = "500+",
+            swapsLabel = "41",
+            reviewsCount = 200,
+            avatar = Res.drawable.avatar_marcus,
+            phone = "031-90412-55821",
+            email = "marcus.vance@skillcircle.app",
+            linkedInUrl = "https://www.linkedin.com/feed/",
+            description = "Quantitative market analyst and swing-trading educator teaching risk management, portfolio allocation, and financial modeling fundamentals.",
+            achievements = listOf(
+                "Conducted 60+ peer workshops on portfolio diversification",
+                "Built algorithmic backtesting spreadsheets for beginner investors",
+                "Top-rated SkillCircle mentor for finance & analytical thinking"
+            ),
+            categoryTags = listOf("Stock Trader", "Finance", "Coder")
+        ),
+        Mentor(
+            id = "aria_lin",
+            name = "Aria Lin",
+            role = "Coder",
+            rating = 4.9f,
+            experienceYears = 7,
+            likesLabel = "6K+",
+            swapsLabel = "82+",
+            reviewsCount = 194,
+            avatar = Res.drawable.avatar_designer_7,
+            phone = "044-77123-88201",
+            email = "aria.lin@skillcircle.app",
+            linkedInUrl = "https://www.linkedin.com/feed/",
+            description = "Kotlin Multiplatform & Swift mobile architect passionate about teaching clean app architecture, Jetpack Compose, and cross-platform UI polish.",
+            achievements = listOf(
+                "Shipped 6 Android & iOS apps using Kotlin Multiplatform",
+                "Mentored 50+ developers in state management and testing",
+                "Author of weekly mobile architecture breakdowns"
+            ),
+            categoryTags = listOf("Coder", "Kotlin", "Android", "iOS")
+        ),
+        Mentor(
+            id = "devon_cross",
+            name = "Devon Cross",
+            role = "Fitness Coach",
+            rating = 4.8f,
+            experienceYears = 6,
+            likesLabel = "3.4K",
+            swapsLabel = "48+",
+            reviewsCount = 112,
+            avatar = Res.drawable.avatar_designer_6,
+            phone = "029-44109-66712",
+            email = "devon.cross@skillcircle.app",
+            linkedInUrl = "https://www.linkedin.com/feed/",
+            description = "Certified strength & mobility coach helping busy creators and engineers build sustainable posture, core endurance, and home workout routines.",
+            achievements = listOf(
+                "NASM Certified Personal Trainer with 6 years of coaching",
+                "Designed desk-recovery mobility programs for 100+ tech workers",
+                "Completed 5 marathons and 2 half-Ironman events"
+            ),
+            categoryTags = listOf("Fitness Coach", "Mobility", "Strength")
+        ),
+        Mentor(
+            id = "maya_santos",
+            name = "Maya Santos",
+            role = "Dancer",
+            rating = 4.8f,
+            experienceYears = 5,
+            likesLabel = "4.2K",
+            swapsLabel = "54+",
+            reviewsCount = 134,
+            avatar = Res.drawable.avatar_designer_8,
+            phone = "019-55201-77102",
+            email = "maya.santos@skillcircle.app",
+            linkedInUrl = "https://www.linkedin.com/feed/",
+            description = "Contemporary choreographer and hip-hop instructor teaching rhythm, stage confidence, and expressive movement routines for all skill levels.",
+            achievements = listOf(
+                "Lead choreographer for Urban Fusion Dance Collective",
+                "Taught 200+ beginner-friendly live and virtual dance swaps",
+                "Finalist at National Contemporary Movement Showcase"
+            ),
+            categoryTags = listOf("Dancer", "Choreography", "Rhythm")
+        )
+    )
+
+    val courses: List<Course> = listOf(
+        Course(
+            id = "ux_design_figma",
+            title = "Learn UI/UX Design , Figma and Prototyping",
+            instructor = "Brad Frost",
+            studentsLabel = "21,390 students",
+            durationLabel = "10 h 26m",
+            thumbnail = Res.drawable.course_ux_designer,
+            category = "Design",
+            summary = "Master atomic design principles, responsive auto-layout grids, component libraries, and interactive mobile prototyping in Figma from scratch.",
+            lessons = listOf(
+                "1. Foundations of Atomic Design Systems",
+                "2. Wireframing Mobile Flows & Hierarchy",
+                "3. Auto-Layout & Reusable Component Variants",
+                "4. Micro-Interactions & Clickable Prototypes"
+            )
+        ),
+        Course(
+            id = "music_production_basics",
+            title = "Acoustic Composition & Studio Mixing Essentials",
+            instructor = "Robbie Harrison",
+            studentsLabel = "14,820 students",
+            durationLabel = "6 h 45m",
+            thumbnail = Res.drawable.article_books,
+            category = "Music",
+            summary = "Learn chord voicings, multi-track acoustic recording, EQ balancing, and mastering tracks for streaming platforms.",
+            lessons = listOf(
+                "1. Building Emotional Chord Progressions",
+                "2. Clean Vocal & Guitar Mic Placement",
+                "3. Mixing Depth, Compression & Reverb"
+            )
+        ),
+        Course(
+            id = "kmp_mobile_craft",
+            title = "Cross-Platform Mobile UI with Kotlin & Compose",
+            instructor = "Aria Lin",
+            studentsLabel = "11,540 students",
+            durationLabel = "8 h 15m",
+            thumbnail = Res.drawable.article_internships,
+            category = "Coding",
+            summary = "Share one clean Kotlin codebase across Android and iOS using Compose Multiplatform, state holders, and native platform integrations.",
+            lessons = listOf(
+                "1. Kotlin Multiplatform Shared Architecture",
+                "2. Adaptive Material & iOS Gestures",
+                "3. Packaging and Running on iPhone & Android"
+            )
+        )
+    )
+
+    val articles: List<ExploreArticle> = listOf(
+        ExploreArticle(
+            id = "top_10_courses",
+            title = "Top 10 Best course for 2023",
+            excerpt = "Finding a good job can be a real hassle. Especially with the competition around, it gets comparatively difficult to choose the right job for you...",
+            fullBody = "Finding a good job or meaningful creative path can feel overwhelming, especially with fast-changing industries. SkillCircle helps you accelerate your career by trading real hands-on mentorship directly with peers.\n\nOur curated top 10 learning tracks cover UI/UX Prototyping, Kotlin Mobile Development, Music Production, Brand Identity, Financial Literacy, and Strength Coaching.\n\nPick any mentor in Explore, tap Swap to propose an exchange, and schedule your first 1-on-1 session directly from Messaging.",
+            authorName = "Olivia",
+            authorAvatar = Res.drawable.avatar_olivia,
+            coverImage = Res.drawable.article_books,
+            isFeatured = true
+        ),
+        ExploreArticle(
+            id = "internships_platform",
+            title = "Internships Platform",
+            excerpt = "Undergraduate/postgraduate students or research scholars enrolled in recognized universities/institutions in India and abroad can apply for the NITI Aayog Internship Scheme. They will work closely with NITI's verticals/divisions/cells....",
+            fullBody = "Undergraduate, postgraduate, and research scholars across disciplines can leverage structured internship schemes to gain real-world policy, technology, and design exposure.\n\nPair your academic applications with peer portfolio reviews and mock interviews on SkillCircle so your submissions stand out.",
+            authorName = "SkillCircle Editorial",
+            authorAvatar = null,
+            coverImage = Res.drawable.article_internships,
+            isFeatured = false
+        )
+    )
+
+    val communities: List<CommunityGroup> = listOf(
+        CommunityGroup(
+            id = "graphic_era",
+            name = "Graphic Era",
+            category = "GRAPHIC DESIGNER",
+            description = "Unleash your creativity and join our vibrant community of graphic designers, where ideas ignite and talents flourish",
+            memberCountLabel = "80+",
+            badgeCountLabel = "50+",
+            memberAvatars = listOf(Res.drawable.avatar_group_1, Res.drawable.avatar_designer_2, Res.drawable.avatar_designer_5)
+        ),
+        CommunityGroup(
+            id = "design_connect",
+            name = "DesignConnect",
+            category = "GRAPHIC DESIGNER",
+            description = "Unleash your artistic genius within a thriving community of graphic designers, where inspiration flows and collaborations thrive",
+            memberCountLabel = "120+",
+            badgeCountLabel = null,
+            memberAvatars = listOf(Res.drawable.avatar_designer_1, Res.drawable.avatar_designer_7, Res.drawable.avatar_designer_4)
+        ),
+        CommunityGroup(
+            id = "pixel_pulse",
+            name = "PixelPulse",
+            category = "GRAPHIC DESIGNER",
+            description = "Unleash your artistic genius within a thriving community of graphic designers, where inspiration flows and collaborations thrive",
+            memberCountLabel = "95+",
+            badgeCountLabel = "50+",
+            memberAvatars = listOf(Res.drawable.avatar_designer_3, Res.drawable.avatar_designer_6, Res.drawable.avatar_designer_2)
+        ),
+        CommunityGroup(
+            id = "chord_craft",
+            name = "ChordCraft Circle",
+            category = "MUSICIAN",
+            description = "Connect with session musicians, songwriters, and audio producers to trade arrangement feedback and live jam sessions",
+            memberCountLabel = "140+",
+            badgeCountLabel = "80+",
+            memberAvatars = listOf(Res.drawable.avatar_robbie, Res.drawable.avatar_james, Res.drawable.avatar_neha)
+        ),
+        CommunityGroup(
+            id = "sound_forge",
+            name = "SoundForge",
+            category = "MUSICIAN",
+            description = "Weekly melody swaps, vocal production critiques, and collaborative acoustic recordings across genres",
+            memberCountLabel = "65+",
+            badgeCountLabel = null,
+            memberAvatars = listOf(Res.drawable.avatar_elvin, Res.drawable.avatar_group_3, Res.drawable.avatar_robbie)
+        ),
+        CommunityGroup(
+            id = "core_vibe",
+            name = "CoreVibe Athletics",
+            category = "FITNESS COACH",
+            description = "Swap personalized mobility routines, strength programming, and mindful recovery habits with certified coaches",
+            memberCountLabel = "70+",
+            badgeCountLabel = "40+",
+            memberAvatars = listOf(Res.drawable.avatar_designer_6, Res.drawable.avatar_group_1, Res.drawable.avatar_group_2)
+        ),
+        CommunityGroup(
+            id = "rhythm_pulse",
+            name = "RhythmPulse Studio",
+            category = "DANCER",
+            description = "Share choreography breakdowns, footwork drills, and rhythm workshops in an encouraging peer studio",
+            memberCountLabel = "90+",
+            badgeCountLabel = "50+",
+            memberAvatars = listOf(Res.drawable.avatar_designer_8, Res.drawable.avatar_designer_5, Res.drawable.avatar_group_3)
+        ),
+        CommunityGroup(
+            id = "kotlin_guild",
+            name = "CodeCraft Guild",
+            category = "CODER",
+            description = "Trade Kotlin Multiplatform, Compose UI, backend APIs, and code review sessions with fellow builders",
+            memberCountLabel = "210+",
+            badgeCountLabel = "99+",
+            memberAvatars = listOf(Res.drawable.avatar_designer_7, Res.drawable.avatar_marcus, Res.drawable.avatar_designer_1)
+        )
+    )
+
+    val initialSwaps: List<SwapEntry> = listOf(
+        SwapEntry(
+            id = "swap_send_robbie",
+            mentorId = "robbie_harrison",
+            isSentByMe = true,
+            status = SwapStatus.ACCEPTED
+        ),
+        SwapEntry(
+            id = "swap_send_james",
+            mentorId = "james_smith",
+            isSentByMe = true,
+            status = SwapStatus.DECLINED
+        ),
+        SwapEntry(
+            id = "swap_recv_robbie",
+            mentorId = "robbie_harrison",
+            isSentByMe = false,
+            status = SwapStatus.SEEN
+        ),
+        SwapEntry(
+            id = "swap_recv_jessamine",
+            mentorId = "jessamine_mumtaz",
+            isSentByMe = false,
+            status = SwapStatus.PENDING
+        ),
+        SwapEntry(
+            id = "swap_recv_marcus",
+            mentorId = "marcus_vance",
+            isSentByMe = false,
+            status = SwapStatus.PENDING
+        )
+    )
+
+    val initialThreads: List<ChatThread> = listOf(
+        ChatThread(
+            id = "thread_robbie",
+            mentorId = "robbie_harrison",
+            title = "Robbie Harrison",
+            subtitlePreview = "Hey there! We're thrilled to have you join ...",
+            timeLabel = "12:05",
+            avatar = Res.drawable.avatar_robbie,
+            isOnline = true,
+            hasUnread = true,
+            messages = listOf(
+                ChatMessage(
+                    id = "m_welcome",
+                    senderIsMe = false,
+                    text = "Welcome to SkillCircle! Hey there! We're thrilled to have you join our vibrant community of skill enthusiasts and learners. SkillCircle is your go-to platform for unleashing your potential and connecting with others who are eager to share their expertise.\n\nWith SkillCircle, you have the unique opportunity to learn new skills while also sharing your own knowledge. Whether you're a master pianist looking to learn pottery or a budding photographer seeking coding lessons, we've got you covered!\n\nOur platform is all about personalized learning experiences. You can customize your classes based on your preferences, learning style, and schedule. Want to learn guitar in the evenings? Or perhaps you'd like to dive into graphic design during your lunch break? We've got instructors who can match your needs and availability.\n\nSo, what are you waiting for? Discover a world of limitless possibilities and embark on your skill-swapping journey with SkillCircle. Connect with like-minded individuals, expand your skillset, and foster meaningful connections along the way.\n\nRemember, the more you engage, the more you gain. Embrace the power of skills and let SkillCircle be your guiding light. Get ready to swap, share, and soar to new heights!\n\nHappy SkillSwapping,\nThe SkillCircle Team",
+                    timestamp = "12:00",
+                    isWelcomeBanner = true
+                ),
+                ChatMessage(
+                    id = "m_robbie_hi",
+                    senderIsMe = false,
+                    text = "Hi",
+                    timestamp = "12:04"
+                ),
+                ChatMessage(
+                    id = "m_schedule_invite",
+                    senderIsMe = true,
+                    text = "Let's find a mutually convenient time to schedule our class and make the most of our shared skills!",
+                    timestamp = "12:05",
+                    scheduleInviteState = ScheduleInviteState.PENDING_TAP
+                )
+            )
+        ),
+        ChatThread(
+            id = "thread_teams_sc",
+            mentorId = null,
+            title = "Teams of SC",
+            subtitlePreview = "Hey there! We're thrilled to have you join ...",
+            timeLabel = "12:01",
+            avatar = Res.drawable.avatar_teams_sc,
+            isOnline = true,
+            hasUnread = true,
+            messages = listOf(
+                ChatMessage(
+                    id = "m_sc_welcome",
+                    senderIsMe = false,
+                    text = "Welcome to SkillCircle! Tap any mentor profile to send a swap request, join communities matching your craft, or schedule your upcoming skill-sharing sessions directly inside the Time Table.",
+                    timestamp = "12:01",
+                    isWelcomeBanner = true
+                )
+            )
+        )
+    )
+
+    val initialScheduledClasses: List<ScheduledClass> = listOf(
+        ScheduledClass(
+            id = "class_1",
+            monthName = "July",
+            dayOfMonth = 1,
+            year = 2023,
+            timingLabel = "4:00 - 6:00 pm",
+            totalDays = 30,
+            gapDays = 1,
+            note = "Kindly consider accepting the proposed time for the class, as it aligns with my availability and would be convenient for both of us.",
+            partnerName = "Robbie Harrison",
+            topic = "Acoustic Composition & Songwriting Swap"
+        ),
+        ScheduledClass(
+            id = "class_2",
+            monthName = "July",
+            dayOfMonth = 31,
+            year = 2023,
+            timingLabel = "4:00 - 6:00 pm",
+            totalDays = 30,
+            gapDays = 1,
+            note = "Follow-up melody & arrangement workshop.",
+            partnerName = "Robbie Harrison",
+            topic = "Chord Voicing & Production Critique"
+        )
+    )
+
+    val initialHistory: List<HistoryItem> = listOf(
+        HistoryItem(
+            id = "hist_1",
+            title = "Swap Accepted with Robbie Harrison",
+            subtitle = "Musician • 8year+ experience",
+            dateLabel = "Today, 12:05 PM",
+            statusLabel = "Active"
+        ),
+        HistoryItem(
+            id = "hist_2",
+            title = "Completed Lesson: UI/UX & Figma Basics",
+            subtitle = "Brad Frost • Free Learning",
+            dateLabel = "Yesterday",
+            statusLabel = "Completed"
+        ),
+        HistoryItem(
+            id = "hist_3",
+            title = "Swap Request Sent to James Smith",
+            subtitle = "Musician • Acoustic & Composition",
+            dateLabel = "2 days ago",
+            statusLabel = "Seen"
+        )
+    )
+
+    val membershipPlans: List<MembershipPlan> = listOf(
+        MembershipPlan(
+            id = "plan_12m",
+            months = 12,
+            pricePerMonth = "$6.00/mt",
+            saveBadge = "Save 66%"
+        ),
+        MembershipPlan(
+            id = "plan_3m",
+            months = 3,
+            pricePerMonth = "$9.00/mt",
+            saveBadge = "Save 33%"
+        ),
+        MembershipPlan(
+            id = "plan_1m",
+            months = 1,
+            pricePerMonth = "$12.00/mt",
+            saveBadge = null
+        )
+    )
+}

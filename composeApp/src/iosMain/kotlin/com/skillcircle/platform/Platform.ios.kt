@@ -1,0 +1,132 @@
+package com.skillcircle.platform
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
+import org.jetbrains.skia.Image as SkiaImage
+import platform.Foundation.NSData
+import platform.Foundation.NSDate
+import platform.Foundation.NSDateFormatter
+import platform.Foundation.NSUserDefaults
+import platform.Foundation.getBytes
+import platform.UIKit.UIApplication
+import platform.UIKit.UIImage
+import platform.UIKit.UIImageJPEGRepresentation
+import platform.UIKit.UIImagePickerController
+import platform.UIKit.UIImagePickerControllerDelegateProtocol
+import platform.UIKit.UIImagePickerControllerOriginalImage
+import platform.UIKit.UIImagePickerControllerSourceType
+import platform.UIKit.UINavigationControllerDelegateProtocol
+import platform.UIKit.UIViewController
+import platform.darwin.NSObject
+
+actual object AppStorage {
+    private val defaults: NSUserDefaults
+        get() = NSUserDefaults.standardUserDefaults
+
+    actual fun getString(key: String, default: String): String =
+        defaults.stringForKey(key) ?: default
+
+    actual fun putString(key: String, value: String) {
+        defaults.setObject(value, forKey = key)
+    }
+
+    actual fun getBoolean(key: String, default: Boolean): Boolean =
+        if (defaults.objectForKey(key) != null) defaults.boolForKey(key) else default
+
+    actual fun putBoolean(key: String, value: Boolean) {
+        defaults.setBool(value, forKey = key)
+    }
+
+    actual fun getInt(key: String, default: Int): Int =
+        if (defaults.objectForKey(key) != null) defaults.integerForKey(key).toInt() else default
+
+    actual fun putInt(key: String, value: Int) {
+        defaults.setInteger(value.toLong(), forKey = key)
+    }
+
+    actual fun clearAll() {
+        val domain = platform.Foundation.NSBundle.mainBundle.bundleIdentifier
+        if (domain != null) {
+            defaults.removePersistentDomainForName(domain)
+        }
+    }
+}
+
+@Composable
+actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
+    // iOS uses top-bar back actions and edge gestures.
+}
+
+private class IosPhotoPickerDelegate(
+    private val onResult: (ImageBitmap?, String) -> Unit
+) : NSObject(), UIImagePickerControllerDelegateProtocol, UINavigationControllerDelegateProtocol {
+    override fun imagePickerController(
+        picker: UIImagePickerController,
+        didFinishPickingMediaWithInfo: Map<Any?, *>
+    ) {
+        val uiImage = didFinishPickingMediaWithInfo[UIImagePickerControllerOriginalImage] as? UIImage
+        val bitmap = uiImage?.toComposeImageBitmap()
+        picker.dismissViewControllerAnimated(true) {
+            onResult(bitmap, "photo_picked")
+        }
+    }
+
+    override fun imagePickerControllerDidCancel(picker: UIImagePickerController) {
+        picker.dismissViewControllerAnimated(true, completion = null)
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun UIImage.toComposeImageBitmap(): ImageBitmap? {
+    val jpegData: NSData = UIImageJPEGRepresentation(this, 0.85) ?: return null
+    val bytes = ByteArray(jpegData.length.toInt())
+    if (bytes.isNotEmpty()) {
+        bytes.usePinned { pinned ->
+            jpegData.getBytes(pinned.addressOf(0), jpegData.length)
+        }
+    }
+    return runCatching {
+        SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+    }.getOrNull()
+}
+
+private var activePickerDelegate: IosPhotoPickerDelegate? = null
+
+@Composable
+actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, String) -> Unit): () -> Unit {
+    return remember {
+        {
+            val rootController: UIViewController? =
+                UIApplication.sharedApplication.keyWindow?.rootViewController
+            if (rootController != null &&
+                UIImagePickerController.isSourceTypeAvailable(
+                    UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary
+                )
+            ) {
+                val picker = UIImagePickerController().apply {
+                    sourceType =
+                        UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary
+                }
+                val delegate = IosPhotoPickerDelegate { bmp, tag ->
+                    activePickerDelegate = null
+                    onImagePicked(bmp, tag)
+                }
+                activePickerDelegate = delegate
+                picker.delegate = delegate
+                rootController.presentViewController(picker, animated = true, completion = null)
+            }
+        }
+    }
+}
+
+actual fun currentTimestampLabel(): String {
+    val formatter = NSDateFormatter().apply {
+        dateFormat = "HH:mm"
+    }
+    return formatter.stringFromDate(NSDate())
+}
