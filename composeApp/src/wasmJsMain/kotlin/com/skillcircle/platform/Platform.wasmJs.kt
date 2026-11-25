@@ -1,0 +1,98 @@
+package com.skillcircle.platform
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import kotlinx.browser.window
+import org.jetbrains.skia.Image as SkiaImage
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.js.ExperimentalWasmJsInterop
+
+actual object AppStorage {
+    private const val PREFIX = "skillcircle_"
+
+    actual fun getString(key: String, default: String): String =
+        runCatching { window.localStorage.getItem(PREFIX + key) }.getOrNull() ?: default
+
+    actual fun putString(key: String, value: String) {
+        runCatching { window.localStorage.setItem(PREFIX + key, value) }
+    }
+
+    actual fun getBoolean(key: String, default: Boolean): Boolean {
+        val raw = runCatching { window.localStorage.getItem(PREFIX + key) }.getOrNull() ?: return default
+        return raw.toBooleanStrictOrNull() ?: default
+    }
+
+    actual fun putBoolean(key: String, value: Boolean) {
+        runCatching { window.localStorage.setItem(PREFIX + key, value.toString()) }
+    }
+
+    actual fun getInt(key: String, default: Int): Int {
+        val raw = runCatching { window.localStorage.getItem(PREFIX + key) }.getOrNull() ?: return default
+        return raw.toIntOrNull() ?: default
+    }
+
+    actual fun putInt(key: String, value: Int) {
+        runCatching { window.localStorage.setItem(PREFIX + key, value.toString()) }
+    }
+
+    actual fun clearAll() {
+        runCatching {
+            val keys = buildList {
+                for (i in 0 until window.localStorage.length) {
+                    val k = window.localStorage.key(i)
+                    if (k != null && k.startsWith(PREFIX)) add(k)
+                }
+            }
+            keys.forEach { window.localStorage.removeItem(it) }
+        }
+    }
+}
+
+@Composable
+actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
+    // Web uses in-app back navigation.
+}
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsTriggerPhotoPicker(onBase64: (String) -> Unit): Unit = js(
+    """{
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*';
+        input.onchange = () => {
+            const file = input.files && input.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+                const res = reader.result;
+                if (typeof res === 'string') {
+                    const comma = res.indexOf(',');
+                    onBase64(comma >= 0 ? res.slice(comma + 1) : res);
+                }
+            };
+            reader.readAsDataURL(file);
+        };
+        input.click();
+    }"""
+)
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsCurrentHHMM(): String = js("new Date().toTimeString().slice(0, 5)")
+
+@OptIn(ExperimentalEncodingApi::class)
+@Composable
+actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, String) -> Unit): () -> Unit {
+    return {
+        jsTriggerPhotoPicker { b64 ->
+            val bitmap = runCatching {
+                val bytes = Base64.decode(b64)
+                SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+            }.getOrNull()
+            onImagePicked(bitmap, "web_photo")
+        }
+    }
+}
+
+actual fun currentTimestampLabel(): String = jsCurrentHHMM()

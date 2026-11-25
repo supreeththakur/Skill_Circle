@@ -6,6 +6,7 @@ local.properties
 build/
 */build/
 .kotlin/
+kotlin-js-store/
 *.hprof
 captures/
 *.xcuserstate
