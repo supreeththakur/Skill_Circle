@@ -1,7 +1,9 @@
 package com.skillcircle
 
+import com.skillcircle.backend.ProfileRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.UserProfile
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -30,5 +32,20 @@ class SkillCircleTest {
         assertEquals("Supreeth Thakur", p.fullName)
         val blank = UserProfile(firstName = "", lastName = "")
         assertEquals("SkillCircle Member", blank.fullName)
+    }
+
+    @Test
+    fun profileRowSerializesCleanlyForSupabase() {
+        val row = ProfileRow(
+            id = "user-123",
+            firstName = "Supreeth",
+            lastName = "Thakur",
+            email = "supreeth@skillcircle.app",
+            occupation = "Coder"
+        )
+        val json = Json.encodeToString(row)
+        assertTrue(json.contains("\"first_name\":\"Supreeth\""))
+        val decoded = Json.decodeFromString<ProfileRow>(json)
+        assertEquals(row, decoded)
     }
 }

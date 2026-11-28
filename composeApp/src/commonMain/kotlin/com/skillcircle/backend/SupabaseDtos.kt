@@ -1,0 +1,147 @@
+package com.skillcircle.backend
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class ProfileRow(
+    val id: String,
+    @SerialName("first_name") val firstName: String = "",
+    @SerialName("last_name") val lastName: String = "",
+    val phone: String = "",
+    val email: String = "",
+    @SerialName("dob_day") val dobDay: Int = 6,
+    @SerialName("dob_month") val dobMonth: Int = 4,
+    @SerialName("dob_year") val dobYear: Int = 2003,
+    val occupation: String = "",
+    @SerialName("skill_owned") val skillOwned: String = "",
+    @SerialName("experience_years") val experienceYears: Int = 0,
+    val location: String = "",
+    @SerialName("work_link") val workLink: String = "",
+    val description: String = "",
+    val achievements: String = "",
+    @SerialName("avatar_url") val avatarUrl: String = "",
+    @SerialName("secondary_avatar_url") val secondaryAvatarUrl: String = "",
+    @SerialName("is_premium") val isPremium: Boolean = false,
+    @SerialName("selected_plan_id") val selectedPlanId: String = "plan_3m",
+    @SerialName("swaps_count") val swapsCount: Int = 9,
+    @SerialName("likes_count") val likesCount: Int = 15,
+    val language: String = "English"
+)
+
+@Serializable
+data class MentorRow(
+    val id: String,
+    val name: String,
+    val role: String,
+    val rating: Float = 4.5f,
+    @SerialName("experience_years") val experienceYears: Int = 1,
+    @SerialName("likes_label") val likesLabel: String = "0",
+    @SerialName("swaps_label") val swapsLabel: String = "0",
+    @SerialName("reviews_count") val reviewsCount: Int = 0,
+    @SerialName("avatar_key") val avatarKey: String = "avatar_robbie",
+    val phone: String = "",
+    val email: String = "",
+    @SerialName("linkedin_url") val linkedinUrl: String = "",
+    val description: String = "",
+    val achievements: List<String> = emptyList(),
+    @SerialName("category_tags") val categoryTags: List<String> = emptyList()
+)
+
+@Serializable
+data class CourseRow(
+    val id: String,
+    val title: String,
+    val instructor: String,
+    @SerialName("students_label") val studentsLabel: String,
+    @SerialName("duration_label") val durationLabel: String,
+    @SerialName("thumbnail_key") val thumbnailKey: String = "course_ux_designer",
+    val category: String,
+    val summary: String,
+    val lessons: List<String> = emptyList()
+)
+
+@Serializable
+data class CommunityRow(
+    val id: String,
+    val name: String,
+    val category: String,
+    val description: String,
+    @SerialName("member_count_label") val memberCountLabel: String = "10+",
+    @SerialName("badge_count_label") val badgeCountLabel: String? = null,
+    @SerialName("created_by") val createdBy: String? = null
+)
+
+@Serializable
+data class CommunityMemberRow(
+    @SerialName("community_id") val communityId: String,
+    @SerialName("user_id") val userId: String,
+    val status: String = "joined"
+)
+
+@Serializable
+data class SwapRequestRow(
+    val id: String,
+    @SerialName("user_id") val userId: String,
+    @SerialName("mentor_id") val mentorId: String,
+    @SerialName("is_sent_by_me") val isSentByMe: Boolean = true,
+    val status: String = "PENDING",
+    val note: String = "Skill swap request"
+)
+
+@Serializable
+data class ChatThreadRow(
+    val id: String,
+    @SerialName("user_id") val userId: String,
+    @SerialName("mentor_id") val mentorId: String? = null,
+    val title: String,
+    @SerialName("subtitle_preview") val subtitlePreview: String = "",
+    @SerialName("time_label") val timeLabel: String = "",
+    @SerialName("avatar_key") val avatarKey: String = "avatar_robbie",
+    @SerialName("is_online") val isOnline: Boolean = true,
+    @SerialName("has_unread") val hasUnread: Boolean = false
+)
+
+@Serializable
+data class ChatMessageRow(
+    val id: String,
+    @SerialName("thread_id") val threadId: String,
+    @SerialName("user_id") val userId: String,
+    @SerialName("sender_is_me") val senderIsMe: Boolean,
+    val body: String,
+    @SerialName("timestamp_label") val timestampLabel: String,
+    @SerialName("is_welcome_banner") val isWelcomeBanner: Boolean = false,
+    @SerialName("schedule_invite_state") val scheduleInviteState: String? = null
+)
+
+@Serializable
+data class ScheduledClassRow(
+    val id: String,
+    @SerialName("user_id") val userId: String,
+    @SerialName("month_name") val monthName: String,
+    @SerialName("day_of_month") val dayOfMonth: Int,
+    val year: Int,
+    @SerialName("timing_label") val timingLabel: String,
+    @SerialName("total_days") val totalDays: Int = 30,
+    @SerialName("gap_days") val gapDays: Int = 1,
+    val note: String = "",
+    @SerialName("partner_name") val partnerName: String,
+    val topic: String
+)
+
+@Serializable
+data class BookmarkRow(
+    @SerialName("user_id") val userId: String,
+    @SerialName("item_type") val itemType: String,
+    @SerialName("item_id") val itemId: String
+)
+
+@Serializable
+data class HistoryLogRow(
+    val id: String,
+    @SerialName("user_id") val userId: String,
+    val title: String,
+    val subtitle: String,
+    @SerialName("date_label") val dateLabel: String,
+    @SerialName("status_label") val statusLabel: String
+)

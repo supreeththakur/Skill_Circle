@@ -445,7 +445,7 @@ fun LoginScreen(store: SkillCircleStore) {
             confirmButton = {
                 TextButton(onClick = {
                     showForgotDialog = false
-                    store.showToast("Reset link sent to $resetEmail")
+                    store.sendPasswordReset(resetEmail)
                 }) {
                     Text("Send Link", color = SkillCircleColors.EspressoButton, fontWeight = FontWeight.Bold)
                 }
@@ -905,15 +905,15 @@ fun UploadPicturesScreen(store: SkillCircleStore, fromAccount: Boolean) {
     val profile = store.userProfile
     var activeSlot by remember { mutableStateOf<Int?>(null) }
 
-    val primaryLauncher = rememberPhotoPicker { bmp, _ ->
+    val primaryLauncher = rememberPhotoPicker { bmp, rawBytes, _ ->
         if (bmp != null) {
-            store.setPrimaryCustomPhoto(bmp, -1)
+            store.setPrimaryCustomPhoto(bmp, -1, rawBytes)
             store.showToast("Primary photo selected!")
         }
     }
-    val secondaryLauncher = rememberPhotoPicker { bmp, _ ->
+    val secondaryLauncher = rememberPhotoPicker { bmp, rawBytes, _ ->
         if (bmp != null) {
-            store.setSecondaryCustomPhoto(bmp, -1)
+            store.setSecondaryCustomPhoto(bmp, -1, rawBytes)
             store.showToast("Second photo selected!")
         }
     }

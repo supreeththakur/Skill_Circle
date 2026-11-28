@@ -17,6 +17,6 @@ expect object AppStorage {
 expect fun PlatformBackHandler(enabled: Boolean = true, onBack: () -> Unit)
 
 @Composable
-expect fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, String) -> Unit): () -> Unit
+expect fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit
 
 expect fun currentTimestampLabel(): String

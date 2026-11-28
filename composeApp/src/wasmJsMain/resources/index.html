@@ -2,12 +2,13 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
     <title>SkillCircle</title>
     <style>
         html, body {
             width: 100%;
             height: 100%;
+            height: 100dvh;
             margin: 0;
             padding: 0;
             overflow: hidden;
@@ -19,7 +20,7 @@
         }
         #ComposeTarget {
             width: 390px;
-            height: min(844px, 94vh);
+            height: min(844px, 94dvh);
             border-radius: 40px;
             overflow: hidden;
             box-shadow: 0 24px 64px rgba(45, 30, 26, 0.24), 0 0 0 8px #2D1E1A;
@@ -28,7 +29,7 @@
         @media (max-width: 480px) {
             #ComposeTarget {
                 width: 100vw;
-                height: 100vh;
+                height: 100dvh;
                 border-radius: 0;
                 box-shadow: none;
             }
@@ -38,5 +39,23 @@
 </head>
 <body>
 <div id="ComposeTarget"></div>
+<script>
+    (function () {
+        if (!window.visualViewport) return;
+        const syncViewport = () => {
+            const vv = window.visualViewport;
+            document.documentElement.style.height = vv.height + 'px';
+            document.body.style.height = vv.height + 'px';
+            const target = document.getElementById('ComposeTarget');
+            if (target && window.innerWidth <= 480) {
+                target.style.height = vv.height + 'px';
+            }
+            window.scrollTo(0, 0);
+        };
+        window.visualViewport.addEventListener('resize', syncViewport);
+        window.visualViewport.addEventListener('scroll', syncViewport);
+        syncViewport();
+    })();
+</script>
 </body>
 </html>

@@ -63,16 +63,19 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
 }
 
 private class IosPhotoPickerDelegate(
-    private val onResult: (ImageBitmap?, String) -> Unit
+    private val onResult: (ImageBitmap?, ByteArray?, String) -> Unit
 ) : NSObject(), UIImagePickerControllerDelegateProtocol, UINavigationControllerDelegateProtocol {
     override fun imagePickerController(
         picker: UIImagePickerController,
         didFinishPickingMediaWithInfo: Map<Any?, *>
     ) {
         val uiImage = didFinishPickingMediaWithInfo[UIImagePickerControllerOriginalImage] as? UIImage
-        val bitmap = uiImage?.toComposeImageBitmap()
+        val bytes = uiImage?.toJpegBytes()
+        val bitmap = bytes?.let {
+            runCatching { SkiaImage.makeFromEncoded(it).toComposeImageBitmap() }.getOrNull()
+        }
         picker.dismissViewControllerAnimated(true) {
-            onResult(bitmap, "photo_picked")
+            onResult(bitmap, bytes, "photo_picked")
         }
     }
 
@@ -82,7 +85,7 @@ private class IosPhotoPickerDelegate(
 }
 
 @OptIn(ExperimentalForeignApi::class)
-private fun UIImage.toComposeImageBitmap(): ImageBitmap? {
+private fun UIImage.toJpegBytes(): ByteArray? {
     val jpegData: NSData = UIImageJPEGRepresentation(this, 0.85) ?: return null
     val bytes = ByteArray(jpegData.length.toInt())
     if (bytes.isNotEmpty()) {
@@ -90,15 +93,13 @@ private fun UIImage.toComposeImageBitmap(): ImageBitmap? {
             jpegData.getBytes(pinned.addressOf(0), jpegData.length)
         }
     }
-    return runCatching {
-        SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-    }.getOrNull()
+    return bytes
 }
 
 private var activePickerDelegate: IosPhotoPickerDelegate? = null
 
 @Composable
-actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, String) -> Unit): () -> Unit {
+actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit {
     return remember {
         {
             val rootController: UIViewController? =
@@ -112,9 +113,9 @@ actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, String) -> Unit): (
                     sourceType =
                         UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary
                 }
-                val delegate = IosPhotoPickerDelegate { bmp, tag ->
+                val delegate = IosPhotoPickerDelegate { bmp, rawBytes, tag ->
                     activePickerDelegate = null
-                    onImagePicked(bmp, tag)
+                    onImagePicked(bmp, rawBytes, tag)
                 }
                 activePickerDelegate = delegate
                 picker.delegate = delegate

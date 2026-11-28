@@ -10,18 +10,23 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,16 +39,22 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -69,6 +80,7 @@ import com.skillcircle.ui.icons.HamburgerMenuIcon
 import com.skillcircle.ui.icons.MicIcon
 import com.skillcircle.ui.icons.PaperclipIcon
 import com.skillcircle.ui.icons.SearchLensIcon
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 
 @Composable
@@ -247,14 +259,20 @@ fun ChatThreadScreen(store: SkillCircleStore, threadId: String) {
     var newCommunityName by remember { mutableStateOf("") }
     var newCommunityCategory by remember { mutableStateOf("MUSICIAN") }
 
+    val hasAcceptedInvite = thread.messages.any { it.scheduleInviteState == ScheduleInviteState.ACCEPTED }
+    val totalItemCount = thread.messages.size + if (hasAcceptedInvite) 1 else 0
     val listState = rememberLazyListState()
-    LaunchedEffect(thread.messages.size) {
-        if (thread.messages.isNotEmpty()) {
-            listState.animateScrollToItem(thread.messages.lastIndex)
+    val coroutineScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+    var isInputFocused by remember { mutableStateOf(false) }
+    var previousListHeight by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(totalItemCount, imeBottomPx > 0, showEmojiTray, isInputFocused) {
+        if (totalItemCount > 0) {
+            listState.animateScrollToItem(totalItemCount - 1)
         }
     }
-
-    val hasAcceptedInvite = thread.messages.any { it.scheduleInviteState == ScheduleInviteState.ACCEPTED }
 
     Column(
         modifier = Modifier
@@ -295,6 +313,7 @@ fun ChatThreadScreen(store: SkillCircleStore, threadId: String) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable { focusManager.clearFocus() }
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -386,6 +405,14 @@ fun ChatThreadScreen(store: SkillCircleStore, threadId: String) {
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .onSizeChanged { size ->
+                    if (previousListHeight > 0 && size.height < previousListHeight && totalItemCount > 0) {
+                        coroutineScope.launch {
+                            listState.scrollToItem(totalItemCount - 1)
+                        }
+                    }
+                    previousListHeight = size.height
+                }
                 .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(vertical = 14.dp)
@@ -485,7 +512,13 @@ fun ChatThreadScreen(store: SkillCircleStore, threadId: String) {
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 24.dp, max = 96.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp)
+                ) {
                     if (messageInput.isEmpty()) {
                         Text(
                             text = "Type your message here...",
@@ -498,7 +531,16 @@ fun ChatThreadScreen(store: SkillCircleStore, threadId: String) {
                         onValueChange = { messageInput = it },
                         textStyle = TextStyle(color = SkillCircleColors.InkBlack, fontSize = 15.sp),
                         cursorBrush = SolidColor(SkillCircleColors.EspressoButton),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focusState ->
+                                isInputFocused = focusState.isFocused
+                                if (focusState.isFocused && totalItemCount > 0) {
+                                    coroutineScope.launch {
+                                        listState.animateScrollToItem(totalItemCount - 1)
+                                    }
+                                }
+                            }
                     )
                 }
                 Row(

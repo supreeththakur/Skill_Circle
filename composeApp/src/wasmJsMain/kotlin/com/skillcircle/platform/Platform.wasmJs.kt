@@ -83,14 +83,14 @@ private fun jsCurrentHHMM(): String = js("new Date().toTimeString().slice(0, 5)"
 
 @OptIn(ExperimentalEncodingApi::class)
 @Composable
-actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, String) -> Unit): () -> Unit {
+actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit {
     return {
         jsTriggerPhotoPicker { b64 ->
-            val bitmap = runCatching {
-                val bytes = Base64.decode(b64)
-                SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-            }.getOrNull()
-            onImagePicked(bitmap, "web_photo")
+            val rawBytes = runCatching { Base64.decode(b64) }.getOrNull()
+            val bitmap = rawBytes?.let { bytes ->
+                runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+            }
+            onImagePicked(bitmap, rawBytes, "web_photo")
         }
     }
 }

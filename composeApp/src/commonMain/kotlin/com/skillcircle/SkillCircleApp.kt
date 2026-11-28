@@ -11,14 +11,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -26,15 +27,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.skillcircle.backend.BackendStatus
+import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
@@ -42,6 +48,7 @@ import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.theme.SkillCircleTheme
+import com.skillcircle.ui.components.OutlinedAuthField
 import com.skillcircle.ui.components.SkillCircleBottomNavBar
 import com.skillcircle.ui.components.SkillCircleDrawerOverlay
 import com.skillcircle.ui.screens.AccountScreen
@@ -121,25 +128,26 @@ fun SkillCircleApp() {
     }
 
     SkillCircleTheme {
+        val density = LocalDensity.current
+        var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+        val imeBottomPx = WindowInsets.ime.getBottom(density)
+        val effectiveBottomPx = if (showBottomBar) {
+            maxOf(bottomBarHeightPx, imeBottomPx)
+        } else {
+            imeBottomPx
+        }
+        val effectiveBottomDp = with(density) { effectiveBottomPx.toDp() }
+        val isImeCoveringBottomBar = showBottomBar && bottomBarHeightPx > 0 && imeBottomPx > bottomBarHeightPx / 2
+
         Box(modifier = Modifier.fillMaxSize()) {
-            Scaffold(
-                containerColor = SkillCircleColors.CreamBg,
-                bottomBar = {
-                    if (showBottomBar) {
-                        SkillCircleBottomNavBar(
-                            selectedTab = selectedTab,
-                            hasUnreadMessages = store.unreadMessagesCount > 0,
-                            hasPendingSwaps = store.pendingReceivedSwapsCount > 0,
-                            hasAccountBadge = store.hasScheduledClassDot,
-                            onSelectTab = { store.selectBottomTab(it) }
-                        )
-                    }
-                }
-            ) { innerPadding ->
+            Surface(
+                color = SkillCircleColors.CreamBg,
+                modifier = Modifier.fillMaxSize()
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = innerPadding.calculateBottomPadding())
+                        .padding(bottom = effectiveBottomDp)
                 ) {
                     AnimatedContent(
                         targetState = route,
@@ -176,6 +184,19 @@ fun SkillCircleApp() {
                 }
             }
 
+            if (showBottomBar && !isImeCoveringBottomBar) {
+                SkillCircleBottomNavBar(
+                    selectedTab = selectedTab,
+                    hasUnreadMessages = store.unreadMessagesCount > 0,
+                    hasPendingSwaps = store.pendingReceivedSwapsCount > 0,
+                    hasAccountBadge = store.hasScheduledClassDot,
+                    onSelectTab = { store.selectBottomTab(it) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .onSizeChanged { bottomBarHeightPx = it.height }
+                )
+            }
+
             // Side Menu Drawer Overlay (menu.svg)
             SkillCircleDrawerOverlay(
                 isOpen = store.isDrawerOpen,
@@ -208,7 +229,7 @@ fun SkillCircleApp() {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = if (showBottomBar) 82.dp else 26.dp, start = 24.dp, end = 24.dp)
+                    .padding(bottom = maxOf(if (showBottomBar) 82.dp else 26.dp, effectiveBottomDp + 16.dp), start = 24.dp, end = 24.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
@@ -285,12 +306,14 @@ fun SkillCircleApp() {
         if (store.showSettingsDialog) {
             var pushNotifs by remember { mutableStateOf(true) }
             var emailAlerts by remember { mutableStateOf(true) }
+            var sbUrl by remember { mutableStateOf(SupabaseConfig.url) }
+            var sbKey by remember { mutableStateOf(SupabaseConfig.anonKey) }
             AlertDialog(
                 onDismissRequest = { store.showSettingsDialog = false },
                 containerColor = SkillCircleColors.CreamLight,
                 title = { Text("SkillCircle Settings", fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -307,13 +330,41 @@ fun SkillCircleApp() {
                             Text("Gmail Swap Alerts", fontSize = 14.sp)
                             Switch(checked = emailAlerts, onCheckedChange = { emailAlerts = it })
                         }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Supabase Backend: ${store.backendStatus.label}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = when (store.backendStatus) {
+                                BackendStatus.CONNECTED -> SkillCircleColors.UnswapGreen
+                                BackendStatus.ERROR -> SkillCircleColors.BadgeRed
+                                else -> SkillCircleColors.EspressoButton
+                            }
+                        )
+                        OutlinedAuthField(
+                            value = sbUrl,
+                            onValueChange = { sbUrl = it },
+                            placeholder = "https://YOUR_ID.supabase.co"
+                        )
+                        OutlinedAuthField(
+                            value = sbKey,
+                            onValueChange = { sbKey = it },
+                            placeholder = "Supabase Anon Key"
+                        )
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = {
+                        if (sbUrl.isNotBlank() || sbKey.isNotBlank()) {
+                            store.configureSupabase(sbUrl, sbKey)
+                        } else {
+                            store.showToast("Settings saved")
+                        }
                         store.showSettingsDialog = false
-                        store.showToast("Settings saved")
-                    }) { Text("Done", fontWeight = FontWeight.Bold) }
+                    }) { Text("Save & Sync", fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { store.showSettingsDialog = false }) { Text("Cancel") }
                 }
             )
         }

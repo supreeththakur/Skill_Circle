@@ -1,0 +1,330 @@
+-- SkillCircle Supabase Database Schema, RLS Policies, Storage & Seed Data
+-- Run this script once in your Supabase Dashboard -> SQL Editor.
+
+create extension if not exists "pgcrypto";
+
+-- 1. PROFILES
+create table if not exists public.profiles (
+    id uuid primary key references auth.users(id) on delete cascade,
+    first_name text not null default '',
+    last_name text not null default '',
+    phone text not null default '',
+    email text not null default '',
+    dob_day int not null default 6,
+    dob_month int not null default 4,
+    dob_year int not null default 2003,
+    occupation text not null default '',
+    skill_owned text not null default '',
+    experience_years int not null default 0,
+    location text not null default '',
+    work_link text not null default '',
+    description text not null default '',
+    achievements text not null default '',
+    avatar_url text not null default '',
+    secondary_avatar_url text not null default '',
+    is_premium boolean not null default false,
+    selected_plan_id text not null default 'plan_3m',
+    swaps_count int not null default 0,
+    likes_count int not null default 0,
+    language text not null default 'English',
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+alter table public.profiles enable row level security;
+
+create policy "Profiles are viewable by authenticated users"
+    on public.profiles for select
+    to authenticated
+    using (true);
+
+create policy "Users can insert own profile"
+    on public.profiles for insert
+    to authenticated
+    with check (auth.uid() = id);
+
+create policy "Users can update own profile"
+    on public.profiles for update
+    to authenticated
+    using (auth.uid() = id);
+
+-- Auto-create profile row on auth.users signup
+create or replace function public.handle_new_user()
+returns trigger as $$
+begin
+    insert into public.profiles (id, email, first_name, last_name)
+    values (
+        new.id,
+        coalesce(new.email, ''),
+        coalesce(new.raw_user_meta_data->>'first_name', ''),
+        coalesce(new.raw_user_meta_data->>'last_name', '')
+    )
+    on conflict (id) do nothing;
+    return new;
+end;
+$$ language plpgsql security definer;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+    after insert on auth.users
+    for each row execute procedure public.handle_new_user();
+
+-- 2. MENTORS CATALOG (Public Read)
+create table if not exists public.mentors (
+    id text primary key,
+    name text not null,
+    role text not null,
+    rating double precision not null default 4.5,
+    experience_years int not null default 1,
+    likes_label text not null default '0',
+    swaps_label text not null default '0',
+    reviews_count int not null default 0,
+    avatar_key text not null default 'avatar_robbie',
+    phone text not null default '',
+    email text not null default '',
+    linkedin_url text not null default '',
+    description text not null default '',
+    achievements jsonb not null default '[]'::jsonb,
+    category_tags jsonb not null default '[]'::jsonb
+);
+
+alter table public.mentors enable row level security;
+
+create policy "Mentors readable by everyone"
+    on public.mentors for select
+    using (true);
+
+-- 3. COURSES CATALOG (Public Read)
+create table if not exists public.courses (
+    id text primary key,
+    title text not null,
+    instructor text not null,
+    students_label text not null,
+    duration_label text not null,
+    thumbnail_key text not null default 'course_ux_designer',
+    category text not null,
+    summary text not null,
+    lessons jsonb not null default '[]'::jsonb
+);
+
+alter table public.courses enable row level security;
+
+create policy "Courses readable by everyone"
+    on public.courses for select
+    using (true);
+
+-- 4. COMMUNITIES & MEMBERSHIPS
+create table if not exists public.communities (
+    id text primary key,
+    name text not null,
+    category text not null,
+    description text not null,
+    member_count_label text not null default '10+',
+    badge_count_label text,
+    created_by uuid references auth.users(id) on delete set null,
+    created_at timestamptz not null default now()
+);
+
+alter table public.communities enable row level security;
+
+create policy "Communities readable by everyone"
+    on public.communities for select
+    using (true);
+
+create policy "Authenticated users can create communities"
+    on public.communities for insert
+    to authenticated
+    with check (auth.uid() = created_by or created_by is null);
+
+create table if not exists public.community_members (
+    community_id text not null references public.communities(id) on delete cascade,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    status text not null default 'joined',
+    created_at timestamptz not null default now(),
+    primary key (community_id, user_id)
+);
+
+alter table public.community_members enable row level security;
+
+create policy "Users manage own community memberships"
+    on public.community_members for all
+    to authenticated
+    using (auth.uid() = user_id)
+    with check (auth.uid() = user_id);
+
+-- 5. SWAP REQUESTS
+create table if not exists public.swap_requests (
+    id text primary key,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    mentor_id text not null,
+    is_sent_by_me boolean not null default true,
+    status text not null default 'PENDING',
+    note text not null default 'Skill swap request',
+    created_at timestamptz not null default now()
+);
+
+alter table public.swap_requests enable row level security;
+
+create policy "Users manage own swap requests"
+    on public.swap_requests for all
+    to authenticated
+    using (auth.uid() = user_id)
+    with check (auth.uid() = user_id);
+
+-- 6. CHAT THREADS & MESSAGES
+create table if not exists public.chat_threads (
+    id text primary key,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    mentor_id text,
+    title text not null,
+    subtitle_preview text not null default '',
+    time_label text not null default '',
+    avatar_key text not null default 'avatar_robbie',
+    is_online boolean not null default true,
+    has_unread boolean not null default false,
+    updated_at timestamptz not null default now()
+);
+
+alter table public.chat_threads enable row level security;
+
+create policy "Users manage own chat threads"
+    on public.chat_threads for all
+    to authenticated
+    using (auth.uid() = user_id)
+    with check (auth.uid() = user_id);
+
+create table if not exists public.chat_messages (
+    id text primary key,
+    thread_id text not null references public.chat_threads(id) on delete cascade,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    sender_is_me boolean not null,
+    body text not null,
+    timestamp_label text not null,
+    is_welcome_banner boolean not null default false,
+    schedule_invite_state text,
+    created_at timestamptz not null default now()
+);
+
+alter table public.chat_messages enable row level security;
+
+create policy "Users manage own chat messages"
+    on public.chat_messages for all
+    to authenticated
+    using (auth.uid() = user_id)
+    with check (auth.uid() = user_id);
+
+-- 7. SCHEDULED CLASSES
+create table if not exists public.scheduled_classes (
+    id text primary key,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    month_name text not null,
+    day_of_month int not null,
+    year int not null,
+    timing_label text not null,
+    total_days int not null default 30,
+    gap_days int not null default 1,
+    note text not null default '',
+    partner_name text not null,
+    topic text not null,
+    created_at timestamptz not null default now()
+);
+
+alter table public.scheduled_classes enable row level security;
+
+create policy "Users manage own scheduled classes"
+    on public.scheduled_classes for all
+    to authenticated
+    using (auth.uid() = user_id)
+    with check (auth.uid() = user_id);
+
+-- 8. BOOKMARKS
+create table if not exists public.bookmarks (
+    user_id uuid not null references auth.users(id) on delete cascade,
+    item_type text not null,
+    item_id text not null,
+    created_at timestamptz not null default now(),
+    primary key (user_id, item_type, item_id)
+);
+
+alter table public.bookmarks enable row level security;
+
+create policy "Users manage own bookmarks"
+    on public.bookmarks for all
+    to authenticated
+    using (auth.uid() = user_id)
+    with check (auth.uid() = user_id);
+
+-- 9. HISTORY LOGS
+create table if not exists public.history_logs (
+    id text primary key,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    title text not null,
+    subtitle text not null,
+    date_label text not null,
+    status_label text not null,
+    created_at timestamptz not null default now()
+);
+
+alter table public.history_logs enable row level security;
+
+create policy "Users manage own history logs"
+    on public.history_logs for all
+    to authenticated
+    using (auth.uid() = user_id)
+    with check (auth.uid() = user_id);
+
+-- 10. STORAGE BUCKET FOR PROFILE AVATARS
+insert into storage.buckets (id, name, public)
+values ('avatars', 'avatars', true)
+on conflict (id) do nothing;
+
+create policy "Public read access for avatars"
+    on storage.objects for select
+    using (bucket_id = 'avatars');
+
+create policy "Users can upload own avatars"
+    on storage.objects for insert
+    to authenticated
+    with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+create policy "Users can update own avatars"
+    on storage.objects for update
+    to authenticated
+    using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- 11. REALTIME PUBLICATION
+alter publication supabase_realtime add table public.chat_messages;
+alter publication supabase_realtime add table public.swap_requests;
+
+-- 12. SEED MENTORS, COURSES & COMMUNITIES
+insert into public.mentors (id, name, role, rating, experience_years, likes_label, swaps_label, reviews_count, avatar_key, phone, email, linkedin_url, description, achievements, category_tags)
+values
+('james_smith', 'James Smith', 'Musician', 4.6, 5, '5K+', '60+', 128, 'avatar_james', '030-29843-74598', 'james.smith@skillcircle.app', 'https://www.linkedin.com/feed/', 'Highly skilled musician with over 5 years in composing and producing across genres.', '["Released two successful albums", "Best Original Soundtrack at XYZ Film Festival", "Collaborated with renowned artists"]'::jsonb, '["Musician","Producer","Guitar","Audio"]'::jsonb),
+('robbie_harrison', 'Robbie Harrison', 'Musician', 4.8, 8, '3K+', '65+', 146, 'avatar_robbie', '030-29843-74598', 'robbie.harrison@skillcircle.app', 'https://www.linkedin.com/feed/', 'Passionate musician with over 8 years of composing and producing experience.', '["Released two successful albums", "Awarded Best Original Soundtrack", "Collaborated with renowned artists"]'::jsonb, '["Musician","Acoustic","Songwriting","Vocals"]'::jsonb),
+('elvin_bond', 'Elvin Bond', 'Musician', 4.5, 4, '4K+', '50+', 151, 'avatar_elvin', '041-88210-19204', 'elvin.bond@skillcircle.app', 'https://www.linkedin.com/feed/', 'Session guitarist and live sound engineer specializing in acoustic arrangements.', '["Performed 120+ live acoustic sets", "Mentored 45+ guitarists", "Published ear-training workbook"]'::jsonb, '["Musician","Guitar","Mixing"]'::jsonb),
+('neha_mayumi', 'Neha Mayumi', 'Musician', 4.9, 6, '7K+', '70+', 228, 'avatar_neha', '022-48120-93411', 'neha.mayumi@skillcircle.app', 'https://www.linkedin.com/feed/', 'Classical pianist and electronic music composer blending orchestral harmony with synth production.', '["Featured composer at Indie Sound Showcase", "Coached 80+ piano students", "Scored 4 short documentaries"]'::jsonb, '["Musician","Piano","Synth","Composition"]'::jsonb),
+('jessamine_mumtaz', 'Jessamine Mumtaz', 'Designer', 4.7, 4, '258', '23', 19, 'avatar_jessamine', '055-31209-44108', 'jessamine.mumtaz@skillcircle.app', 'https://www.linkedin.com/feed/', 'Product and brand graphic designer crafting cohesive design systems and mobile prototypes.', '["Led UI/UX redesign for 3 consumer apps", "Speaker at Community Design Jam", "Published 15+ Figma UI kits"]'::jsonb, '["Graphic Designer","Designer","Figma","UI/UX"]'::jsonb),
+('marcus_vance', 'Marcus Vance', 'Stock Trader', 4.6, 5, '500+', '41', 200, 'avatar_marcus', '031-90412-55821', 'marcus.vance@skillcircle.app', 'https://www.linkedin.com/feed/', 'Quantitative market analyst teaching risk management and financial modeling.', '["Conducted 60+ peer workshops", "Built backtesting workbooks", "Top-rated finance mentor"]'::jsonb, '["Stock Trader","Finance","Coder"]'::jsonb),
+('aria_lin', 'Aria Lin', 'Coder', 4.9, 7, '6K+', '82+', 194, 'avatar_designer_7', '044-77123-88201', 'aria.lin@skillcircle.app', 'https://www.linkedin.com/feed/', 'Kotlin Multiplatform & Swift mobile architect teaching clean architecture and Compose UI.', '["Shipped 6 Android & iOS KMP apps", "Mentored 50+ mobile developers", "Author of mobile architecture guides"]'::jsonb, '["Coder","Kotlin","Android","iOS"]'::jsonb),
+('devon_cross', 'Devon Cross', 'Fitness Coach', 4.8, 6, '3.4K', '48+', 112, 'avatar_designer_6', '029-44109-66712', 'devon.cross@skillcircle.app', 'https://www.linkedin.com/feed/', 'Certified strength & mobility coach helping creators build sustainable posture and endurance.', '["NASM Certified Personal Trainer", "Designed desk-recovery programs", "5 marathons completed"]'::jsonb, '["Fitness Coach","Mobility","Strength"]'::jsonb),
+('maya_santos', 'Maya Santos', 'Dancer', 4.8, 5, '4.2K', '54+', 134, 'avatar_designer_8', '019-55201-77102', 'maya.santos@skillcircle.app', 'https://www.linkedin.com/feed/', 'Contemporary choreographer and hip-hop instructor teaching rhythm and movement.', '["Lead choreographer at Urban Fusion", "Taught 200+ dance swaps", "National showcase finalist"]'::jsonb, '["Dancer","Choreography","Rhythm"]'::jsonb)
+on conflict (id) do nothing;
+
+insert into public.courses (id, title, instructor, students_label, duration_label, thumbnail_key, category, summary, lessons)
+values
+('ux_design_figma', 'Learn UI/UX Design , Figma and Prototyping', 'Brad Frost', '21,390 students', '10 h 26m', 'course_ux_designer', 'Design', 'Master atomic design principles, responsive auto-layout grids, component libraries, and interactive mobile prototyping in Figma.', '["1. Foundations of Atomic Design Systems","2. Wireframing Mobile Flows & Hierarchy","3. Auto-Layout & Reusable Component Variants","4. Micro-Interactions & Clickable Prototypes"]'::jsonb),
+('music_production_basics', 'Acoustic Composition & Studio Mixing Essentials', 'Robbie Harrison', '14,820 students', '6 h 45m', 'article_books', 'Music', 'Learn chord voicings, multi-track acoustic recording, EQ balancing, and mastering tracks.', '["1. Building Emotional Chord Progressions","2. Clean Vocal & Guitar Mic Placement","3. Mixing Depth, Compression & Reverb"]'::jsonb),
+('kmp_mobile_craft', 'Cross-Platform Mobile UI with Kotlin & Compose', 'Aria Lin', '11,540 students', '8 h 15m', 'article_internships', 'Coding', 'Share one clean Kotlin codebase across Android, iOS, and Web using Compose Multiplatform.', '["1. Kotlin Multiplatform Shared Architecture","2. Adaptive Material & iOS Gestures","3. Packaging for iPhone, Android & Web"]'::jsonb)
+on conflict (id) do nothing;
+
+insert into public.communities (id, name, category, description, member_count_label, badge_count_label)
+values
+('graphic_era', 'Graphic Era', 'GRAPHIC DESIGNER', 'Unleash your creativity and join our vibrant community of graphic designers, where ideas ignite and talents flourish', '80+', '50+'),
+('design_connect', 'DesignConnect', 'GRAPHIC DESIGNER', 'Unleash your artistic genius within a thriving community of graphic designers, where inspiration flows and collaborations thrive', '120+', null),
+('pixel_pulse', 'PixelPulse', 'GRAPHIC DESIGNER', 'Unleash your artistic genius within a thriving community of graphic designers, where inspiration flows and collaborations thrive', '95+', '50+'),
+('chord_craft', 'ChordCraft Circle', 'MUSICIAN', 'Connect with session musicians, songwriters, and audio producers to trade arrangement feedback and live jam sessions', '140+', '80+'),
+('sound_forge', 'SoundForge', 'MUSICIAN', 'Weekly melody swaps, vocal production critiques, and collaborative acoustic recordings across genres', '65+', null),
+('core_vibe', 'CoreVibe Athletics', 'FITNESS COACH', 'Swap personalized mobility routines, strength programming, and mindful recovery habits with certified coaches', '70+', '40+'),
+('rhythm_pulse', 'RhythmPulse Studio', 'DANCER', 'Share choreography breakdowns, footwork drills, and rhythm workshops in an encouraging peer studio', '90+', '50+'),
+('kotlin_guild', 'CodeCraft Guild', 'CODER', 'Trade Kotlin Multiplatform, Compose UI, backend APIs, and code review sessions with fellow builders', '210+', '99+')
+on conflict (id) do nothing;
