@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.skillcircle.backend.BackendStatus
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.Course
 import com.skillcircle.model.ExploreArticle
@@ -246,7 +247,53 @@ fun HomeScreen(store: SkillCircleStore) {
 
             Spacer(Modifier.height(16.dp))
 
+            if (store.backendStatus == BackendStatus.ERROR && store.lastBackendError != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFFFEDE6),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = store.lastBackendError ?: "Supabase sync error",
+                            fontSize = 12.sp,
+                            color = SkillCircleColors.BadgeRed,
+                            modifier = Modifier.weight(1f).padding(end = 10.dp)
+                        )
+                        Text(
+                            text = "Retry",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.EspressoButton,
+                            modifier = Modifier.clickable { store.retryBackendSync() }
+                        )
+                    }
+                }
+            }
+
             val displayedCourses = if (showAllCourses) store.courses else store.courses.take(2)
+            if (displayedCourses.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SkillCircleColors.CreamLight,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (store.backendStatus == BackendStatus.CONNECTING) {
+                            "Loading courses from Supabase..."
+                        } else {
+                            "No courses synced yet. Ensure supabase/schema.sql has been executed in Supabase SQL Editor."
+                        },
+                        fontSize = 13.sp,
+                        color = Color(0xFF4F4B41),
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
             displayedCourses.forEach { course ->
                 FreeLearningCourseCard(
                     course = course,
@@ -773,7 +820,31 @@ fun MentorProfileScreen(
     mentorId: String,
     searchContext: String
 ) {
-    val mentor: Mentor = store.getMentor(mentorId) ?: store.mentors.first()
+    val mentor: Mentor? = store.getMentor(mentorId) ?: store.mentors.firstOrNull()
+    if (mentor == null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SkillCircleColors.CreamBg)
+        ) {
+            BronzeTopBar(
+                leading = {
+                    BackArrowIcon(
+                        tint = Color.White,
+                        size = 24.dp,
+                        modifier = Modifier.clickable { store.navigateBack() }
+                    )
+                },
+                center = {
+                    Text("Mentor Profile", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                }
+            )
+            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text("Mentor data is syncing from Supabase...", fontSize = 14.sp, color = Color(0xFF5D5748))
+            }
+        }
+        return
+    }
     val sent = store.hasSentSwapTo(mentor.id)
     val bookmarked = store.isMentorBookmarked(mentor.id)
     val uriHandler = LocalUriHandler.current

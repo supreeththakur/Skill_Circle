@@ -18,11 +18,17 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 enum class BackendStatus(val label: String) {
-    LOCAL_MODE("Local Mode (Offline / Unconfigured)"),
+    DISCONNECTED("Supabase Not Connected"),
     CONNECTING("Connecting to Supabase..."),
     CONNECTED("Connected to Supabase"),
-    ERROR("Supabase Sync Error")
+    ERROR("Supabase Error")
 }
+
+data class SignUpOutcome(
+    val userId: String?,
+    val hasActiveSession: Boolean,
+    val email: String
+)
 
 data class RemoteSnapshot(
     val profile: ProfileRow? = null,
@@ -43,17 +49,14 @@ class SupabaseBackend {
     private var activeUrl: String = ""
     private var activeKey: String = ""
 
-    fun ensureClient(): SupabaseClient? {
+    fun ensureClient(): SupabaseClient {
         if (!SupabaseConfig.isConfigured) {
-            client = null
-            activeUrl = ""
-            activeKey = ""
-            return null
+            error("Supabase URL and publishable key are required.")
         }
         val url = SupabaseConfig.url
         val key = SupabaseConfig.anonKey
         if (client != null && activeUrl == url && activeKey == key) {
-            return client
+            return client!!
         }
         val created = createSupabaseClient(
             supabaseUrl = url,
@@ -77,18 +80,18 @@ class SupabaseBackend {
     }
 
     suspend fun currentUserId(): String? {
-        val c = ensureClient() ?: return null
+        val c = ensureClient()
         c.auth.awaitInitialization()
         return c.auth.currentUserOrNull()?.id
     }
 
     suspend fun signIn(emailInput: String, passwordInput: String): Result<String> = runCatching {
-        val c = ensureClient() ?: error("Supabase is not configured")
+        val c = ensureClient()
         c.auth.signInWith(Email) {
             email = emailInput.trim()
             password = passwordInput
         }
-        c.auth.currentUserOrNull()?.id ?: error("Signed in, but user session ID unavailable")
+        c.auth.currentUserOrNull()?.id ?: error("Signed in, but user session ID is unavailable")
     }
 
     suspend fun signUp(
@@ -96,40 +99,40 @@ class SupabaseBackend {
         passwordInput: String,
         firstName: String,
         lastName: String
-    ): Result<String?> = runCatching {
-        val c = ensureClient() ?: error("Supabase is not configured")
-        c.auth.signUpWith(Email) {
-            email = emailInput.trim()
+    ): Result<SignUpOutcome> = runCatching {
+        val c = ensureClient()
+        val cleanedEmail = emailInput.trim()
+        val createdUser = c.auth.signUpWith(Email) {
+            email = cleanedEmail
             password = passwordInput
             data = buildJsonObject {
                 put("first_name", firstName.trim())
                 put("last_name", lastName.trim())
             }
         }
-        c.auth.currentUserOrNull()?.id
+        val sessionUid = c.auth.currentUserOrNull()?.id
+        SignUpOutcome(
+            userId = sessionUid ?: createdUser?.id,
+            hasActiveSession = sessionUid != null,
+            email = cleanedEmail
+        )
     }
 
     suspend fun resetPassword(emailInput: String): Result<Unit> = runCatching {
-        val c = ensureClient() ?: error("Supabase is not configured")
+        val c = ensureClient()
         c.auth.resetPasswordForEmail(emailInput.trim())
     }
 
     suspend fun signOut(): Result<Unit> = runCatching {
-        val c = ensureClient() ?: return@runCatching
+        val c = ensureClient()
         c.auth.signOut()
     }
 
     suspend fun fetchRemoteSnapshot(userId: String?): Result<RemoteSnapshot> = runCatching {
-        val c = ensureClient() ?: error("Supabase is not configured")
-        val mentors = runCatching {
-            c.postgrest["mentors"].select().decodeList<MentorRow>()
-        }.getOrDefault(emptyList())
-        val courses = runCatching {
-            c.postgrest["courses"].select().decodeList<CourseRow>()
-        }.getOrDefault(emptyList())
-        val communities = runCatching {
-            c.postgrest["communities"].select().decodeList<CommunityRow>()
-        }.getOrDefault(emptyList())
+        val c = ensureClient()
+        val mentors = c.postgrest["mentors"].select().decodeList<MentorRow>()
+        val courses = c.postgrest["courses"].select().decodeList<CourseRow>()
+        val communities = c.postgrest["communities"].select().decodeList<CommunityRow>()
 
         if (userId == null) {
             return@runCatching RemoteSnapshot(
@@ -139,53 +142,37 @@ class SupabaseBackend {
             )
         }
 
-        val profile = runCatching {
-            c.postgrest["profiles"].select {
-                filter { eq("id", userId) }
-            }.decodeSingleOrNull<ProfileRow>()
-        }.getOrNull()
+        val profile = c.postgrest["profiles"].select {
+            filter { eq("id", userId) }
+        }.decodeSingleOrNull<ProfileRow>()
 
-        val memberships = runCatching {
-            c.postgrest["community_members"].select {
-                filter { eq("user_id", userId) }
-            }.decodeList<CommunityMemberRow>()
-        }.getOrDefault(emptyList())
+        val memberships = c.postgrest["community_members"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<CommunityMemberRow>()
 
-        val swaps = runCatching {
-            c.postgrest["swap_requests"].select {
-                filter { eq("user_id", userId) }
-            }.decodeList<SwapRequestRow>()
-        }.getOrDefault(emptyList())
+        val swaps = c.postgrest["swap_requests"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<SwapRequestRow>()
 
-        val threads = runCatching {
-            c.postgrest["chat_threads"].select {
-                filter { eq("user_id", userId) }
-            }.decodeList<ChatThreadRow>()
-        }.getOrDefault(emptyList())
+        val threads = c.postgrest["chat_threads"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<ChatThreadRow>()
 
-        val messages = runCatching {
-            c.postgrest["chat_messages"].select {
-                filter { eq("user_id", userId) }
-            }.decodeList<ChatMessageRow>()
-        }.getOrDefault(emptyList())
+        val messages = c.postgrest["chat_messages"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<ChatMessageRow>()
 
-        val classes = runCatching {
-            c.postgrest["scheduled_classes"].select {
-                filter { eq("user_id", userId) }
-            }.decodeList<ScheduledClassRow>()
-        }.getOrDefault(emptyList())
+        val classes = c.postgrest["scheduled_classes"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<ScheduledClassRow>()
 
-        val bookmarks = runCatching {
-            c.postgrest["bookmarks"].select {
-                filter { eq("user_id", userId) }
-            }.decodeList<BookmarkRow>()
-        }.getOrDefault(emptyList())
+        val bookmarks = c.postgrest["bookmarks"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<BookmarkRow>()
 
-        val history = runCatching {
-            c.postgrest["history_logs"].select {
-                filter { eq("user_id", userId) }
-            }.decodeList<HistoryLogRow>()
-        }.getOrDefault(emptyList())
+        val history = c.postgrest["history_logs"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<HistoryLogRow>()
 
         RemoteSnapshot(
             profile = profile,
@@ -202,41 +189,35 @@ class SupabaseBackend {
         )
     }
 
-    suspend fun upsertProfile(row: ProfileRow) {
-        val c = ensureClient() ?: return
-        runCatching {
-            c.postgrest["profiles"].upsert(row)
+    suspend fun upsertProfile(row: ProfileRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["profiles"].upsert(row)
+    }
+
+    suspend fun uploadAvatar(userId: String, slot: Int, bytes: ByteArray): Result<String> = runCatching {
+        val c = ensureClient()
+        val path = "$userId/avatar_$slot.jpg"
+        c.storage.from("avatars").upload(path, bytes) {
+            upsert = true
+        }
+        c.storage.from("avatars").publicUrl(path)
+    }
+
+    suspend fun upsertSwap(row: SwapRequestRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["swap_requests"].upsert(row)
+    }
+
+    suspend fun deleteSwap(swapId: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["swap_requests"].delete {
+            filter { eq("id", swapId) }
         }
     }
 
-    suspend fun uploadAvatar(userId: String, slot: Int, bytes: ByteArray): String? {
-        val c = ensureClient() ?: return null
-        return runCatching {
-            val path = "$userId/avatar_$slot.jpg"
-            c.storage.from("avatars").upload(path, bytes) {
-                upsert = true
-            }
-            c.storage.from("avatars").publicUrl(path)
-        }.getOrNull()
-    }
-
-    suspend fun upsertSwap(row: SwapRequestRow) {
-        val c = ensureClient() ?: return
-        runCatching { c.postgrest["swap_requests"].upsert(row) }
-    }
-
-    suspend fun deleteSwap(swapId: String) {
-        val c = ensureClient() ?: return
+    suspend fun setCommunityMembership(userId: String, communityId: String, joined: Boolean): Result<Unit> =
         runCatching {
-            c.postgrest["swap_requests"].delete {
-                filter { eq("id", swapId) }
-            }
-        }
-    }
-
-    suspend fun setCommunityMembership(userId: String, communityId: String, joined: Boolean) {
-        val c = ensureClient() ?: return
-        runCatching {
+            val c = ensureClient()
             if (joined) {
                 c.postgrest["community_members"].upsert(
                     CommunityMemberRow(communityId = communityId, userId = userId, status = "joined")
@@ -250,16 +231,15 @@ class SupabaseBackend {
                 }
             }
         }
+
+    suspend fun insertCommunity(row: CommunityRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["communities"].upsert(row)
     }
 
-    suspend fun insertCommunity(row: CommunityRow) {
-        val c = ensureClient() ?: return
-        runCatching { c.postgrest["communities"].upsert(row) }
-    }
-
-    suspend fun setBookmark(userId: String, itemType: String, itemId: String, saved: Boolean) {
-        val c = ensureClient() ?: return
+    suspend fun setBookmark(userId: String, itemType: String, itemId: String, saved: Boolean): Result<Unit> =
         runCatching {
+            val c = ensureClient()
             if (saved) {
                 c.postgrest["bookmarks"].upsert(
                     BookmarkRow(userId = userId, itemType = itemType, itemId = itemId)
@@ -274,30 +254,38 @@ class SupabaseBackend {
                 }
             }
         }
+
+    suspend fun upsertChatThread(row: ChatThreadRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["chat_threads"].upsert(row)
     }
 
-    suspend fun upsertChatThread(row: ChatThreadRow) {
-        val c = ensureClient() ?: return
-        runCatching { c.postgrest["chat_threads"].upsert(row) }
+    suspend fun markAllThreadsRead(userId: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["chat_threads"].update({
+            set("has_unread", false)
+        }) {
+            filter { eq("user_id", userId) }
+        }
     }
 
-    suspend fun upsertChatMessage(row: ChatMessageRow) {
-        val c = ensureClient() ?: return
-        runCatching { c.postgrest["chat_messages"].upsert(row) }
+    suspend fun upsertChatMessage(row: ChatMessageRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["chat_messages"].upsert(row)
     }
 
-    suspend fun upsertScheduledClass(row: ScheduledClassRow) {
-        val c = ensureClient() ?: return
-        runCatching { c.postgrest["scheduled_classes"].upsert(row) }
+    suspend fun upsertScheduledClass(row: ScheduledClassRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["scheduled_classes"].upsert(row)
     }
 
-    suspend fun insertHistoryLog(row: HistoryLogRow) {
-        val c = ensureClient() ?: return
-        runCatching { c.postgrest["history_logs"].upsert(row) }
+    suspend fun insertHistoryLog(row: HistoryLogRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["history_logs"].upsert(row)
     }
 
     suspend fun subscribeToMessages(onChange: suspend (PostgresAction) -> Unit) {
-        val c = ensureClient() ?: return
+        val c = ensureClient()
         val channel = c.realtime.channel("skillcircle-messages")
         val flow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
             table = "chat_messages"

@@ -341,6 +341,14 @@ fun SkillCircleApp() {
                                 else -> SkillCircleColors.EspressoButton
                             }
                         )
+                        store.lastBackendError?.let { err ->
+                            Text(
+                                text = err,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = SkillCircleColors.BadgeRed
+                            )
+                        }
                         OutlinedAuthField(
                             value = sbUrl,
                             onValueChange = { sbUrl = it },
@@ -349,17 +357,13 @@ fun SkillCircleApp() {
                         OutlinedAuthField(
                             value = sbKey,
                             onValueChange = { sbKey = it },
-                            placeholder = "Supabase Anon Key"
+                            placeholder = "Supabase Publishable / Anon Key"
                         )
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        if (sbUrl.isNotBlank() || sbKey.isNotBlank()) {
-                            store.configureSupabase(sbUrl, sbKey)
-                        } else {
-                            store.showToast("Settings saved")
-                        }
+                        store.configureSupabase(sbUrl, sbKey)
                         store.showSettingsDialog = false
                     }) { Text("Save & Sync", fontWeight = FontWeight.Bold) }
                 },

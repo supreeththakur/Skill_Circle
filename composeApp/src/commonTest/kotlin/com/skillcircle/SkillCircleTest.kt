@@ -1,6 +1,7 @@
 package com.skillcircle
 
 import com.skillcircle.backend.ProfileRow
+import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.UserProfile
 import kotlinx.serialization.json.Json
@@ -47,5 +48,11 @@ class SkillCircleTest {
         assertTrue(json.contains("\"first_name\":\"Supreeth\""))
         val decoded = Json.decodeFromString<ProfileRow>(json)
         assertEquals(row, decoded)
+    }
+
+    @Test
+    fun supabaseDefaultConfigIsPresent() {
+        assertEquals("https://cgpwsrpackhjgeqcpclo.supabase.co", SupabaseConfig.url)
+        assertTrue(SupabaseConfig.isConfigured)
     }
 }

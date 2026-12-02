@@ -1,5 +1,5 @@
--- SkillCircle Supabase Database Schema, RLS Policies, Storage & Seed Data
--- Run this script once in your Supabase Dashboard -> SQL Editor.
+-- SkillCircle Supabase Database Schema, RLS Policies, Storage & Seed Data (Idempotent)
+-- Run this script in your Supabase Dashboard -> SQL Editor -> New Query -> Run.
 
 create extension if not exists "pgcrypto";
 
@@ -33,16 +33,19 @@ create table if not exists public.profiles (
 
 alter table public.profiles enable row level security;
 
+drop policy if exists "Profiles are viewable by authenticated users" on public.profiles;
 create policy "Profiles are viewable by authenticated users"
     on public.profiles for select
     to authenticated
     using (true);
 
+drop policy if exists "Users can insert own profile" on public.profiles;
 create policy "Users can insert own profile"
     on public.profiles for insert
     to authenticated
     with check (auth.uid() = id);
 
+drop policy if exists "Users can update own profile" on public.profiles;
 create policy "Users can update own profile"
     on public.profiles for update
     to authenticated
@@ -90,6 +93,7 @@ create table if not exists public.mentors (
 
 alter table public.mentors enable row level security;
 
+drop policy if exists "Mentors readable by everyone" on public.mentors;
 create policy "Mentors readable by everyone"
     on public.mentors for select
     using (true);
@@ -109,6 +113,7 @@ create table if not exists public.courses (
 
 alter table public.courses enable row level security;
 
+drop policy if exists "Courses readable by everyone" on public.courses;
 create policy "Courses readable by everyone"
     on public.courses for select
     using (true);
@@ -127,10 +132,12 @@ create table if not exists public.communities (
 
 alter table public.communities enable row level security;
 
+drop policy if exists "Communities readable by everyone" on public.communities;
 create policy "Communities readable by everyone"
     on public.communities for select
     using (true);
 
+drop policy if exists "Authenticated users can create communities" on public.communities;
 create policy "Authenticated users can create communities"
     on public.communities for insert
     to authenticated
@@ -146,6 +153,7 @@ create table if not exists public.community_members (
 
 alter table public.community_members enable row level security;
 
+drop policy if exists "Users manage own community memberships" on public.community_members;
 create policy "Users manage own community memberships"
     on public.community_members for all
     to authenticated
@@ -165,6 +173,7 @@ create table if not exists public.swap_requests (
 
 alter table public.swap_requests enable row level security;
 
+drop policy if exists "Users manage own swap requests" on public.swap_requests;
 create policy "Users manage own swap requests"
     on public.swap_requests for all
     to authenticated
@@ -187,6 +196,7 @@ create table if not exists public.chat_threads (
 
 alter table public.chat_threads enable row level security;
 
+drop policy if exists "Users manage own chat threads" on public.chat_threads;
 create policy "Users manage own chat threads"
     on public.chat_threads for all
     to authenticated
@@ -207,6 +217,7 @@ create table if not exists public.chat_messages (
 
 alter table public.chat_messages enable row level security;
 
+drop policy if exists "Users manage own chat messages" on public.chat_messages;
 create policy "Users manage own chat messages"
     on public.chat_messages for all
     to authenticated
@@ -231,6 +242,7 @@ create table if not exists public.scheduled_classes (
 
 alter table public.scheduled_classes enable row level security;
 
+drop policy if exists "Users manage own scheduled classes" on public.scheduled_classes;
 create policy "Users manage own scheduled classes"
     on public.scheduled_classes for all
     to authenticated
@@ -248,6 +260,7 @@ create table if not exists public.bookmarks (
 
 alter table public.bookmarks enable row level security;
 
+drop policy if exists "Users manage own bookmarks" on public.bookmarks;
 create policy "Users manage own bookmarks"
     on public.bookmarks for all
     to authenticated
@@ -267,6 +280,7 @@ create table if not exists public.history_logs (
 
 alter table public.history_logs enable row level security;
 
+drop policy if exists "Users manage own history logs" on public.history_logs;
 create policy "Users manage own history logs"
     on public.history_logs for all
     to authenticated
@@ -278,23 +292,35 @@ insert into storage.buckets (id, name, public)
 values ('avatars', 'avatars', true)
 on conflict (id) do nothing;
 
+drop policy if exists "Public read access for avatars" on storage.objects;
 create policy "Public read access for avatars"
     on storage.objects for select
     using (bucket_id = 'avatars');
 
+drop policy if exists "Users can upload own avatars" on storage.objects;
 create policy "Users can upload own avatars"
     on storage.objects for insert
     to authenticated
     with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
 
+drop policy if exists "Users can update own avatars" on storage.objects;
 create policy "Users can update own avatars"
     on storage.objects for update
     to authenticated
     using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
 
 -- 11. REALTIME PUBLICATION
-alter publication supabase_realtime add table public.chat_messages;
-alter publication supabase_realtime add table public.swap_requests;
+do $$
+begin
+    alter publication supabase_realtime add table public.chat_messages;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+    alter publication supabase_realtime add table public.swap_requests;
+exception when duplicate_object then null;
+end $$;
 
 -- 12. SEED MENTORS, COURSES & COMMUNITIES
 insert into public.mentors (id, name, role, rating, experience_years, likes_label, swaps_label, reviews_count, avatar_key, phone, email, linkedin_url, description, achievements, category_tags)

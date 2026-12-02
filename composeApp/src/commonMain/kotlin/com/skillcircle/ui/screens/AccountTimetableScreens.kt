@@ -926,23 +926,15 @@ fun TimeTableScreen(store: SkillCircleStore) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    store.scheduledClasses.add(
-                        0,
-                        ScheduledClass(
-                            id = "custom_${store.scheduledClasses.size + 1}",
-                            monthName = currentMonthName,
-                            dayOfMonth = selectedDay,
-                            year = selectedYear,
-                            timingLabel = customTiming.ifBlank { "4:00 - 6:00 pm" },
-                            totalDays = 1,
-                            gapDays = 0,
-                            note = customTopic,
-                            partnerName = "Robbie Harrison",
-                            topic = customTopic.ifBlank { "Custom Skill Swap" }
-                        )
+                    store.addCustomScheduledClass(
+                        monthName = currentMonthName,
+                        dayOfMonth = selectedDay,
+                        year = selectedYear,
+                        timingLabel = customTiming,
+                        topic = customTopic,
+                        partnerName = "SkillCircle Session"
                     )
                     showCustomizeEditor = false
-                    store.showToast("Meeting updated for $selectedDay $currentMonthName")
                 }) { Text("Save", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {

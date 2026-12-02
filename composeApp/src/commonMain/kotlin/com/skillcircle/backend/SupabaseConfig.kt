@@ -3,19 +3,22 @@ package com.skillcircle.backend
 import com.skillcircle.platform.AppStorage
 
 object SupabaseConfig {
-    // Optionally hardcode your Supabase Project URL and Anon Key here,
-    // or configure them anytime inside the app under Account -> Settings -> Supabase Backend.
-    private const val DEFAULT_SUPABASE_URL = ""
-    private const val DEFAULT_SUPABASE_ANON_KEY = ""
+    private const val DEFAULT_SUPABASE_URL = "https://cgpwsrpackhjgeqcpclo.supabase.co"
+    private const val DEFAULT_SUPABASE_ANON_KEY = "sb_publishable_DeuLHxOxGmzjWUXsg28hPw_umfLJOls"
 
     private const val KEY_URL = "supabase_url"
     private const val KEY_ANON_KEY = "supabase_anon_key"
 
     val url: String
-        get() = AppStorage.getString(KEY_URL, DEFAULT_SUPABASE_URL).trim().trimEnd('/')
+        get() = AppStorage.getString(KEY_URL, DEFAULT_SUPABASE_URL)
+            .trim()
+            .trimEnd('/')
+            .ifBlank { DEFAULT_SUPABASE_URL }
 
     val anonKey: String
-        get() = AppStorage.getString(KEY_ANON_KEY, DEFAULT_SUPABASE_ANON_KEY).trim()
+        get() = AppStorage.getString(KEY_ANON_KEY, DEFAULT_SUPABASE_ANON_KEY)
+            .trim()
+            .ifBlank { DEFAULT_SUPABASE_ANON_KEY }
 
     val isConfigured: Boolean
         get() = url.startsWith("https://") &&
@@ -27,8 +30,8 @@ object SupabaseConfig {
         AppStorage.putString(KEY_ANON_KEY, key.trim())
     }
 
-    fun clearCredentials() {
-        AppStorage.putString(KEY_URL, "")
-        AppStorage.putString(KEY_ANON_KEY, "")
+    fun resetToDefaultCredentials() {
+        AppStorage.putString(KEY_URL, DEFAULT_SUPABASE_URL)
+        AppStorage.putString(KEY_ANON_KEY, DEFAULT_SUPABASE_ANON_KEY)
     }
 }

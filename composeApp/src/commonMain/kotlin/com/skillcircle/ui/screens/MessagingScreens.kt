@@ -174,16 +174,31 @@ fun MessagesInboxScreen(store: SkillCircleStore) {
                     fontWeight = FontWeight.Bold,
                     color = SkillCircleColors.BronzeBar,
                     modifier = Modifier.clickable {
-                        store.threads.indices.forEach { i ->
-                            store.threads[i] = store.threads[i].copy(hasUnread = false)
-                        }
-                        store.showToast("All messages marked as read")
+                        store.markAllThreadsRead()
                     }
                 )
             }
         }
 
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        if (filteredThreads.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (searchQuery.isBlank()) {
+                        "No Supabase chats yet.\nAccept a swap or open a mentor's profile to start messaging."
+                    } else {
+                        "No conversations matching \"$searchQuery\"."
+                    },
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    textAlign = TextAlign.Center,
+                    color = Color(0xFF5D5748)
+                )
+            }
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
             items(filteredThreads, key = { it.id }) { thread ->
                 Column(
                     modifier = Modifier
@@ -245,12 +260,37 @@ fun MessagesInboxScreen(store: SkillCircleStore) {
                 }
             }
         }
+        }
     }
 }
 
 @Composable
 fun ChatThreadScreen(store: SkillCircleStore, threadId: String) {
-    val thread: ChatThread = store.threads.find { it.id == threadId } ?: store.threads.first()
+    val thread: ChatThread? = store.threads.find { it.id == threadId } ?: store.threads.firstOrNull()
+    if (thread == null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SkillCircleColors.CreamBg)
+        ) {
+            BronzeTopBar(
+                leading = {
+                    BackArrowIcon(
+                        tint = Color.White,
+                        size = 24.dp,
+                        modifier = Modifier.clickable { store.navigateBack() }
+                    )
+                },
+                center = {
+                    Text("Messages", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                }
+            )
+            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text("Chat thread is loading from Supabase...", fontSize = 14.sp, color = Color(0xFF5D5748))
+            }
+        }
+        return
+    }
     var messageInput by remember { mutableStateOf("") }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showEmojiTray by remember { mutableStateOf(false) }

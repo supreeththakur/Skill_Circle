@@ -295,11 +295,11 @@ private fun TiltedAvatarCard(
 
 @Composable
 fun LoginScreen(store: SkillCircleStore) {
-    var identifier by remember { mutableStateOf(if (store.rememberPassword) store.userProfile.email else "") }
-    var password by remember { mutableStateOf(if (store.rememberPassword) "skillcircle123" else "") }
+    var identifier by remember { mutableStateOf(if (store.rememberPassword) store.rememberedEmail else "") }
+    var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var showForgotDialog by remember { mutableStateOf(false) }
-    var resetEmail by remember { mutableStateOf(store.userProfile.email) }
+    var resetEmail by remember { mutableStateOf(store.rememberedEmail) }
 
     Column(
         modifier = Modifier
@@ -387,7 +387,7 @@ fun LoginScreen(store: SkillCircleStore) {
 
         Spacer(Modifier.height(26.dp))
         EspressoButton(
-            text = "LOGIN",
+            text = if (store.isAuthBusy) "SIGNING IN..." else "LOGIN",
             onClick = {
                 if (identifier.isBlank() || password.isBlank()) {
                     store.showToast("Please enter email and password")
@@ -416,13 +416,13 @@ fun LoginScreen(store: SkillCircleStore) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             SocialButton("G", Color(0xFFDB4437)) {
-                store.completeLogin("google.user@skillcircle.app", "oauth")
+                store.showToast("Use Email/Password login or enable Google OAuth in Supabase Auth")
             }
             SocialButton("f", Color(0xFF3B5998)) {
-                store.completeLogin("fb.user@skillcircle.app", "oauth")
+                store.showToast("Use Email/Password login or enable Facebook OAuth in Supabase Auth")
             }
             SocialButton("", Color.Black) {
-                store.completeLogin("apple.user@skillcircle.app", "oauth")
+                store.showToast("Use Email/Password login or enable Apple OAuth in Supabase Auth")
             }
         }
     }
@@ -529,10 +529,10 @@ fun CreateAccountScreen(store: SkillCircleStore) {
 
         Spacer(Modifier.height(30.dp))
         EspressoButton(
-            text = "Create Account",
+            text = if (store.isAuthBusy) "Creating Account..." else "Create Account",
             onClick = {
-                if (firstName.isBlank() || email.isBlank()) {
-                    store.showToast("Enter your first name and email to continue")
+                if (firstName.isBlank() || email.isBlank() || password.length < 6) {
+                    store.showToast("Enter first name, valid email, and 6+ character password")
                 } else {
                     store.beginRegistration(firstName, lastName, phone, email, password)
                 }

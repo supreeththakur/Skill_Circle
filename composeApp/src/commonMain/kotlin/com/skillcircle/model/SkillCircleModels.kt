@@ -165,11 +165,11 @@ data class MembershipPlan(
 )
 
 data class UserProfile(
-    val firstName: String = "Supreeth",
-    val lastName: String = "Thakur",
-    val phone: String = "+91 98765 43210",
-    val email: String = "supreeth@skillcircle.app",
-    val password: String = "skillcircle123",
+    val firstName: String = "",
+    val lastName: String = "",
+    val phone: String = "",
+    val email: String = "",
+    val password: String = "",
     val dobMonthIndex: Int = 4, // May (0-based)
     val dobYear: Int = 2003,
     val dobDay: Int = 6,

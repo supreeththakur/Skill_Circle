@@ -23,36 +23,47 @@ object AndroidContextHolder {
         appContext = context.applicationContext
     }
 
-    fun requirePrefs(): SharedPreferences {
-        val ctx = appContext ?: error("AndroidContextHolder not initialized")
-        return ctx.getSharedPreferences("skillcircle_prefs", Context.MODE_PRIVATE)
-    }
+    fun prefsOrNull(): SharedPreferences? =
+        appContext?.getSharedPreferences("skillcircle_prefs", Context.MODE_PRIVATE)
 }
 
 actual object AppStorage {
+    private val memoryFallback = mutableMapOf<String, Any>()
+
     actual fun getString(key: String, default: String): String =
-        AndroidContextHolder.requirePrefs().getString(key, default) ?: default
+        AndroidContextHolder.prefsOrNull()?.getString(key, default)
+            ?: (memoryFallback[key] as? String ?: default)
 
     actual fun putString(key: String, value: String) {
-        AndroidContextHolder.requirePrefs().edit().putString(key, value).apply()
+        val prefs = AndroidContextHolder.prefsOrNull()
+        if (prefs != null) prefs.edit().putString(key, value).apply()
+        else memoryFallback[key] = value
     }
 
     actual fun getBoolean(key: String, default: Boolean): Boolean =
-        AndroidContextHolder.requirePrefs().getBoolean(key, default)
+        AndroidContextHolder.prefsOrNull()?.getBoolean(key, default)
+            ?: (memoryFallback[key] as? Boolean ?: default)
 
     actual fun putBoolean(key: String, value: Boolean) {
-        AndroidContextHolder.requirePrefs().edit().putBoolean(key, value).apply()
+        val prefs = AndroidContextHolder.prefsOrNull()
+        if (prefs != null) prefs.edit().putBoolean(key, value).apply()
+        else memoryFallback[key] = value
     }
 
     actual fun getInt(key: String, default: Int): Int =
-        AndroidContextHolder.requirePrefs().getInt(key, default)
+        AndroidContextHolder.prefsOrNull()?.getInt(key, default)
+            ?: (memoryFallback[key] as? Int ?: default)
 
     actual fun putInt(key: String, value: Int) {
-        AndroidContextHolder.requirePrefs().edit().putInt(key, value).apply()
+        val prefs = AndroidContextHolder.prefsOrNull()
+        if (prefs != null) prefs.edit().putInt(key, value).apply()
+        else memoryFallback[key] = value
     }
 
     actual fun clearAll() {
-        AndroidContextHolder.requirePrefs().edit().clear().apply()
+        val prefs = AndroidContextHolder.prefsOrNull()
+        if (prefs != null) prefs.edit().clear().apply()
+        else memoryFallback.clear()
     }
 }
 
