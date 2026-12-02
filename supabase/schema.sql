@@ -1,7 +1,4 @@
--- SkillCircle Supabase Database Schema, RLS Policies, Storage & Seed Data (Idempotent)
--- Run this script in your Supabase Dashboard -> SQL Editor -> New Query -> Run.
-
-create extension if not exists "pgcrypto";
+-- SkillCircle Supabase Database Schema, RLS Policies, Indexes, Storage & Seed Data (Idempotent)
 
 -- 1. PROFILES
 create table if not exists public.profiles (
@@ -34,26 +31,32 @@ create table if not exists public.profiles (
 alter table public.profiles enable row level security;
 
 drop policy if exists "Profiles are viewable by authenticated users" on public.profiles;
-create policy "Profiles are viewable by authenticated users"
+drop policy if exists "Users can view own profile" on public.profiles;
+create policy "Users can view own profile"
     on public.profiles for select
     to authenticated
-    using (true);
+    using ((select auth.uid()) = id);
 
 drop policy if exists "Users can insert own profile" on public.profiles;
 create policy "Users can insert own profile"
     on public.profiles for insert
     to authenticated
-    with check (auth.uid() = id);
+    with check ((select auth.uid()) = id);
 
 drop policy if exists "Users can update own profile" on public.profiles;
 create policy "Users can update own profile"
     on public.profiles for update
     to authenticated
-    using (auth.uid() = id);
+    using ((select auth.uid()) = id)
+    with check ((select auth.uid()) = id);
 
 -- Auto-create profile row on auth.users signup
 create or replace function public.handle_new_user()
-returns trigger as $$
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
 begin
     insert into public.profiles (id, email, first_name, last_name)
     values (
@@ -65,7 +68,9 @@ begin
     on conflict (id) do nothing;
     return new;
 end;
-$$ language plpgsql security definer;
+$$;
+
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
@@ -96,6 +101,7 @@ alter table public.mentors enable row level security;
 drop policy if exists "Mentors readable by everyone" on public.mentors;
 create policy "Mentors readable by everyone"
     on public.mentors for select
+    to anon, authenticated
     using (true);
 
 -- 3. COURSES CATALOG (Public Read)
@@ -116,6 +122,7 @@ alter table public.courses enable row level security;
 drop policy if exists "Courses readable by everyone" on public.courses;
 create policy "Courses readable by everyone"
     on public.courses for select
+    to anon, authenticated
     using (true);
 
 -- 4. COMMUNITIES & MEMBERSHIPS
@@ -130,18 +137,21 @@ create table if not exists public.communities (
     created_at timestamptz not null default now()
 );
 
+create index if not exists idx_communities_created_by on public.communities (created_by);
+
 alter table public.communities enable row level security;
 
 drop policy if exists "Communities readable by everyone" on public.communities;
 create policy "Communities readable by everyone"
     on public.communities for select
+    to anon, authenticated
     using (true);
 
 drop policy if exists "Authenticated users can create communities" on public.communities;
 create policy "Authenticated users can create communities"
     on public.communities for insert
     to authenticated
-    with check (auth.uid() = created_by or created_by is null);
+    with check ((select auth.uid()) = created_by);
 
 create table if not exists public.community_members (
     community_id text not null references public.communities(id) on delete cascade,
@@ -151,14 +161,16 @@ create table if not exists public.community_members (
     primary key (community_id, user_id)
 );
 
+create index if not exists idx_community_members_user_id on public.community_members (user_id);
+
 alter table public.community_members enable row level security;
 
 drop policy if exists "Users manage own community memberships" on public.community_members;
 create policy "Users manage own community memberships"
     on public.community_members for all
     to authenticated
-    using (auth.uid() = user_id)
-    with check (auth.uid() = user_id);
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
 
 -- 5. SWAP REQUESTS
 create table if not exists public.swap_requests (
@@ -171,14 +183,16 @@ create table if not exists public.swap_requests (
     created_at timestamptz not null default now()
 );
 
+create index if not exists idx_swap_requests_user_id on public.swap_requests (user_id);
+
 alter table public.swap_requests enable row level security;
 
 drop policy if exists "Users manage own swap requests" on public.swap_requests;
 create policy "Users manage own swap requests"
     on public.swap_requests for all
     to authenticated
-    using (auth.uid() = user_id)
-    with check (auth.uid() = user_id);
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
 
 -- 6. CHAT THREADS & MESSAGES
 create table if not exists public.chat_threads (
@@ -194,14 +208,16 @@ create table if not exists public.chat_threads (
     updated_at timestamptz not null default now()
 );
 
+create index if not exists idx_chat_threads_user_id on public.chat_threads (user_id);
+
 alter table public.chat_threads enable row level security;
 
 drop policy if exists "Users manage own chat threads" on public.chat_threads;
 create policy "Users manage own chat threads"
     on public.chat_threads for all
     to authenticated
-    using (auth.uid() = user_id)
-    with check (auth.uid() = user_id);
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
 
 create table if not exists public.chat_messages (
     id text primary key,
@@ -215,14 +231,17 @@ create table if not exists public.chat_messages (
     created_at timestamptz not null default now()
 );
 
+create index if not exists idx_chat_messages_thread_id on public.chat_messages (thread_id);
+create index if not exists idx_chat_messages_user_id on public.chat_messages (user_id);
+
 alter table public.chat_messages enable row level security;
 
 drop policy if exists "Users manage own chat messages" on public.chat_messages;
 create policy "Users manage own chat messages"
     on public.chat_messages for all
     to authenticated
-    using (auth.uid() = user_id)
-    with check (auth.uid() = user_id);
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
 
 -- 7. SCHEDULED CLASSES
 create table if not exists public.scheduled_classes (
@@ -240,14 +259,16 @@ create table if not exists public.scheduled_classes (
     created_at timestamptz not null default now()
 );
 
+create index if not exists idx_scheduled_classes_user_id on public.scheduled_classes (user_id);
+
 alter table public.scheduled_classes enable row level security;
 
 drop policy if exists "Users manage own scheduled classes" on public.scheduled_classes;
 create policy "Users manage own scheduled classes"
     on public.scheduled_classes for all
     to authenticated
-    using (auth.uid() = user_id)
-    with check (auth.uid() = user_id);
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
 
 -- 8. BOOKMARKS
 create table if not exists public.bookmarks (
@@ -258,14 +279,16 @@ create table if not exists public.bookmarks (
     primary key (user_id, item_type, item_id)
 );
 
+create index if not exists idx_bookmarks_user_id on public.bookmarks (user_id);
+
 alter table public.bookmarks enable row level security;
 
 drop policy if exists "Users manage own bookmarks" on public.bookmarks;
 create policy "Users manage own bookmarks"
     on public.bookmarks for all
     to authenticated
-    using (auth.uid() = user_id)
-    with check (auth.uid() = user_id);
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
 
 -- 9. HISTORY LOGS
 create table if not exists public.history_logs (
@@ -278,14 +301,16 @@ create table if not exists public.history_logs (
     created_at timestamptz not null default now()
 );
 
+create index if not exists idx_history_logs_user_id on public.history_logs (user_id);
+
 alter table public.history_logs enable row level security;
 
 drop policy if exists "Users manage own history logs" on public.history_logs;
 create policy "Users manage own history logs"
     on public.history_logs for all
     to authenticated
-    using (auth.uid() = user_id)
-    with check (auth.uid() = user_id);
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
 
 -- 10. STORAGE BUCKET FOR PROFILE AVATARS
 insert into storage.buckets (id, name, public)
@@ -295,19 +320,21 @@ on conflict (id) do nothing;
 drop policy if exists "Public read access for avatars" on storage.objects;
 create policy "Public read access for avatars"
     on storage.objects for select
+    to anon, authenticated
     using (bucket_id = 'avatars');
 
 drop policy if exists "Users can upload own avatars" on storage.objects;
 create policy "Users can upload own avatars"
     on storage.objects for insert
     to authenticated
-    with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+    with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text);
 
 drop policy if exists "Users can update own avatars" on storage.objects;
 create policy "Users can update own avatars"
     on storage.objects for update
     to authenticated
-    using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+    using (bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text)
+    with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text);
 
 -- 11. REALTIME PUBLICATION
 do $$
