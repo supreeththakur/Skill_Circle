@@ -21,8 +21,34 @@ import platform.UIKit.UIImagePickerControllerDelegateProtocol
 import platform.UIKit.UIImagePickerControllerOriginalImage
 import platform.UIKit.UIImagePickerControllerSourceType
 import platform.UIKit.UINavigationControllerDelegateProtocol
+import platform.UIKit.UIImpactFeedbackGenerator
+import platform.UIKit.UIImpactFeedbackStyle
 import platform.UIKit.UIViewController
 import platform.darwin.NSObject
+
+data class AppleChromeState(
+    val showTabBar: Boolean = false,
+    val isAdminBar: Boolean = false,
+    val selectedTabIndex: Int = 0,
+    val hasUnreadMessages: Boolean = false,
+    val hasPendingSwaps: Boolean = false,
+    val toastMessage: String? = null
+)
+
+object AppleChromeBridge {
+    var lastState: AppleChromeState = AppleChromeState()
+    var onStateChanged: ((AppleChromeState) -> Unit)? = null
+    var onUserTabSelected: ((Int) -> Unit)? = null
+    var onAdminTabSelected: ((Int) -> Unit)? = null
+
+    fun selectTabFromSwift(index: Int, isAdmin: Boolean) {
+        if (isAdmin) {
+            onAdminTabSelected?.invoke(index)
+        } else {
+            onUserTabSelected?.invoke(index)
+        }
+    }
+}
 
 actual object AppStorage {
     private val defaults: NSUserDefaults
@@ -130,4 +156,48 @@ actual fun currentTimestampLabel(): String {
         dateFormat = "HH:mm"
     }
     return formatter.stringFromDate(NSDate())
+}
+
+actual val usesNativeAppleChrome: Boolean
+    get() = AppleChromeBridge.onStateChanged != null
+
+actual fun syncAppleChrome(
+    showTabBar: Boolean,
+    isAdminBar: Boolean,
+    selectedTabIndex: Int,
+    hasUnreadMessages: Boolean,
+    hasPendingSwaps: Boolean,
+    toastMessage: String?
+) {
+    val next = AppleChromeState(
+        showTabBar = showTabBar,
+        isAdminBar = isAdminBar,
+        selectedTabIndex = selectedTabIndex,
+        hasUnreadMessages = hasUnreadMessages,
+        hasPendingSwaps = hasPendingSwaps,
+        toastMessage = toastMessage
+    )
+    if (next != AppleChromeBridge.lastState) {
+        AppleChromeBridge.lastState = next
+        AppleChromeBridge.onStateChanged?.invoke(next)
+    }
+}
+
+actual fun bindNativeAppleTabCallbacks(
+    onSelectUserTab: (Int) -> Unit,
+    onSelectAdminTab: (Int) -> Unit
+) {
+    AppleChromeBridge.onUserTabSelected = onSelectUserTab
+    AppleChromeBridge.onAdminTabSelected = onSelectAdminTab
+}
+
+private val lightImpactGenerator by lazy {
+    UIImpactFeedbackGenerator(style = UIImpactFeedbackStyle.UIImpactFeedbackStyleLight).apply {
+        prepare()
+    }
+}
+
+actual fun triggerSelectionHaptic() {
+    lightImpactGenerator.impactOccurred()
+    lightImpactGenerator.prepare()
 }

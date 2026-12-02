@@ -59,6 +59,7 @@ import com.skillcircle.model.AppRoute
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.UiNotification
+import com.skillcircle.platform.usesNativeAppleChrome
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.ui.components.DarkGlassCard
@@ -1181,7 +1182,7 @@ fun AdminScreen(
     store: SkillCircleStore,
     modifier: Modifier = Modifier
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0: Overview, 1: Users, 2: Reports, 3: Skills
+    val selectedTab = store.adminSelectedTab // 0: Overview, 1: Users, 2: Reports, 3: Skills
 
     if (!store.isAdmin) {
         Column(modifier = modifier.fillMaxSize()) {
@@ -1380,7 +1381,7 @@ fun AdminScreen(
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = SkillCircleColors.Secondary,
-                                modifier = Modifier.clickable { selectedTab = 2 }
+                                modifier = Modifier.clickable { store.adminSelectedTab = 2 }
                             )
                         }
                     }
@@ -1479,11 +1480,13 @@ fun AdminScreen(
             }
         }
 
-        FloatingAdminTabBar(
-            selectedIndex = selectedTab,
-            onSelectIndex = { selectedTab = it },
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
+        if (!usesNativeAppleChrome) {
+            FloatingAdminTabBar(
+                selectedIndex = selectedTab,
+                onSelectIndex = { store.adminSelectedTab = it },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
     }
 }
 

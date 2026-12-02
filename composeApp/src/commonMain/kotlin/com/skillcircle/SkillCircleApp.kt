@@ -2,21 +2,33 @@ package com.skillcircle
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,15 +46,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -53,6 +74,11 @@ import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
 import com.skillcircle.platform.PlatformBackHandler
+import com.skillcircle.platform.bindNativeAppleTabCallbacks
+import com.skillcircle.platform.syncAppleChrome
+import com.skillcircle.platform.triggerSelectionHaptic
+import com.skillcircle.platform.usesNativeAppleChrome
+import com.skillcircle.state.NavTransitionKind
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.AppBackground
 import com.skillcircle.theme.BackgroundVariant
@@ -96,11 +122,47 @@ import com.skillcircle.ui.screens.WalletScreen
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private fun backgroundVariantFor(route: AppRoute): BackgroundVariant = when (route) {
+    AppRoute.Splash,
+    AppRoute.Login,
+    AppRoute.Home,
+    AppRoute.Wallet,
+    AppRoute.Notifications -> BackgroundVariant.WARM_GLOW
+
+    AppRoute.Onboarding,
+    AppRoute.CreateAccount,
+    is AppRoute.PersonalDob,
+    is AppRoute.PersonalCore,
+    is AppRoute.PersonalBio,
+    is AppRoute.UploadPictures,
+    AppRoute.TimeTable -> BackgroundVariant.ONBOARDING_MINT
+
+    is AppRoute.Search,
+    is AppRoute.MentorProfile,
+    is AppRoute.RequestSwap,
+    AppRoute.Messages,
+    is AppRoute.ChatThread -> BackgroundVariant.EXPLORE_SOFT
+
+    else -> BackgroundVariant.ACCOUNT_ADMIN
+}
+
+private fun isPrimaryTabRoute(route: AppRoute): Boolean = when (route) {
+    AppRoute.Home,
+    is AppRoute.Search,
+    is AppRoute.Swap,
+    AppRoute.Messages,
+    AppRoute.Account -> true
+    else -> false
+}
 
 @Composable
 fun SkillCircleApp() {
     val store = remember { SkillCircleStore() }
     val route = store.currentRoute
+    val previousRoute = store.previousRoute
+    val scope = rememberCoroutineScope()
 
     PlatformBackHandler(enabled = store.canNavigateBack || store.rateSheetClass != null) {
         if (store.rateSheetClass != null) {
@@ -110,6 +172,26 @@ fun SkillCircleApp() {
         }
     }
 
+    DisposableEffect(store) {
+        bindNativeAppleTabCallbacks(
+            onSelectUserTab = { idx ->
+                val tab = when (idx) {
+                    0 -> BottomTab.HOME
+                    1 -> BottomTab.EXPLORE
+                    2 -> BottomTab.SWAP
+                    3 -> BottomTab.MESSAGES
+                    else -> BottomTab.ACCOUNT
+                }
+                store.selectBottomTab(tab)
+            },
+            onSelectAdminTab = { idx ->
+                triggerSelectionHaptic()
+                store.adminSelectedTab = idx.coerceIn(0, 3)
+            }
+        )
+        onDispose { }
+    }
+
     LaunchedEffect(store.toastMessage) {
         if (store.toastMessage != null) {
             delay(2400)
@@ -117,7 +199,7 @@ fun SkillCircleApp() {
         }
     }
 
-    val showBottomBar = when (route) {
+    val showUserTabBar = when (route) {
         AppRoute.Home,
         is AppRoute.Search,
         is AppRoute.Swap,
@@ -127,6 +209,7 @@ fun SkillCircleApp() {
         AppRoute.TimeTable -> true
         else -> false
     }
+    val isAdminRoute = route == AppRoute.Admin && store.isAdmin
 
     val selectedTab: BottomTab? = when (route) {
         AppRoute.Home,
@@ -139,112 +222,253 @@ fun SkillCircleApp() {
         else -> null
     }
 
-    val bgVariant = when (route) {
-        AppRoute.Splash,
-        AppRoute.Login,
-        AppRoute.Home,
-        AppRoute.Wallet,
-        AppRoute.Notifications -> BackgroundVariant.WARM_GLOW
-
-        AppRoute.Onboarding,
-        AppRoute.CreateAccount,
-        is AppRoute.PersonalDob,
-        is AppRoute.PersonalCore,
-        is AppRoute.PersonalBio,
-        is AppRoute.UploadPictures,
-        AppRoute.TimeTable -> BackgroundVariant.ONBOARDING_MINT
-
-        is AppRoute.Search,
-        is AppRoute.MentorProfile,
-        is AppRoute.RequestSwap,
-        AppRoute.Messages,
-        is AppRoute.ChatThread -> BackgroundVariant.EXPLORE_SOFT
-
-        else -> BackgroundVariant.ACCOUNT_ADMIN
-    }
-
     SkillCircleTheme {
-        val hazeState = rememberHazeState()
         val density = LocalDensity.current
         val imeBottomPx = WindowInsets.ime.getBottom(density)
         val imeBottomDp = with(density) { imeBottomPx.toDp() }
         val isKeyboardOpen = imeBottomPx > with(density) { 48.dp.roundToPx() }
+        val composeHazeState = if (!usesNativeAppleChrome) rememberHazeState() else null
 
-        CompositionLocalProvider(LocalHazeState provides hazeState) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                // Soft pastel liquid-glass background canvas
+        val showAnyNativeBar = (showUserTabBar || isAdminRoute) && !isKeyboardOpen && store.rateSheetClass == null
+        val activeTabIdx = when {
+            isAdminRoute -> store.adminSelectedTab
+            selectedTab == BottomTab.HOME -> 0
+            selectedTab == BottomTab.EXPLORE -> 1
+            selectedTab == BottomTab.SWAP -> 2
+            selectedTab == BottomTab.MESSAGES -> 3
+            selectedTab == BottomTab.ACCOUNT -> 4
+            else -> 0
+        }
+
+        SideEffect {
+            syncAppleChrome(
+                showTabBar = showAnyNativeBar,
+                isAdminBar = isAdminRoute,
+                selectedTabIndex = activeTabIdx,
+                hasUnreadMessages = store.unreadMessagesCount > 0,
+                hasPendingSwaps = store.pendingReceivedSwapsCount > 0,
+                toastMessage = store.toastMessage
+            )
+        }
+
+        val canEdgeSwipeBack = previousRoute != null &&
+            !isPrimaryTabRoute(route) &&
+            store.rateSheetClass == null
+
+        var isEdgeDragging by remember { mutableStateOf(false) }
+        val edgeDragPx = remember { Animatable(0f) }
+        var skipNextPopTransition by remember { mutableStateOf(false) }
+
+        val currentCanSwipe by rememberUpdatedState(canEdgeSwipeBack)
+        val edgeSlopPx = with(density) { 38.dp.toPx() }
+        val minFlickVelocityPx = with(density) { 480.dp.toPx() }
+
+        CompositionLocalProvider(LocalHazeState provides composeHazeState) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(route) {
+                        val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!currentCanSwipe || down.position.x > edgeSlopPx) return@awaitEachGesture
+
+                            var detectedRightSwipe = false
+                            val dragChange = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                if (over > 0f) {
+                                    detectedRightSwipe = true
+                                    change.consume()
+                                }
+                            }
+                            if (dragChange == null || !detectedRightSwipe) return@awaitEachGesture
+
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
+                            isEdgeDragging = true
+                            var rawDragX = dragChange.positionChange().x.coerceIn(0f, widthPx)
+
+                            scope.launch { edgeDragPx.snapTo(rawDragX) }
+
+                            val completedDrag = horizontalDrag(dragChange.id) { change ->
+                                val delta = change.positionChange().x
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                rawDragX = (rawDragX + delta).coerceIn(0f, widthPx)
+                                scope.launch { edgeDragPx.snapTo(rawDragX) }
+                            }
+
+                            val velocityX = velocityTracker.calculateVelocity().x
+                            val shouldPop = completedDrag && (
+                                rawDragX > widthPx * 0.26f ||
+                                    (velocityX > minFlickVelocityPx && rawDragX > edgeSlopPx)
+                                )
+
+                            scope.launch {
+                                if (shouldPop) {
+                                    edgeDragPx.animateTo(
+                                        targetValue = widthPx,
+                                        animationSpec = tween(durationMillis = 140)
+                                    )
+                                    triggerSelectionHaptic()
+                                    skipNextPopTransition = true
+                                    isEdgeDragging = false
+                                    edgeDragPx.snapTo(0f)
+                                    store.navigateBack()
+                                } else {
+                                    edgeDragPx.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                    isEdgeDragging = false
+                                    edgeDragPx.snapTo(0f)
+                                }
+                            }
+                        }
+                    }
+            ) {
+                val containerWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
+                val swipeProgress = (edgeDragPx.value / containerWidthPx).coerceIn(0f, 1f)
+                val peekRoute = if (isEdgeDragging && edgeDragPx.value > 0.5f) previousRoute else null
+                val showingPeekBehind = peekRoute != null
+
+                // Cached pastel ambient canvas (no HazeSource on iOS!)
                 AppBackground(
-                    variant = bgVariant,
+                    variant = backgroundVariantFor(route),
                     modifier = Modifier
                         .fillMaxSize()
-                        .hazeSource(state = hazeState, zIndex = 0f)
+                        .then(
+                            if (composeHazeState != null) {
+                                Modifier.hazeSource(state = composeHazeState, zIndex = 0f)
+                            } else {
+                                Modifier
+                            }
+                        )
                 )
 
-                // Screen layer (pushes up cleanly for keyboard IME when open)
+                // Peek-underneath previous route during iOS left-edge swipe back
+                if (peekRoute != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = imeBottomDp)
+                            .graphicsLayer {
+                                translationX = -containerWidthPx * 0.24f * (1f - swipeProgress)
+                            }
+                    ) {
+                        ScreenContent(store = store, route = peekRoute)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.14f * (1f - swipeProgress)))
+                        )
+                    }
+                }
+
+                // Active screen layer
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(bottom = imeBottomDp)
-                        .hazeSource(state = hazeState, zIndex = 1f)
+                        .graphicsLayer {
+                            if (showingPeekBehind) {
+                                translationX = edgeDragPx.value
+                            }
+                        }
+                        .then(
+                            if (composeHazeState != null) {
+                                Modifier.hazeSource(state = composeHazeState, zIndex = 1f)
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
                     AnimatedContent(
                         targetState = route,
                         transitionSpec = {
-                            (fadeIn(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) +
-                                scaleIn(
-                                    initialScale = 0.985f,
-                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                )) togetherWith
-                                (fadeOut(animationSpec = spring(stiffness = Spring.StiffnessMedium)) +
-                                    scaleOut(targetScale = 0.99f))
+                            if (skipNextPopTransition) {
+                                skipNextPopTransition = false
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else when (store.navTransitionKind) {
+                                NavTransitionKind.TAB -> {
+                                    fadeIn(animationSpec = tween(durationMillis = 85)) togetherWith
+                                        fadeOut(animationSpec = tween(durationMillis = 85))
+                                }
+                                NavTransitionKind.PUSH -> {
+                                    (slideInHorizontally(
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        ),
+                                        initialOffsetX = { it }
+                                    ) + fadeIn(tween(110))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            ),
+                                            targetOffsetX = { -it / 4 }
+                                        ) + fadeOut(tween(130)))
+                                }
+                                NavTransitionKind.POP -> {
+                                    (slideInHorizontally(
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        ),
+                                        initialOffsetX = { -it / 4 }
+                                    ) + fadeIn(tween(110))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            ),
+                                            targetOffsetX = { it }
+                                        ) + fadeOut(tween(130)))
+                                }
+                                NavTransitionKind.REPLACE -> {
+                                    fadeIn(tween(160)) togetherWith fadeOut(tween(140))
+                                }
+                            }
                         },
                         label = "liquidGlassRouteTransition"
                     ) { r ->
-                        when (r) {
-                            AppRoute.Splash -> SplashScreen(store)
-                            AppRoute.Onboarding -> OnboardingScreen(store)
-                            AppRoute.Login -> LoginScreen(store)
-                            AppRoute.CreateAccount -> CreateAccountScreen(store)
-                            is AppRoute.PersonalDob -> PersonalDobScreen(store, r.fromAccount)
-                            is AppRoute.PersonalCore -> PersonalCoreScreen(store, r.fromAccount)
-                            is AppRoute.PersonalBio -> PersonalBioScreen(store, r.fromAccount)
-                            is AppRoute.UploadPictures -> UploadPicturesScreen(store, r.fromAccount)
-                            AppRoute.Home -> HomeScreen(store)
-                            is AppRoute.Search -> SearchExploreScreen(store, r.initialQuery, r.showResultsImmediately)
-                            is AppRoute.MentorProfile -> MentorProfileScreen(store, r.mentorId, r.searchContext)
-                            is AppRoute.RequestSwap -> RequestSwapScreen(store, r.mentorId)
-                            is AppRoute.Community -> CommunityScreen(store, r.initialCategory)
-                            is AppRoute.Swap -> SwapScreen(store, r.initialTab)
-                            AppRoute.Messages -> MessagesInboxScreen(store)
-                            is AppRoute.ChatThread -> ChatThreadScreen(store, r.threadId)
-                            AppRoute.Account -> AccountScreen(store)
-                            is AppRoute.ScheduleClass -> ScheduleClassScreen(store, r.preselectedThreadId)
-                            AppRoute.ScheduleRecipients -> ScheduleRecipientsScreen(store)
-                            AppRoute.TimeTable -> TimeTableScreen(store)
-                            AppRoute.Wallet -> WalletScreen(store)
-                            AppRoute.Notifications -> NotificationsScreen(store)
-                            AppRoute.Admin -> AdminScreen(store)
-                            AppRoute.History -> HistoryScreen(store)
-                            AppRoute.Portfolio -> PortfolioScreen(store)
-                            AppRoute.PersonaliseCoaching -> PersonaliseCoachingScreen(store)
-                            AppRoute.Bookmarks -> BookmarksScreen(store)
-                        }
+                        ScreenContent(store = store, route = r)
+                    }
+
+                    // Soft iOS edge-drag shadow divider when swiping back
+                    if (showingPeekBehind) {
+                        Box(
+                            modifier = Modifier
+                                .width(18.dp)
+                                .fillMaxHeight()
+                                .graphicsLayer { translationX = -18.dp.toPx() }
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.14f))
+                                    )
+                                )
+                        )
                     }
                 }
 
-                // Floating 5-tab Liquid Glass bottom navigation pill
-                AnimatedVisibility(
-                    visible = showBottomBar && !isKeyboardOpen && store.rateSheetClass == null,
-                    enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)),
-                    exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)),
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                ) {
-                    FloatingTabBar(
-                        selectedTab = selectedTab,
-                        hasUnreadMessages = store.unreadMessagesCount > 0,
-                        hasPendingSwaps = store.pendingReceivedSwapsCount > 0,
-                        onSelectTab = { store.selectBottomTab(it) }
-                    )
+                // Compose Floating 5-tab Liquid Glass Bar (Android & Wasm; iOS renders native SwiftUI Liquid Glass!)
+                if (!usesNativeAppleChrome) {
+                    AnimatedVisibility(
+                        visible = showUserTabBar && !isKeyboardOpen && store.rateSheetClass == null,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(100)),
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    ) {
+                        FloatingTabBar(
+                            selectedTab = selectedTab,
+                            hasUnreadMessages = store.unreadMessagesCount > 0,
+                            hasPendingSwaps = store.pendingReceivedSwapsCount > 0,
+                            onSelectTab = { store.selectBottomTab(it) }
+                        )
+                    }
                 }
 
                 // 12_Rate_Class modal sheet overlay
@@ -252,40 +476,43 @@ fun SkillCircleApp() {
                     scheduledClass = store.rateSheetClass,
                     balanceAfter = store.timeCredits + 1,
                     onSubmit = { cls, stars, tags, review ->
+                        triggerSelectionHaptic()
                         store.completeClassWithRating(cls, stars, tags, review)
                     },
                     onDismiss = { store.rateSheetClass = null }
                 )
 
-                // Toast glass pill
-                AnimatedVisibility(
-                    visible = store.toastMessage != null,
-                    enter = fadeIn() + scaleIn(initialScale = 0.94f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.94f),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(
-                            bottom = maxOf(
-                                if (showBottomBar && !isKeyboardOpen) 98.dp else 28.dp,
-                                imeBottomDp + 16.dp
-                            ),
-                            start = 24.dp,
-                            end = 24.dp
-                        )
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = SkillCircleColors.DarkGlassTop,
-                        shadowElevation = 10.dp
+                // Toast glass pill (Android & Wasm; iOS renders native SwiftUI Liquid Glass toast!)
+                if (!usesNativeAppleChrome) {
+                    AnimatedVisibility(
+                        visible = store.toastMessage != null,
+                        enter = fadeIn() + scaleIn(initialScale = 0.94f),
+                        exit = fadeOut() + scaleOut(targetScale = 0.94f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(
+                                bottom = maxOf(
+                                    if (showUserTabBar && !isKeyboardOpen) 98.dp else 28.dp,
+                                    imeBottomDp + 16.dp
+                                ),
+                                start = 24.dp,
+                                end = 24.dp
+                            )
                     ) {
-                        Text(
-                            text = store.toastMessage ?: "",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp)
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = SkillCircleColors.DarkGlassTop,
+                            shadowElevation = 10.dp
+                        ) {
+                            Text(
+                                text = store.toastMessage ?: "",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -541,5 +768,41 @@ fun SkillCircleApp() {
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun ScreenContent(
+    store: SkillCircleStore,
+    route: AppRoute
+) {
+    when (route) {
+        AppRoute.Splash -> SplashScreen(store)
+        AppRoute.Onboarding -> OnboardingScreen(store)
+        AppRoute.Login -> LoginScreen(store)
+        AppRoute.CreateAccount -> CreateAccountScreen(store)
+        is AppRoute.PersonalDob -> PersonalDobScreen(store, route.fromAccount)
+        is AppRoute.PersonalCore -> PersonalCoreScreen(store, route.fromAccount)
+        is AppRoute.PersonalBio -> PersonalBioScreen(store, route.fromAccount)
+        is AppRoute.UploadPictures -> UploadPicturesScreen(store, route.fromAccount)
+        AppRoute.Home -> HomeScreen(store)
+        is AppRoute.Search -> SearchExploreScreen(store, route.initialQuery, route.showResultsImmediately)
+        is AppRoute.MentorProfile -> MentorProfileScreen(store, route.mentorId, route.searchContext)
+        is AppRoute.RequestSwap -> RequestSwapScreen(store, route.mentorId)
+        is AppRoute.Community -> CommunityScreen(store, route.initialCategory)
+        is AppRoute.Swap -> SwapScreen(store, route.initialTab)
+        AppRoute.Messages -> MessagesInboxScreen(store)
+        is AppRoute.ChatThread -> ChatThreadScreen(store, route.threadId)
+        AppRoute.Account -> AccountScreen(store)
+        is AppRoute.ScheduleClass -> ScheduleClassScreen(store, route.preselectedThreadId)
+        AppRoute.ScheduleRecipients -> ScheduleRecipientsScreen(store)
+        AppRoute.TimeTable -> TimeTableScreen(store)
+        AppRoute.Wallet -> WalletScreen(store)
+        AppRoute.Notifications -> NotificationsScreen(store)
+        AppRoute.Admin -> AdminScreen(store)
+        AppRoute.History -> HistoryScreen(store)
+        AppRoute.Portfolio -> PortfolioScreen(store)
+        AppRoute.PersonaliseCoaching -> PersonaliseCoachingScreen(store)
+        AppRoute.Bookmarks -> BookmarksScreen(store)
     }
 }

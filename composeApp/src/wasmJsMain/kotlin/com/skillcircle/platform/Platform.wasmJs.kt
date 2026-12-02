@@ -96,3 +96,21 @@ actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String)
 }
 
 actual fun currentTimestampLabel(): String = jsCurrentHHMM()
+
+actual val usesNativeAppleChrome: Boolean = false
+
+actual fun syncAppleChrome(
+    showTabBar: Boolean,
+    isAdminBar: Boolean,
+    selectedTabIndex: Int,
+    hasUnreadMessages: Boolean,
+    hasPendingSwaps: Boolean,
+    toastMessage: String?
+) = Unit
+
+actual fun bindNativeAppleTabCallbacks(
+    onSelectUserTab: (Int) -> Unit,
+    onSelectAdminTab: (Int) -> Unit
+) = Unit
+
+actual fun triggerSelectionHaptic() = Unit

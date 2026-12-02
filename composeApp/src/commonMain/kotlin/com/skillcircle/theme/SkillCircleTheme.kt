@@ -1,6 +1,6 @@
 package com.skillcircle.theme
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -9,6 +9,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -46,21 +47,24 @@ object SkillCircleColors {
     val BlobCream = Color(0xFFFFE2B8)
 
     // Glass & Dark surfaces
-    val GlassTop = Color(0xB8FFFFFF) // ~72%
-    val GlassBottom = Color(0x70FFFFFF) // ~44%
-    val GlassStrongTop = Color(0xE0FFFFFF) // ~88%
-    val GlassStrongBottom = Color(0xA8FFFFFF) // ~66%
+    val GlassTop = Color(0xBCFFFFFF) // ~74%
+    val GlassBottom = Color(0x7EFFFFFF) // ~49%
+    val GlassStrongTop = Color(0xE8FFFFFF) // ~91%
+    val GlassStrongBottom = Color(0xB8FFFFFF) // ~72%
     val GlassRim = Brush.linearGradient(
         0.0f to Color.White,
-        0.5f to Color.White.copy(alpha = 0.35f),
+        0.45f to Color.White.copy(alpha = 0.42f),
         1.0f to Color.White.copy(alpha = 0.90f)
     )
+    val GlassFillBrush = Brush.verticalGradient(listOf(GlassTop, GlassBottom))
+    val GlassStrongFillBrush = Brush.verticalGradient(listOf(GlassStrongTop, GlassStrongBottom))
 
-    val DarkGlassTop = Color(0xEB1C1C1F) // ~92%
-    val DarkGlassBottom = Color(0xE00B0B0C) // ~88%
+    val DarkGlassTop = Color(0xF01C1C1F) // ~94%
+    val DarkGlassBottom = Color(0xE60B0B0C) // ~90%
+    val DarkGlassFillBrush = Brush.verticalGradient(listOf(DarkGlassTop, DarkGlassBottom))
     val DarkGlassRim = Brush.linearGradient(
         0.0f to Color.White.copy(alpha = 0.35f),
-        1.0f to Color.White.copy(alpha = 0.05f)
+        1.0f to Color.White.copy(alpha = 0.06f)
     )
     val ShadowTint = Color(0xFF1A1A2E)
     val Hairline = Color(0x140B0B0C)
@@ -210,61 +214,69 @@ fun SkillCircleTheme(content: @Composable () -> Unit) {
 }
 
 /**
- * Soft Liquid Glass canvas background with 4 ambient pastel color blob layouts.
+ * Soft Liquid Glass canvas background with 4 cached ambient pastel color blob layouts.
  */
 @Composable
 fun AppBackground(
     variant: BackgroundVariant,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.fillMaxSize()) {
-        drawRect(color = SkillCircleColors.Base)
-        val w = size.width
-        val h = size.height
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val baseDim = maxOf(w, h).coerceAtLeast(1f)
 
-        fun drawBlob(cxRatio: Float, cyRatio: Float, radiusRatio: Float, color: Color, alpha: Float = 0.78f) {
-            val center = Offset(w * cxRatio, h * cyRatio)
-            val radius = maxOf(w, h) * radiusRatio
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        color.copy(alpha = alpha),
-                        color.copy(alpha = alpha * 0.45f),
-                        Color.Transparent
-                    ),
-                    center = center,
-                    radius = radius
-                ),
-                radius = radius,
-                center = center
-            )
-        }
+                fun spec(cx: Float, cy: Float, rRatio: Float, color: Color, alpha: Float): Triple<Offset, Float, Brush> {
+                    val center = Offset(w * cx, h * cy)
+                    val radius = baseDim * rRatio
+                    val brush = Brush.radialGradient(
+                        colors = listOf(
+                            color.copy(alpha = alpha),
+                            color.copy(alpha = alpha * 0.45f),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = radius
+                    )
+                    return Triple(center, radius, brush)
+                }
 
-        when (variant) {
-            BackgroundVariant.WARM_GLOW -> {
-                drawBlob(0.15f, 0.14f, 0.52f, SkillCircleColors.BlobPeach, 0.85f)
-                drawBlob(0.88f, 0.28f, 0.48f, SkillCircleColors.BlobBlue, 0.82f)
-                drawBlob(0.12f, 0.68f, 0.50f, SkillCircleColors.BlobCream, 0.78f)
-                drawBlob(0.82f, 0.88f, 0.46f, SkillCircleColors.BlobPink, 0.72f)
+                val blobs = when (variant) {
+                    BackgroundVariant.WARM_GLOW -> listOf(
+                        spec(0.15f, 0.14f, 0.52f, SkillCircleColors.BlobPeach, 0.85f),
+                        spec(0.88f, 0.28f, 0.48f, SkillCircleColors.BlobBlue, 0.82f),
+                        spec(0.12f, 0.68f, 0.50f, SkillCircleColors.BlobCream, 0.78f),
+                        spec(0.82f, 0.88f, 0.46f, SkillCircleColors.BlobPink, 0.72f)
+                    )
+                    BackgroundVariant.ONBOARDING_MINT -> listOf(
+                        spec(0.12f, 0.14f, 0.48f, SkillCircleColors.BlobBlue, 0.82f),
+                        spec(0.88f, 0.18f, 0.44f, SkillCircleColors.BlobPeach, 0.78f),
+                        spec(0.18f, 0.56f, 0.52f, SkillCircleColors.BlobMint, 0.82f),
+                        spec(0.84f, 0.86f, 0.48f, SkillCircleColors.BlobPink, 0.72f)
+                    )
+                    BackgroundVariant.EXPLORE_SOFT -> listOf(
+                        spec(0.18f, 0.12f, 0.48f, SkillCircleColors.BlobBlue, 0.80f),
+                        spec(0.92f, 0.24f, 0.45f, SkillCircleColors.BlobPeach, 0.74f),
+                        spec(0.14f, 0.76f, 0.52f, SkillCircleColors.BlobMint, 0.76f),
+                        spec(0.85f, 0.82f, 0.48f, SkillCircleColors.BlobPink, 0.75f)
+                    )
+                    BackgroundVariant.ACCOUNT_ADMIN -> listOf(
+                        spec(0.18f, 0.14f, 0.46f, SkillCircleColors.BlobPeach, 0.76f),
+                        spec(0.86f, 0.12f, 0.44f, SkillCircleColors.BlobMint, 0.78f),
+                        spec(0.16f, 0.62f, 0.50f, SkillCircleColors.BlobPink, 0.68f),
+                        spec(0.86f, 0.82f, 0.50f, SkillCircleColors.BlobBlue, 0.78f)
+                    )
+                }
+
+                onDrawBehind {
+                    drawRect(color = SkillCircleColors.Base)
+                    for ((center, radius, brush) in blobs) {
+                        drawCircle(brush = brush, radius = radius, center = center)
+                    }
+                }
             }
-            BackgroundVariant.ONBOARDING_MINT -> {
-                drawBlob(0.12f, 0.14f, 0.48f, SkillCircleColors.BlobBlue, 0.82f)
-                drawBlob(0.88f, 0.18f, 0.44f, SkillCircleColors.BlobPeach, 0.78f)
-                drawBlob(0.18f, 0.56f, 0.52f, SkillCircleColors.BlobMint, 0.82f)
-                drawBlob(0.84f, 0.86f, 0.48f, SkillCircleColors.BlobPink, 0.72f)
-            }
-            BackgroundVariant.EXPLORE_SOFT -> {
-                drawBlob(0.18f, 0.12f, 0.48f, SkillCircleColors.BlobBlue, 0.80f)
-                drawBlob(0.92f, 0.24f, 0.45f, SkillCircleColors.BlobPeach, 0.74f)
-                drawBlob(0.14f, 0.76f, 0.52f, SkillCircleColors.BlobMint, 0.76f)
-                drawBlob(0.85f, 0.82f, 0.48f, SkillCircleColors.BlobPink, 0.75f)
-            }
-            BackgroundVariant.ACCOUNT_ADMIN -> {
-                drawBlob(0.18f, 0.14f, 0.46f, SkillCircleColors.BlobPeach, 0.76f)
-                drawBlob(0.86f, 0.12f, 0.44f, SkillCircleColors.BlobMint, 0.78f)
-                drawBlob(0.16f, 0.62f, 0.50f, SkillCircleColors.BlobPink, 0.68f)
-                drawBlob(0.86f, 0.82f, 0.50f, SkillCircleColors.BlobBlue, 0.78f)
-            }
-        }
-    }
+    )
 }

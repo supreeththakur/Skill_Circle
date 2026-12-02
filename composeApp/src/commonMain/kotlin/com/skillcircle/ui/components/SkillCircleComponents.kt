@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.BottomTab
 import com.skillcircle.model.UserProfile
+import com.skillcircle.platform.triggerSelectionHaptic
+import com.skillcircle.platform.usesNativeAppleChrome
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.ui.icons.AdminBarChartIcon
 import com.skillcircle.ui.icons.AdminFlagIcon
@@ -115,26 +117,24 @@ fun Modifier.glassPressScale(
 }
 
 @Composable
-private fun Modifier.applyLiquidBlur(
-    strong: Boolean,
-    radiusDp: Dp = 20.dp
+private fun Modifier.applyFloatingBarBlur(
+    radiusDp: Dp = 22.dp
 ): Modifier {
+    if (usesNativeAppleChrome) return this
     val hazeState = LocalHazeState.current ?: return this
-    val style = remember(strong, radiusDp) {
-        val topAlpha = if (strong) 0.56f else 0.42f
+    val style = remember(radiusDp) {
         HazeBlurStyle {
             blurRadius(radiusDp)
-            noiseFactor(0.04f)
             backgroundColor(Color.Transparent)
-            colorEffects(listOf(HazeColorEffect.tint(Color.White.copy(alpha = topAlpha))))
-            fallbackColorEffect(HazeColorEffect.tint(Color.White.copy(alpha = if (strong) 0.80f else 0.65f)))
+            colorEffects(listOf(HazeColorEffect.tint(Color.White.copy(alpha = 0.54f))))
+            fallbackColorEffect(HazeColorEffect.tint(Color.White.copy(alpha = 0.84f)))
         }
     }
     return this.hazeBlur(input = HazeInput.Sources(hazeState), style = style)
 }
 
 /**
- * Translucent Liquid Glass card with Haze backdrop blur, 1dp white rim border, and soft shadow.
+ * Translucent optical Liquid Glass card with specular rim bevel and spring press feedback.
  */
 @Composable
 fun GlassCard(
@@ -146,13 +146,7 @@ fun GlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val fillBrush = Brush.verticalGradient(
-        if (strong) {
-            listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
-        } else {
-            listOf(SkillCircleColors.GlassTop, SkillCircleColors.GlassBottom)
-        }
-    )
+    val fillBrush = if (strong) SkillCircleColors.GlassStrongFillBrush else SkillCircleColors.GlassFillBrush
     val (pressMod, interaction) = if (onClick != null) {
         Modifier.glassPressScale(enabled = true)
     } else {
@@ -163,13 +157,12 @@ fun GlassCard(
         modifier = modifier
             .then(pressMod)
             .shadow(
-                elevation = 10.dp,
+                elevation = 8.dp,
                 shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.16f)
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
             )
             .clip(shape)
-            .applyLiquidBlur(strong = strong)
             .background(fillBrush, shape)
             .border(1.dp, SkillCircleColors.GlassRim, shape)
             .then(
@@ -177,7 +170,10 @@ fun GlassCard(
                     Modifier.clickable(
                         interactionSource = interaction,
                         indication = null,
-                        onClick = onClick
+                        onClick = {
+                            triggerSelectionHaptic()
+                            onClick()
+                        }
                     )
                 } else {
                     Modifier
@@ -203,9 +199,7 @@ fun DarkGlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val fillBrush = Brush.verticalGradient(
-        listOf(SkillCircleColors.DarkGlassTop, SkillCircleColors.DarkGlassBottom)
-    )
+    val fillBrush = SkillCircleColors.DarkGlassFillBrush
     val (pressMod, interaction) = if (onClick != null) {
         Modifier.glassPressScale(enabled = true)
     } else {
@@ -216,10 +210,10 @@ fun DarkGlassCard(
         modifier = modifier
             .then(pressMod)
             .shadow(
-                elevation = 14.dp,
+                elevation = 12.dp,
                 shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.24f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.26f)
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.22f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.24f)
             )
             .clip(shape)
             .background(fillBrush, shape)
@@ -229,7 +223,10 @@ fun DarkGlassCard(
                     Modifier.clickable(
                         interactionSource = interaction,
                         indication = null,
-                        onClick = onClick
+                        onClick = {
+                            triggerSelectionHaptic()
+                            onClick()
+                        }
                     )
                 } else {
                     Modifier
@@ -282,7 +279,10 @@ fun PrimaryButton(
                 enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
-                onClick = onClick
+                onClick = {
+                    triggerSelectionHaptic()
+                    onClick()
+                }
             )
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center
@@ -321,28 +321,28 @@ fun SecondaryButton(
 ) {
     val shape = CircleShape
     val (pressMod, interaction) = Modifier.glassPressScale()
-    val fillBrush = Brush.verticalGradient(
-        listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
-    )
+    val fillBrush = SkillCircleColors.GlassStrongFillBrush
 
     Box(
         modifier = modifier
             .height(height)
             .then(pressMod)
             .shadow(
-                elevation = 6.dp,
+                elevation = 5.dp,
                 shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.10f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f)
             )
             .clip(shape)
-            .applyLiquidBlur(strong = true)
             .background(fillBrush, shape)
             .border(1.dp, SkillCircleColors.GlassRim, shape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
-                onClick = onClick
+                onClick = {
+                    triggerSelectionHaptic()
+                    onClick()
+                }
             )
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center
@@ -379,9 +379,7 @@ fun GlassIconButton(
     content: @Composable BoxScope.() -> Unit
 ) {
     val (pressMod, interaction) = Modifier.glassPressScale(pressedScale = 0.93f)
-    val fillBrush = Brush.verticalGradient(
-        listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
-    )
+    val fillBrush = SkillCircleColors.GlassStrongFillBrush
 
     Box(modifier = modifier.size(size)) {
         Box(
@@ -389,19 +387,21 @@ fun GlassIconButton(
                 .fillMaxSize()
                 .then(pressMod)
                 .shadow(
-                    elevation = 8.dp,
+                    elevation = 6.dp,
                     shape = CircleShape,
-                    ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f),
-                    spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.16f)
+                    ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
+                    spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
                 )
                 .clip(CircleShape)
-                .applyLiquidBlur(strong = true, radiusDp = 16.dp)
                 .background(fillBrush, CircleShape)
                 .border(1.dp, SkillCircleColors.GlassRim, CircleShape)
                 .clickable(
                     interactionSource = interaction,
                     indication = null,
-                    onClick = onClick
+                    onClick = {
+                        triggerSelectionHaptic()
+                        onClick()
+                    }
                 ),
             contentAlignment = Alignment.Center,
             content = content
@@ -433,9 +433,9 @@ fun GlassChip(
     val (pressMod, interaction) = Modifier.glassPressScale()
     val shape = CircleShape
     val fillBrush = if (selected) {
-        Brush.verticalGradient(listOf(Color(0xFF1C1C1F), SkillCircleColors.Ink))
+        SkillCircleColors.DarkGlassFillBrush
     } else {
-        Brush.verticalGradient(listOf(SkillCircleColors.GlassTop, SkillCircleColors.GlassBottom))
+        SkillCircleColors.GlassFillBrush
     }
     val borderBrush = if (selected) SkillCircleColors.DarkGlassRim else SkillCircleColors.GlassRim
     val textColor by animateColorAsState(
@@ -446,17 +446,17 @@ fun GlassChip(
     Box(
         modifier = modifier
             .then(pressMod)
-            .shadow(
-                elevation = if (selected) 6.dp else 3.dp,
-                shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
-            )
             .clip(shape)
-            .then(if (!selected) Modifier.applyLiquidBlur(strong = false, radiusDp = 14.dp) else Modifier)
             .background(fillBrush, shape)
             .border(1.dp, borderBrush, shape)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = {
+                    triggerSelectionHaptic()
+                    onClick()
+                }
+            )
             .padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -618,15 +618,12 @@ fun GlassTextField(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    val fillBrush = Brush.verticalGradient(
-        listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
-    )
+    val fillBrush = SkillCircleColors.GlassStrongFillBrush
     Box(
         modifier = modifier
             .fillMaxWidth()
             .then(if (singleLine) Modifier.height(height) else Modifier.heightIn(min = height))
             .clip(shape)
-            .applyLiquidBlur(strong = true, radiusDp = 16.dp)
             .background(fillBrush, shape)
             .border(1.dp, SkillCircleColors.GlassRim, shape)
             .padding(horizontal = 16.dp, vertical = if (singleLine) 0.dp else 14.dp),
@@ -688,22 +685,19 @@ fun GlassSegmentedControl(
 ) {
     if (options.isEmpty()) return
     val shape = CircleShape
-    val fillBrush = Brush.verticalGradient(
-        listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassBottom)
-    )
+    val fillBrush = SkillCircleColors.GlassStrongFillBrush
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
             .shadow(
-                elevation = 8.dp,
+                elevation = 6.dp,
                 shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.10f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f)
             )
             .clip(shape)
-            .applyLiquidBlur(strong = true)
             .background(fillBrush, shape)
             .border(1.dp, SkillCircleColors.GlassRim, shape)
             .padding(4.dp)
@@ -745,7 +739,10 @@ fun GlassSegmentedControl(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
-                        ) { onSelect(idx) },
+                        ) {
+                            triggerSelectionHaptic()
+                            onSelect(idx)
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -803,7 +800,7 @@ fun FloatingTabBar(
                     spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.18f)
                 )
                 .clip(barShape)
-                .applyLiquidBlur(strong = true, radiusDp = 24.dp)
+                .applyFloatingBarBlur(radiusDp = 22.dp)
                 .background(fillBrush, barShape)
                 .border(1.dp, SkillCircleColors.GlassRim, barShape)
                 .padding(4.dp)
@@ -919,7 +916,7 @@ fun FloatingAdminTabBar(
                 .height(64.dp)
                 .shadow(16.dp, barShape, ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.16f))
                 .clip(barShape)
-                .applyLiquidBlur(strong = true, radiusDp = 24.dp)
+                .applyFloatingBarBlur(radiusDp = 22.dp)
                 .background(fillBrush, barShape)
                 .border(1.dp, SkillCircleColors.GlassRim, barShape)
                 .padding(4.dp)

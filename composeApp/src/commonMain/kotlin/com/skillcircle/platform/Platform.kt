@@ -20,3 +20,21 @@ expect fun PlatformBackHandler(enabled: Boolean = true, onBack: () -> Unit)
 expect fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit
 
 expect fun currentTimestampLabel(): String
+
+expect val usesNativeAppleChrome: Boolean
+
+expect fun syncAppleChrome(
+    showTabBar: Boolean,
+    isAdminBar: Boolean,
+    selectedTabIndex: Int,
+    hasUnreadMessages: Boolean,
+    hasPendingSwaps: Boolean,
+    toastMessage: String?
+)
+
+expect fun bindNativeAppleTabCallbacks(
+    onSelectUserTab: (Int) -> Unit,
+    onSelectAdminTab: (Int) -> Unit
+)
+
+expect fun triggerSelectionHaptic()

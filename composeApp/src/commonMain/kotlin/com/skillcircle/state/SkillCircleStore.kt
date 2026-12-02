@@ -39,6 +39,7 @@ import com.skillcircle.model.UserProfile
 import com.skillcircle.model.WorkshopItem
 import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.currentTimestampLabel
+import com.skillcircle.platform.triggerSelectionHaptic
 import com.skillcircle.resources.Res
 import com.skillcircle.resources.article_books
 import com.skillcircle.resources.article_internships
@@ -63,6 +64,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
 
+enum class NavTransitionKind {
+    TAB,
+    PUSH,
+    POP,
+    REPLACE
+}
+
 @Stable
 class SkillCircleStore {
 
@@ -83,8 +91,14 @@ class SkillCircleStore {
     val currentRoute: AppRoute
         get() = backStack.lastOrNull() ?: AppRoute.Onboarding
 
+    val previousRoute: AppRoute?
+        get() = if (backStack.size >= 2) backStack[backStack.lastIndex - 1] else null
+
     val canNavigateBack: Boolean
         get() = backStack.size > 1
+
+    var navTransitionKind by mutableStateOf(NavTransitionKind.REPLACE)
+    var adminSelectedTab by mutableStateOf(0)
 
     var isDrawerOpen by mutableStateOf(false)
     var toastMessage by mutableStateOf<String?>(null)
@@ -544,12 +558,14 @@ class SkillCircleStore {
     fun navigate(route: AppRoute) {
         isDrawerOpen = false
         if (backStack.lastOrNull() != route) {
+            navTransitionKind = NavTransitionKind.PUSH
             backStack.add(route)
         }
     }
 
     fun replaceRoot(route: AppRoute) {
         isDrawerOpen = false
+        navTransitionKind = NavTransitionKind.REPLACE
         backStack.clear()
         backStack.add(route)
     }
@@ -560,6 +576,7 @@ class SkillCircleStore {
             return true
         }
         return if (backStack.size > 1) {
+            navTransitionKind = NavTransitionKind.POP
             backStack.removeAt(backStack.lastIndex)
             true
         } else {
@@ -577,6 +594,8 @@ class SkillCircleStore {
             BottomTab.ACCOUNT -> AppRoute.Account
         }
         if (currentRoute == target) return
+        triggerSelectionHaptic()
+        navTransitionKind = NavTransitionKind.TAB
         backStack.clear()
         backStack.add(AppRoute.Home)
         if (target != AppRoute.Home) {
