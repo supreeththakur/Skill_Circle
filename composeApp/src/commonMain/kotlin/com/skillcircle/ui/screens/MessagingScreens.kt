@@ -421,10 +421,9 @@ fun ChatThreadScreen(
                         }
                     }
                     previousListHeight = size.height
-                }
-                .padding(horizontal = 16.dp),
+                },
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(vertical = 14.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
         ) {
             item(key = "day_pill") {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {

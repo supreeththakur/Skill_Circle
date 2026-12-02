@@ -715,7 +715,7 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 14.dp)
+            .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
         StepHeader(
             stepText = if (fromAccount) "My skills" else "Step 2 of 3",

@@ -114,13 +114,15 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         // Brand bar + search & bell icons
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
@@ -158,7 +160,8 @@ fun HomeScreen(
                 fontWeight = FontWeight.Bold,
                 color = SkillCircleColors.Ink,
                 letterSpacing = (-0.6).sp,
-                lineHeight = 36.sp
+                lineHeight = 36.sp,
+                modifier = Modifier.padding(horizontal = 20.dp)
             )
         }
 
@@ -167,7 +170,8 @@ fun HomeScreen(
             item {
                 GlassCard(
                     cornerRadius = 20.dp,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -206,7 +210,8 @@ fun HomeScreen(
             DarkGlassCard(
                 cornerRadius = 28.dp,
                 contentPadding = PaddingValues(22.dp),
-                onClick = { store.navigate(AppRoute.Wallet) }
+                onClick = { store.navigate(AppRoute.Wallet) },
+                modifier = Modifier.padding(horizontal = 20.dp)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -281,7 +286,10 @@ fun HomeScreen(
 
         // Next class card
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = "Next class",
                     fontSize = 18.sp,
@@ -381,11 +389,13 @@ fun HomeScreen(
             }
         }
 
-        // Best matches for you horizontal carousel
+        // Best matches for you horizontal carousel (full-bleed edge-to-edge scrolling)
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -407,6 +417,8 @@ fun HomeScreen(
                 }
 
                 LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     itemsIndexed(store.mentors.take(6)) { index, mentor ->
@@ -423,7 +435,10 @@ fun HomeScreen(
 
         // Workshops near you
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -675,14 +690,16 @@ fun SearchExploreScreen(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = "Explore",
@@ -705,6 +722,7 @@ fun SearchExploreScreen(
                 placeholder = "Search a skill or a person",
                 shape = CircleShape,
                 height = 50.dp,
+                modifier = Modifier.padding(horizontal = 20.dp),
                 leading = { SearchLensIcon(tint = SkillCircleColors.Secondary, size = 19.dp) },
                 trailing = {
                     if (query.isNotEmpty()) {
@@ -724,9 +742,11 @@ fun SearchExploreScreen(
             )
         }
 
-        // Horizontal category chips
+        // Horizontal category chips (full-bleed edge-to-edge scrolling)
         item {
             LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(SeedData.exploreCategories) { _, category ->
@@ -746,13 +766,14 @@ fun SearchExploreScreen(
                 text = "${filteredMentors.size} ${if (filteredMentors.size == 1) "person teaches" else "people teach"} $subject near you",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
-                color = SkillCircleColors.Secondary
+                color = SkillCircleColors.Secondary,
+                modifier = Modifier.padding(horizontal = 20.dp)
             )
         }
 
         if (filteredMentors.isEmpty()) {
             item {
-                GlassCard {
+                GlassCard(modifier = Modifier.padding(horizontal = 20.dp)) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -785,23 +806,29 @@ fun SearchExploreScreen(
                     distance = distanceLabel(index),
                     isBookmarked = store.isMentorBookmarked(mentor.id),
                     onBookmark = { store.toggleMentorBookmark(mentor.id) },
-                    onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) }
+                    onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) },
+                    modifier = Modifier.padding(horizontal = 20.dp)
                 )
             }
         }
 
-        // Free Learning Courses (no prices!)
+        // Free Learning Courses (full-bleed edge-to-edge scrolling)
         if (store.courses.isNotEmpty() && query.isEmpty()) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = "Free learning guides",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
-                        color = SkillCircleColors.Ink
+                        color = SkillCircleColors.Ink,
+                        modifier = Modifier.padding(horizontal = 20.dp)
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         itemsIndexed(store.courses) { _, course ->
                             GlassCard(
                                 modifier = Modifier.width(230.dp),
@@ -862,9 +889,11 @@ private fun ExplorePersonGlassCard(
     distance: String,
     isBookmarked: Boolean,
     onBookmark: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     GlassCard(
+        modifier = modifier,
         cornerRadius = 22.dp,
         contentPadding = PaddingValues(16.dp),
         onClick = onClick
@@ -997,7 +1026,7 @@ fun MentorProfileScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Header card with stats
@@ -1248,7 +1277,7 @@ fun RequestSwapScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Mentor summary card

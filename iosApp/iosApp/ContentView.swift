@@ -172,14 +172,14 @@ private struct AppleLiquidGlassTabBar: View {
 
             let minCenter = itemWidth * 0.5
             let maxCenter = geo.size.width - itemWidth * 0.5
-            let elasticScaleX = 1.0 + (isDraggingPill ? 0.10 : 0.0) + velocityStretchX
-            let elasticScaleY = 1.0 + (isDraggingPill ? 0.14 : 0.0)
+            let elasticScaleX = 1.0 + (isDraggingPill ? 0.05 : 0.0) + min(0.07, velocityStretchX)
+            let elasticScaleY = 1.0 + (isDraggingPill ? 0.07 : 0.0)
 
             ZStack(alignment: .leading) {
                 // Sliding Apple Liquid Glass Active Droplet Lens (translucent, never flat black)
                 activeLiquidDroplet(
-                    width: max(48, itemWidth - 2),
-                    height: max(44, geo.size.height - 2),
+                    width: max(46, itemWidth - 4),
+                    height: max(42, geo.size.height - 4),
                     useNativeGlass: useNativeGlass
                 )
                 .scaleEffect(x: elasticScaleX, y: elasticScaleY)
