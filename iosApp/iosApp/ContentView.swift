@@ -22,30 +22,32 @@ private final class AppleChromeViewModel: ObservableObject {
     private func apply(_ state: AppleChromeState) {
         let nextIndex = Int(state.selectedTabIndex)
         if showTabBar != state.showTabBar || isAdminBar != state.isAdminBar {
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
                 showTabBar = state.showTabBar
                 isAdminBar = state.isAdminBar
             }
         }
         if selectedTabIndex != nextIndex {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.74)) {
                 selectedTabIndex = nextIndex
             }
         }
         hasUnreadMessages = state.hasUnreadMessages
         hasPendingSwaps = state.hasPendingSwaps
         if toastMessage != state.toastMessage {
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
                 toastMessage = state.toastMessage
             }
         }
     }
 
-    func selectTab(_ index: Int) {
+    func selectTab(_ index: Int, triggerHaptic: Bool = true) {
         guard selectedTabIndex != index else { return }
-        let haptic = UIImpactFeedbackGenerator(style: .light)
-        haptic.impactOccurred()
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+        if triggerHaptic {
+            let haptic = UISelectionFeedbackGenerator()
+            haptic.selectionChanged()
+        }
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.74)) {
             selectedTabIndex = index
         }
         AppleChromeBridge.shared.selectTabFromSwift(index: Int32(index), isAdmin: isAdminBar)
@@ -62,7 +64,6 @@ struct ComposeView: UIViewControllerRepresentable {
 
 struct ContentView: View {
     @StateObject private var chrome = AppleChromeViewModel()
-    @Namespace private var activePillNamespace
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -81,8 +82,9 @@ struct ContentView: View {
                         isAdminBar: chrome.isAdminBar,
                         hasUnreadMessages: chrome.hasUnreadMessages,
                         hasPendingSwaps: chrome.hasPendingSwaps,
-                        pillNamespace: activePillNamespace,
-                        onSelect: { chrome.selectTab($0) }
+                        onSelect: { idx, haptic in
+                            chrome.selectTab(idx, triggerHaptic: haptic)
+                        }
                     )
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -97,6 +99,7 @@ struct ContentView: View {
 private struct TabSpec {
     let title: String
     let symbol: String
+    let activeSymbol: String
     let showDot: Bool
 }
 
@@ -105,41 +108,43 @@ private struct AppleLiquidGlassTabBar: View {
     let isAdminBar: Bool
     let hasUnreadMessages: Bool
     let hasPendingSwaps: Bool
-    let pillNamespace: Namespace.ID
-    let onSelect: (Int) -> Void
+    let onSelect: (Int, Bool) -> Void
 
-    @State private var scrubHoverIndex: Int? = nil
+    @State private var dragCenterX: CGFloat? = nil
+    @State private var isDraggingPill: Bool = false
+    @State private var velocityStretchX: CGFloat = 0
+    @State private var lastDragIdx: Int? = nil
+    @State private var selectionHaptic = UISelectionFeedbackGenerator()
+    @State private var impactHaptic = UIImpactFeedbackGenerator(style: .light)
 
     private var tabs: [TabSpec] {
         if isAdminBar {
             return [
-                TabSpec(title: "Overview", symbol: "chart.bar", showDot: false),
-                TabSpec(title: "Users", symbol: "person.2", showDot: false),
-                TabSpec(title: "Reports", symbol: "flag", showDot: false),
-                TabSpec(title: "Skills", symbol: "book", showDot: false)
+                TabSpec(title: "Overview", symbol: "chart.bar", activeSymbol: "chart.bar.fill", showDot: false),
+                TabSpec(title: "Users", symbol: "person.2", activeSymbol: "person.2.fill", showDot: false),
+                TabSpec(title: "Reports", symbol: "flag", activeSymbol: "flag.fill", showDot: false),
+                TabSpec(title: "Skills", symbol: "book", activeSymbol: "book.fill", showDot: false)
             ]
         } else {
             return [
-                TabSpec(title: "Home", symbol: "house", showDot: false),
-                TabSpec(title: "Explore", symbol: "magnifyingglass", showDot: false),
-                TabSpec(title: "Swaps", symbol: "arrow.left.arrow.right", showDot: hasPendingSwaps),
-                TabSpec(title: "Chats", symbol: "bubble.left", showDot: hasUnreadMessages),
-                TabSpec(title: "Account", symbol: "person", showDot: false)
+                TabSpec(title: "Home", symbol: "house", activeSymbol: "house.fill", showDot: false),
+                TabSpec(title: "Explore", symbol: "magnifyingglass", activeSymbol: "magnifyingglass", showDot: false),
+                TabSpec(title: "Swaps", symbol: "arrow.left.arrow.right", activeSymbol: "arrow.left.arrow.right", showDot: hasPendingSwaps),
+                TabSpec(title: "Chats", symbol: "bubble.left", activeSymbol: "bubble.left.fill", showDot: hasUnreadMessages),
+                TabSpec(title: "Account", symbol: "person", activeSymbol: "person.fill", showDot: false)
             ]
         }
     }
 
     var body: some View {
-        let activeIdx = (scrubHoverIndex ?? selectedIndex).clamped(to: 0...(max(0, tabs.count - 1)))
-
         if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                tabBarContent(activeIdx: activeIdx, useNativeGlass: true)
+            GlassEffectContainer(spacing: 10) {
+                tabBarBody(useNativeGlass: true)
                     .glassEffect(.regular.interactive(), in: Capsule())
-                    .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 8)
+                    .shadow(color: Color.black.opacity(0.12), radius: 18, x: 0, y: 8)
             }
         } else {
-            tabBarContent(activeIdx: activeIdx, useNativeGlass: false)
+            tabBarBody(useNativeGlass: false)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(
                     Capsule()
@@ -152,78 +157,182 @@ private struct AppleLiquidGlassTabBar: View {
                             lineWidth: 1
                         )
                 )
-                .shadow(color: Color.black.opacity(0.14), radius: 16, x: 0, y: 8)
+                .shadow(color: Color.black.opacity(0.12), radius: 16, x: 0, y: 8)
         }
     }
 
     @ViewBuilder
-    private func tabBarContent(activeIdx: Int, useNativeGlass: Bool) -> some View {
+    private func tabBarBody(useNativeGlass: Bool) -> some View {
         GeometryReader { geo in
-            let itemWidth = geo.size.width / CGFloat(max(1, tabs.count))
-            HStack(spacing: 0) {
-                ForEach(Array(tabs.enumerated()), id: \.offset) { idx, item in
-                    let isSelected = idx == activeIdx
-                    VStack(spacing: 3) {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: item.symbol)
-                                .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? Color.white : Color(red: 0.043, green: 0.043, blue: 0.047))
-                                .frame(height: 21)
+            let count = max(1, tabs.count)
+            let itemWidth = geo.size.width / CGFloat(count)
+            let safeSelected = selectedIndex.clamped(to: 0...(count - 1))
+            let restingCenter = (CGFloat(safeSelected) + 0.5) * itemWidth
+            let pillCenter = dragCenterX ?? restingCenter
 
-                            if item.showDot {
-                                Circle()
-                                    .fill(Color(red: 0.91, green: 0.282, blue: 0.11))
-                                    .frame(width: 7, height: 7)
-                                    .offset(x: 6, y: -1)
+            let minCenter = itemWidth * 0.5
+            let maxCenter = geo.size.width - itemWidth * 0.5
+            let elasticScaleX = 1.0 + (isDraggingPill ? 0.10 : 0.0) + velocityStretchX
+            let elasticScaleY = 1.0 + (isDraggingPill ? 0.14 : 0.0)
+
+            ZStack(alignment: .leading) {
+                // Sliding Apple Liquid Glass Active Droplet Lens (translucent, never flat black)
+                activeLiquidDroplet(
+                    width: max(48, itemWidth - 2),
+                    height: max(44, geo.size.height - 2),
+                    useNativeGlass: useNativeGlass
+                )
+                .scaleEffect(x: elasticScaleX, y: elasticScaleY)
+                .position(x: pillCenter, y: geo.size.height * 0.5)
+                .animation(.spring(response: 0.34, dampingFraction: 0.74), value: safeSelected)
+                .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isDraggingPill)
+
+                HStack(spacing: 0) {
+                    ForEach(Array(tabs.enumerated()), id: \.offset) { idx, item in
+                        let tabCenter = (CGFloat(idx) + 0.5) * itemWidth
+                        let distance = abs(pillCenter - tabCenter)
+                        let proximity = isDraggingPill
+                            ? max(0.0, min(1.0, 1.0 - (distance / max(1, itemWidth))))
+                            : (idx == safeSelected ? 1.0 : 0.0)
+                        let isHighlighted = proximity > 0.52
+
+                        VStack(spacing: 2.5) {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: isHighlighted ? item.activeSymbol : item.symbol)
+                                    .font(.system(size: 18, weight: isHighlighted ? .semibold : .medium))
+                                    .foregroundStyle(
+                                        isHighlighted
+                                            ? Color(red: 0.91, green: 0.282, blue: 0.11) // SkillCircle Apple Accent
+                                            : Color(red: 0.11, green: 0.11, blue: 0.13).opacity(0.84)
+                                    )
+                                    .frame(height: 21)
+
+                                if item.showDot {
+                                    Circle()
+                                        .fill(Color(red: 0.91, green: 0.282, blue: 0.11))
+                                        .frame(width: 7, height: 7)
+                                        .offset(x: 6, y: -1)
+                                }
                             }
+                            Text(item.title)
+                                .font(.system(size: 10, weight: isHighlighted ? .semibold : .medium))
+                                .foregroundStyle(
+                                    isHighlighted
+                                        ? Color(red: 0.91, green: 0.282, blue: 0.11)
+                                        : Color(red: 0.26, green: 0.26, blue: 0.29)
+                                )
+                                .lineLimit(1)
                         }
-                        Text(item.title)
-                            .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? Color.white : Color(red: 0.369, green: 0.369, blue: 0.40))
-                            .lineLimit(1)
+                        .scaleEffect(1.0 + 0.10 * proximity)
+                        .offset(y: -1.0 * proximity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background {
-                        if isSelected {
-                            if #available(iOS 26.0, *), useNativeGlass {
-                                Capsule()
-                                    .fill(Color(red: 0.043, green: 0.043, blue: 0.047).opacity(0.92))
-                                    .glassEffect(.regular.tint(Color(red: 0.043, green: 0.043, blue: 0.047).opacity(0.85)).interactive(), in: Capsule())
-                                    .glassEffectID("activeTabPill", in: pillNamespace)
-                            } else {
-                                Capsule()
-                                    .fill(Color(red: 0.043, green: 0.043, blue: 0.047))
-                                    .matchedGeometryEffect(id: "activeTabPill", in: pillNamespace)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
                 }
+                .id(isAdminBar)
             }
-            .id(isAdminBar)
             .contentShape(Capsule())
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { value in
-                        let idx = Int(value.location.x / max(1, itemWidth)).clamped(to: 0...(max(0, tabs.count - 1)))
-                        if scrubHoverIndex != idx {
-                            withAnimation(.spring(response: 0.26, dampingFraction: 0.78)) {
-                                scrubHoverIndex = idx
-                            }
-                            if idx != selectedIndex {
-                                onSelect(idx)
-                            }
+                        if !isDraggingPill {
+                            selectionHaptic.prepare()
+                            impactHaptic.prepare()
+                            impactHaptic.impactOccurred()
+                            isDraggingPill = true
+                            lastDragIdx = safeSelected
+                        }
+
+                        let rawX = value.location.x
+                        let dampedX: CGFloat
+                        if rawX < minCenter {
+                            let over = minCenter - rawX
+                            dampedX = minCenter - (over / (1.0 + over / 28.0)) * 0.35
+                        } else if rawX > maxCenter {
+                            let over = rawX - maxCenter
+                            dampedX = maxCenter + (over / (1.0 + over / 28.0)) * 0.35
+                        } else {
+                            dampedX = rawX
+                        }
+
+                        let speed = abs(value.velocity.width)
+                        let nextStretch = min(0.14, speed / 4200.0)
+                        dragCenterX = dampedX
+                        velocityStretchX = nextStretch
+
+                        let hoverIdx = Int(rawX / max(1, itemWidth)).clamped(to: 0...(count - 1))
+                        if lastDragIdx != hoverIdx {
+                            lastDragIdx = hoverIdx
+                            selectionHaptic.selectionChanged()
+                            selectionHaptic.prepare()
+                            onSelect(hoverIdx, false)
                         }
                     }
                     .onEnded { value in
-                        let idx = Int(value.location.x / max(1, itemWidth)).clamped(to: 0...(max(0, tabs.count - 1)))
-                        scrubHoverIndex = nil
-                        onSelect(idx)
+                        let finalIdx = Int(value.location.x / max(1, itemWidth)).clamped(to: 0...(count - 1))
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                            dragCenterX = nil
+                            isDraggingPill = false
+                            velocityStretchX = 0
+                        }
+                        if lastDragIdx != finalIdx || selectedIndex != finalIdx {
+                            onSelect(finalIdx, true)
+                        }
+                        lastDragIdx = nil
                     }
             )
         }
         .frame(height: 58)
         .padding(4)
+    }
+
+    @ViewBuilder
+    private func activeLiquidDroplet(width: CGFloat, height: CGFloat, useNativeGlass: Bool) -> some View {
+        let baseCapsule = Capsule()
+            .fill(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isDraggingPill ? 0.56 : 0.76),
+                        Color.white.opacity(isDraggingPill ? 0.28 : 0.44)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .overlay(
+                Capsule()
+                    .fill(Color.black.opacity(isDraggingPill ? 0.03 : 0.055))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.95),
+                                Color.white.opacity(0.28),
+                                Color.white.opacity(0.75)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: isDraggingPill ? 1.2 : 0.9
+                    )
+            )
+            .frame(width: width, height: height)
+
+        if #available(iOS 26.0, *), useNativeGlass {
+            baseCapsule
+                .glassEffect(
+                    isDraggingPill
+                        ? .clear.interactive()
+                        : .regular.tint(Color.white.opacity(0.30)).interactive(),
+                    in: Capsule()
+                )
+                .shadow(color: Color.black.opacity(isDraggingPill ? 0.14 : 0.07), radius: isDraggingPill ? 12 : 6, x: 0, y: isDraggingPill ? 4 : 2)
+        } else {
+            baseCapsule
+                .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
+        }
     }
 }
 
@@ -233,18 +342,18 @@ private struct AppleGlassToast: View {
     var body: some View {
         let label = Text(text)
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Color.white)
+            .foregroundStyle(Color(red: 0.043, green: 0.043, blue: 0.047))
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
 
         if #available(iOS 26.0, *) {
             label
-                .glassEffect(.regular.tint(Color(red: 0.043, green: 0.043, blue: 0.047).opacity(0.84)), in: Capsule())
-                .shadow(color: Color.black.opacity(0.18), radius: 12, x: 0, y: 4)
+                .glassEffect(.regular.tint(Color.white.opacity(0.60)), in: Capsule())
+                .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
         } else {
             label
-                .background(Color(red: 0.043, green: 0.043, blue: 0.047).opacity(0.90), in: Capsule())
-                .shadow(color: Color.black.opacity(0.18), radius: 12, x: 0, y: 4)
+                .background(.ultraThinMaterial, in: Capsule())
+                .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
         }
     }
 }

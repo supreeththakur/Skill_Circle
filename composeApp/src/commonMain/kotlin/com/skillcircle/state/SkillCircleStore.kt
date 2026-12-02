@@ -99,6 +99,8 @@ class SkillCircleStore {
 
     var navTransitionKind by mutableStateOf(NavTransitionKind.REPLACE)
     var adminSelectedTab by mutableStateOf(0)
+    var lastBottomTabIndex by mutableStateOf(0)
+    var tabSlideDirection by mutableStateOf(1)
 
     var isDrawerOpen by mutableStateOf(false)
     var toastMessage by mutableStateOf<String?>(null)
@@ -594,6 +596,9 @@ class SkillCircleStore {
             BottomTab.ACCOUNT -> AppRoute.Account
         }
         if (currentRoute == target) return
+        val nextIdx = tab.ordinal
+        tabSlideDirection = if (nextIdx >= lastBottomTabIndex) 1 else -1
+        lastBottomTabIndex = nextIdx
         triggerSelectionHaptic()
         navTransitionKind = NavTransitionKind.TAB
         backStack.clear()

@@ -822,9 +822,12 @@ fun FloatingTabBar(
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(28.dp))
                         .background(
-                            Brush.verticalGradient(listOf(Color(0xFF1C1C1F), SkillCircleColors.Ink)),
+                            Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.82f), Color.White.copy(alpha = 0.56f))
+                            ),
                             RoundedCornerShape(28.dp)
                         )
+                        .border(1.dp, SkillCircleColors.GlassRim, RoundedCornerShape(28.dp))
                 )
             }
 
@@ -832,11 +835,11 @@ fun FloatingTabBar(
                 tabs.forEach { (tab, label, showDot) ->
                     val isSelected = selectedTab == tab
                     val contentColor by animateColorAsState(
-                        targetValue = if (isSelected) Color.White else SkillCircleColors.Ink,
+                        targetValue = if (isSelected) SkillCircleColors.Accent else SkillCircleColors.Ink,
                         label = "tabColor"
                     )
                     val labelColor by animateColorAsState(
-                        targetValue = if (isSelected) Color.White else SkillCircleColors.Secondary,
+                        targetValue = if (isSelected) SkillCircleColors.Accent else SkillCircleColors.Secondary,
                         label = "tabLabelColor"
                     )
 
@@ -933,13 +936,19 @@ fun FloatingAdminTabBar(
                     .width(tabWidth)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(28.dp))
-                    .background(SkillCircleColors.Ink, RoundedCornerShape(28.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.82f), Color.White.copy(alpha = 0.56f))
+                        ),
+                        RoundedCornerShape(28.dp)
+                    )
+                    .border(1.dp, SkillCircleColors.GlassRim, RoundedCornerShape(28.dp))
             )
             Row(modifier = Modifier.fillMaxSize()) {
                 labels.forEachIndexed { idx, label ->
                     val isSelected = idx == selectedIndex
-                    val tint by animateColorAsState(if (isSelected) Color.White else SkillCircleColors.Ink)
-                    val lblColor by animateColorAsState(if (isSelected) Color.White else SkillCircleColors.Secondary)
+                    val tint by animateColorAsState(if (isSelected) SkillCircleColors.Accent else SkillCircleColors.Ink)
+                    val lblColor by animateColorAsState(if (isSelected) SkillCircleColors.Accent else SkillCircleColors.Secondary)
                     Box(
                         modifier = Modifier
                             .weight(1f)
