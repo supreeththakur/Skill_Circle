@@ -1,21 +1,31 @@
 package com.skillcircle.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -26,22 +36,25 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -54,368 +67,501 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.BottomTab
-import com.skillcircle.model.Mentor
 import com.skillcircle.model.UserProfile
 import com.skillcircle.theme.SkillCircleColors
-import com.skillcircle.ui.icons.BackArrowIcon
-import com.skillcircle.ui.icons.BookmarkRibbonIcon
+import com.skillcircle.ui.icons.AdminBarChartIcon
+import com.skillcircle.ui.icons.AdminFlagIcon
+import com.skillcircle.ui.icons.BookSkillIcon
 import com.skillcircle.ui.icons.ChatBubbleOutlineIcon
-import com.skillcircle.ui.icons.CrownBadgeIcon
-import com.skillcircle.ui.icons.FilterFunnelIcon
-import com.skillcircle.ui.icons.ForwardArrowIcon
-import com.skillcircle.ui.icons.HamburgerMenuIcon
-import com.skillcircle.ui.icons.HeartOutlineIcon
+import com.skillcircle.ui.icons.ChevronBackIcon
+import com.skillcircle.ui.icons.ChevronRightIcon
 import com.skillcircle.ui.icons.HomeNavIcon
 import com.skillcircle.ui.icons.PersonNavIcon
 import com.skillcircle.ui.icons.SearchLensIcon
-import com.skillcircle.ui.icons.StarNavIcon
-import com.skillcircle.ui.icons.StarRatingRow
-import com.skillcircle.ui.icons.StopwatchIcon
 import com.skillcircle.ui.icons.SwapArrowsIcon
-import org.jetbrains.compose.resources.DrawableResource
+import com.skillcircle.ui.icons.UsersGroupIcon
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 import org.jetbrains.compose.resources.painterResource
+import kotlin.math.absoluteValue
+
+val LocalHazeState = compositionLocalOf<HazeState?> { null }
+
+/**
+ * Spring scale animation helper for tactile card/button presses.
+ */
+@Composable
+fun Modifier.glassPressScale(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.97f,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
+): Pair<Modifier, MutableInteractionSource> {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "pressScale"
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    } to interactionSource
+}
 
 @Composable
-fun BronzeTopBar(
+private fun Modifier.applyLiquidBlur(
+    strong: Boolean,
+    radiusDp: Dp = 20.dp
+): Modifier {
+    val hazeState = LocalHazeState.current ?: return this
+    val style = remember(strong, radiusDp) {
+        val topAlpha = if (strong) 0.56f else 0.42f
+        HazeBlurStyle {
+            blurRadius(radiusDp)
+            noiseFactor(0.04f)
+            backgroundColor(Color.Transparent)
+            colorEffects(listOf(HazeColorEffect.tint(Color.White.copy(alpha = topAlpha))))
+            fallbackColorEffect(HazeColorEffect.tint(Color.White.copy(alpha = if (strong) 0.80f else 0.65f)))
+        }
+    }
+    return this.hazeBlur(input = HazeInput.Sources(hazeState), style = style)
+}
+
+/**
+ * Translucent Liquid Glass card with Haze backdrop blur, 1dp white rim border, and soft shadow.
+ */
+@Composable
+fun GlassCard(
     modifier: Modifier = Modifier,
-    leading: @Composable () -> Unit = {},
-    center: @Composable RowScope.() -> Unit = {},
-    trailing: @Composable () -> Unit = {}
+    cornerRadius: Dp = 24.dp,
+    strong: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(18.dp),
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        color = SkillCircleColors.BronzeBar,
-        shadowElevation = 6.dp,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(64.dp)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            leading()
-            Spacer(Modifier.width(12.dp))
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                content = center
-            )
-            Spacer(Modifier.width(8.dp))
-            trailing()
+    val shape = RoundedCornerShape(cornerRadius)
+    val fillBrush = Brush.verticalGradient(
+        if (strong) {
+            listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
+        } else {
+            listOf(SkillCircleColors.GlassTop, SkillCircleColors.GlassBottom)
         }
+    )
+    val (pressMod, interaction) = if (onClick != null) {
+        Modifier.glassPressScale(enabled = true)
+    } else {
+        Modifier to null
     }
-}
 
-@Composable
-fun WhiteTopBar(
-    title: String,
-    titleColor: Color = SkillCircleColors.InkBlack,
-    useMenuIcon: Boolean = false,
-    onLeadingClick: () -> Unit,
-    leadingTint: Color = SkillCircleColors.InkBlack,
-    trailing: @Composable () -> Unit = {},
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = SkillCircleColors.White,
-        shadowElevation = 4.dp,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(62.dp)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onLeadingClick),
-                contentAlignment = Alignment.Center
-            ) {
-                if (useMenuIcon) {
-                    HamburgerMenuIcon(tint = leadingTint, size = 24.dp)
-                } else {
-                    BackArrowIcon(tint = leadingTint, size = 24.dp)
-                }
-            }
-            if (title.isNotEmpty()) {
-                Spacer(Modifier.width(14.dp))
-                Text(
-                    text = title,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = titleColor,
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            trailing()
-        }
-    }
-}
-
-@Composable
-fun SkillCircleBottomNavBar(
-    selectedTab: BottomTab?,
-    hasUnreadMessages: Boolean,
-    hasPendingSwaps: Boolean,
-    hasAccountBadge: Boolean,
-    onSelectTab: (BottomTab) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = SkillCircleColors.BronzeBar,
-        shadowElevation = 10.dp,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .height(68.dp)
-                .padding(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            NavTabItem(
-                selected = selectedTab == BottomTab.HOME,
-                showDot = false,
-                onClick = { onSelectTab(BottomTab.HOME) }
-            ) {
-                HomeNavIcon(tint = Color.White, size = 25.dp)
-            }
-            NavTabItem(
-                selected = selectedTab == BottomTab.MESSAGES,
-                showDot = hasUnreadMessages,
-                onClick = { onSelectTab(BottomTab.MESSAGES) }
-            ) {
-                StarNavIcon(tint = Color.White, size = 25.dp)
-            }
-            NavTabItem(
-                selected = selectedTab == BottomTab.SWAP,
-                showDot = hasPendingSwaps,
-                onClick = { onSelectTab(BottomTab.SWAP) }
-            ) {
-                SwapArrowsIcon(tint = Color.White, size = 25.dp)
-            }
-            NavTabItem(
-                selected = selectedTab == BottomTab.ACCOUNT,
-                showDot = hasAccountBadge,
-                onClick = { onSelectTab(BottomTab.ACCOUNT) }
-            ) {
-                PersonNavIcon(tint = Color.White, size = 25.dp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun NavTabItem(
-    selected: Boolean,
-    showDot: Boolean,
-    onClick: () -> Unit,
-    icon: @Composable () -> Unit
-) {
     Box(
-        modifier = Modifier
-            .size(50.dp)
-            .clip(CircleShape)
-            .background(if (selected) SkillCircleColors.ActiveNavPill else Color.Transparent)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        icon()
-        if (showDot) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 8.dp, end = 9.dp)
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(SkillCircleColors.BadgeRed)
+        modifier = modifier
+            .then(pressMod)
+            .shadow(
+                elevation = 10.dp,
+                shape = shape,
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.16f)
             )
-        }
+            .clip(shape)
+            .applyLiquidBlur(strong = strong)
+            .background(fillBrush, shape)
+            .border(1.dp, SkillCircleColors.GlassRim, shape)
+            .then(
+                if (onClick != null && interaction != null) {
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            content = content
+        )
     }
 }
 
+/**
+ * Dark near-black (~90%) translucent glass card for wallet/credits and highlight metrics.
+ */
 @Composable
-fun EspressoButton(
+fun DarkGlassCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 28.dp,
+    contentPadding: PaddingValues = PaddingValues(20.dp),
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val fillBrush = Brush.verticalGradient(
+        listOf(SkillCircleColors.DarkGlassTop, SkillCircleColors.DarkGlassBottom)
+    )
+    val (pressMod, interaction) = if (onClick != null) {
+        Modifier.glassPressScale(enabled = true)
+    } else {
+        Modifier to null
+    }
+
+    Box(
+        modifier = modifier
+            .then(pressMod)
+            .shadow(
+                elevation = 14.dp,
+                shape = shape,
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.24f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.26f)
+            )
+            .clip(shape)
+            .background(fillBrush, shape)
+            .border(1.dp, SkillCircleColors.DarkGlassRim, shape)
+            .then(
+                if (onClick != null && interaction != null) {
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            content = content
+        )
+    }
+}
+
+/**
+ * Primary dark pill button with spring press animation.
+ */
+@Composable
+fun PrimaryButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = SkillCircleColors.EspressoButton,
-    contentColor: Color = Color.White,
-    height: Dp = 50.dp,
-    cornerRadius: Dp = 10.dp,
-    fontSize: Int = 16
+    height: Dp = 52.dp,
+    fontSize: Int = 15,
+    enabled: Boolean = true,
+    leading: (@Composable () -> Unit)? = null
 ) {
-    Button(
-        onClick = onClick,
-        shape = RoundedCornerShape(cornerRadius),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = containerColor,
-            contentColor = contentColor
-        ),
-        elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp),
-        modifier = modifier.height(height)
+    val shape = CircleShape
+    val (pressMod, interaction) = Modifier.glassPressScale(enabled = enabled)
+    val fillBrush = Brush.verticalGradient(
+        listOf(
+            Color(0xFF1C1C1F).copy(alpha = if (enabled) 0.94f else 0.45f),
+            SkillCircleColors.Ink.copy(alpha = if (enabled) 0.92f else 0.45f)
+        )
+    )
+
+    Box(
+        modifier = modifier
+            .height(height)
+            .then(pressMod)
+            .shadow(
+                elevation = if (enabled) 8.dp else 0.dp,
+                shape = shape,
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.22f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.24f)
+            )
+            .clip(shape)
+            .background(fillBrush, shape)
+            .border(1.dp, SkillCircleColors.DarkGlassRim, shape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                color = Color.White,
+                fontSize = fontSize.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Secondary frosted glass pill button with Haze blur.
+ */
+@Composable
+fun SecondaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 52.dp,
+    fontSize: Int = 15,
+    leading: (@Composable () -> Unit)? = null
+) {
+    val shape = CircleShape
+    val (pressMod, interaction) = Modifier.glassPressScale()
+    val fillBrush = Brush.verticalGradient(
+        listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
+    )
+
+    Box(
+        modifier = modifier
+            .height(height)
+            .then(pressMod)
+            .shadow(
+                elevation = 6.dp,
+                shape = shape,
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
+            )
+            .clip(shape)
+            .applyLiquidBlur(strong = true)
+            .background(fillBrush, shape)
+            .border(1.dp, SkillCircleColors.GlassRim, shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 18.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                color = SkillCircleColors.Ink,
+                fontSize = fontSize.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Circular 40dp Liquid Glass icon button with optional orange notification dot.
+ */
+@Composable
+fun GlassIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    showBadgeDot: Boolean = false,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val (pressMod, interaction) = Modifier.glassPressScale(pressedScale = 0.93f)
+    val fillBrush = Brush.verticalGradient(
+        listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
+    )
+
+    Box(modifier = modifier.size(size)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(pressMod)
+                .shadow(
+                    elevation = 8.dp,
+                    shape = CircleShape,
+                    ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f),
+                    spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.16f)
+                )
+                .clip(CircleShape)
+                .applyLiquidBlur(strong = true, radiusDp = 16.dp)
+                .background(fillBrush, CircleShape)
+                .border(1.dp, SkillCircleColors.GlassRim, CircleShape)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onClick
+                ),
+            contentAlignment = Alignment.Center,
+            content = content
+        )
+        if (showBadgeDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 1.dp, y = (-1).dp)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(SkillCircleColors.Accent)
+                    .border(1.5.dp, Color.White, CircleShape)
+            )
+        }
+    }
+}
+
+/**
+ * Selectable fully rounded pill chip (selected = dark pill, unselected = glass).
+ */
+@Composable
+fun GlassChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (pressMod, interaction) = Modifier.glassPressScale()
+    val shape = CircleShape
+    val fillBrush = if (selected) {
+        Brush.verticalGradient(listOf(Color(0xFF1C1C1F), SkillCircleColors.Ink))
+    } else {
+        Brush.verticalGradient(listOf(SkillCircleColors.GlassTop, SkillCircleColors.GlassBottom))
+    }
+    val borderBrush = if (selected) SkillCircleColors.DarkGlassRim else SkillCircleColors.GlassRim
+    val textColor by animateColorAsState(
+        targetValue = if (selected) Color.White else SkillCircleColors.Ink,
+        label = "chipTextColor"
+    )
+
+    Box(
+        modifier = modifier
+            .then(pressMod)
+            .shadow(
+                elevation = if (selected) 6.dp else 3.dp,
+                shape = shape,
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
+            )
+            .clip(shape)
+            .then(if (!selected) Modifier.applyLiquidBlur(strong = false, radiusDp = 14.dp) else Modifier)
+            .background(fillBrush, shape)
+            .border(1.dp, borderBrush, shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Compact pill tag for skill labels and role categories.
+ */
+@Composable
+fun GlassTag(
+    text: String,
+    modifier: Modifier = Modifier,
+    backgroundColor: Color? = null,
+    textColor: Color = SkillCircleColors.Ink,
+    dark: Boolean = false
+) {
+    val shape = CircleShape
+    val bg = when {
+        dark -> Brush.verticalGradient(listOf(Color(0xFF1C1C1F), SkillCircleColors.Ink))
+        backgroundColor != null -> SolidColor(backgroundColor)
+        else -> Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.85f), Color.White.copy(alpha = 0.62f)))
+    }
+    val fg = if (dark) Color.White else textColor
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(bg, shape)
+            .then(
+                if (backgroundColor == null && !dark) {
+                    Modifier.border(0.8.dp, Color.White.copy(alpha = 0.9f), shape)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            fontSize = fontSize.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            letterSpacing = 0.5.sp
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
+/**
+ * Pastel circular avatar with crisp initials (or user photo when provided).
+ */
 @Composable
-fun CircularBackButton(
-    onClick: () -> Unit,
+fun GlassAvatar(
+    initials: String,
+    size: Dp = 44.dp,
+    toneSeed: String = initials,
+    customBitmap: ImageBitmap? = null,
+    fontSizeSp: Int = (size.value * 0.36f).toInt().coerceAtLeast(11),
     modifier: Modifier = Modifier
 ) {
+    val palette = SkillCircleColors.AvatarPalette
+    val tint = palette[toneSeed.hashCode().absoluteValue % palette.size]
+
     Box(
         modifier = modifier
-            .size(38.dp)
-            .shadow(3.dp, CircleShape)
+            .size(size)
             .clip(CircleShape)
-            .background(SkillCircleColors.CreamBg)
-            .border(1.3.dp, SkillCircleColors.InkBlack, CircleShape)
-            .clickable(onClick = onClick),
+            .background(tint)
+            .border(1.2.dp, Color.White.copy(alpha = 0.9f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        BackArrowIcon(tint = SkillCircleColors.InkBlack, size = 20.dp)
-    }
-}
-
-@Composable
-fun FilterPillButton(
-    onClick: () -> Unit,
-    activeCount: Int = 0,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = SkillCircleColors.CreamLight,
-        border = BorderStroke(1.dp, SkillCircleColors.BronzeBar),
-        modifier = modifier.clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilterFunnelIcon(tint = SkillCircleColors.EspressoButton, size = 14.dp)
-            Spacer(Modifier.width(5.dp))
+        if (customBitmap != null) {
+            Image(
+                bitmap = customBitmap,
+                contentDescription = initials,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
             Text(
-                text = if (activeCount > 0) "FILTER ($activeCount)" else "FILTER",
-                fontSize = 11.sp,
+                text = initials.take(2).uppercase(),
+                fontSize = fontSizeSp.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = SkillCircleColors.EspressoButton
+                color = SkillCircleColors.Ink
             )
         }
     }
 }
 
-@Composable
-fun OutlinedAuthField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-    isPassword: Boolean = false,
-    passwordVisible: Boolean = false,
-    trailing: (@Composable () -> Unit)? = null
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(50.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(SkillCircleColors.CreamBg)
-            .border(1.4.dp, SkillCircleColors.InkBlack, RoundedCornerShape(10.dp))
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        color = SkillCircleColors.MutedGrayText,
-                        fontSize = 15.sp
-                    )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = SkillCircleColors.InkBlack,
-                        fontSize = 15.sp
-                    ),
-                    cursorBrush = SolidColor(SkillCircleColors.EspressoButton),
-                    visualTransformation = if (isPassword && !passwordVisible) {
-                        PasswordVisualTransformation()
-                    } else {
-                        VisualTransformation.None
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            if (trailing != null) {
-                Spacer(Modifier.width(8.dp))
-                trailing()
-            }
-        }
-    }
-}
-
-@Composable
-fun YellowFormBox(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-    minHeight: Dp = 48.dp,
-    singleLine: Boolean = true
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(minHeight)
-            .clip(RoundedCornerShape(10.dp))
-            .background(SkillCircleColors.FieldYellow)
-            .border(1.4.dp, SkillCircleColors.InkBlack, RoundedCornerShape(10.dp))
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
-    ) {
-        if (value.isEmpty()) {
-            Text(
-                text = placeholder,
-                color = Color(0xFF6B6244),
-                fontSize = 14.sp
-            )
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = singleLine,
-            textStyle = TextStyle(
-                color = SkillCircleColors.InkBlack,
-                fontSize = 14.sp
-            ),
-            cursorBrush = SolidColor(SkillCircleColors.EspressoButton),
-            modifier = Modifier.fillMaxSize()
-        )
+fun initialsFromName(name: String): String {
+    val parts = name.trim().split(" ").filter { it.isNotEmpty() }
+    return when {
+        parts.size >= 2 -> "${parts[0].first()}${parts[1].first()}".uppercase()
+        parts.size == 1 && parts[0].length >= 2 -> parts[0].take(2).uppercase()
+        parts.size == 1 -> parts[0].take(1).uppercase()
+        else -> "SC"
     }
 }
 
@@ -427,208 +573,319 @@ fun UserAvatarImage(
 ) {
     val custom: ImageBitmap? = profile.customPrimaryBitmap
     val presetIdx = profile.primaryPhotoPresetIndex
+    if (custom != null) {
+        GlassAvatar(
+            initials = profile.initials,
+            size = size,
+            toneSeed = profile.email.ifBlank { profile.fullName },
+            customBitmap = custom,
+            modifier = modifier
+        )
+    } else if (presetIdx in SeedData.presetAvatars.indices) {
+        Image(
+            painter = painterResource(SeedData.presetAvatars[presetIdx].second),
+            contentDescription = profile.fullName,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .border(1.2.dp, Color.White.copy(alpha = 0.9f), CircleShape)
+        )
+    } else {
+        GlassAvatar(
+            initials = profile.initials,
+            size = size,
+            toneSeed = profile.email.ifBlank { profile.fullName },
+            modifier = modifier
+        )
+    }
+}
+
+/**
+ * Liquid Glass text input field (radius 16dp by default, or CircleShape for search bars).
+ */
+@Composable
+fun GlassTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(16.dp),
+    height: Dp = 50.dp,
+    singleLine: Boolean = true,
+    isPassword: Boolean = false,
+    passwordVisible: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val fillBrush = Brush.verticalGradient(
+        listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
+    )
     Box(
         modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(Color(0xFFE0E0E0)),
-        contentAlignment = Alignment.Center
-    ) {
-        when {
-            custom != null -> {
-                Image(
-                    bitmap = custom,
-                    contentDescription = profile.fullName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            presetIdx in SeedData.presetAvatars.indices -> {
-                Image(
-                    painter = painterResource(SeedData.presetAvatars[presetIdx].second),
-                    contentDescription = profile.fullName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            else -> {
-                PersonNavIcon(tint = Color.White, size = size * 0.62f)
-            }
-        }
-    }
-}
-
-@Composable
-fun OverlappingAvatars(
-    avatars: List<DrawableResource>,
-    avatarSize: Dp = 26.dp,
-    modifier: Modifier = Modifier
-) {
-    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        avatars.take(3).forEachIndexed { idx, res ->
-            Image(
-                painter = painterResource(res),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .offset(x = (-6 * idx).dp)
-                    .size(avatarSize)
-                    .clip(CircleShape)
-                    .border(1.3.dp, Color.White, CircleShape)
-            )
-        }
-    }
-}
-
-@Composable
-fun MentorListCard(
-    mentor: Mentor,
-    isBookmarked: Boolean,
-    primaryButtonText: String,
-    primaryButtonColor: Color,
-    primaryButtonTextColor: Color = Color.White,
-    secondaryButtonText: String? = null,
-    secondaryButtonColor: Color = SkillCircleColors.ButtonGray,
-    secondaryButtonTextColor: Color = SkillCircleColors.InkBlack,
-    cardBackground: Color = SkillCircleColors.CardYellow,
-    onCardClick: () -> Unit,
-    onBookmarkClick: () -> Unit,
-    onPrimaryClick: () -> Unit,
-    onSecondaryClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = cardBackground,
-        shadowElevation = 5.dp,
-        modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onCardClick)
+            .then(if (singleLine) Modifier.height(height) else Modifier.heightIn(min = height))
+            .clip(shape)
+            .applyLiquidBlur(strong = true, radiusDp = 16.dp)
+            .background(fillBrush, shape)
+            .border(1.dp, SkillCircleColors.GlassRim, shape)
+            .padding(horizontal = 16.dp, vertical = if (singleLine) 0.dp else 14.dp),
+        contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top
+        ) {
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(12.dp))
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = SkillCircleColors.Faint,
+                        fontSize = 15.sp,
+                        maxLines = if (singleLine) 1 else 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = singleLine,
+                    textStyle = TextStyle(
+                        color = SkillCircleColors.Ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal
+                    ),
+                    cursorBrush = SolidColor(SkillCircleColors.Accent),
+                    visualTransformation = if (isPassword && !passwordVisible) {
+                        PasswordVisualTransformation()
+                    } else {
+                        VisualTransformation.None
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (trailing != null) {
+                Spacer(Modifier.width(10.dp))
+                trailing()
+            }
+        }
+    }
+}
+
+/**
+ * Spring-animated Liquid Glass 2-tab segmented control.
+ */
+@Composable
+fun GlassSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (options.isEmpty()) return
+    val shape = CircleShape
+    val fillBrush = Brush.verticalGradient(
+        listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassBottom)
+    )
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .shadow(
+                elevation = 8.dp,
+                shape = shape,
+                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
+                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
+            )
+            .clip(shape)
+            .applyLiquidBlur(strong = true)
+            .background(fillBrush, shape)
+            .border(1.dp, SkillCircleColors.GlassRim, shape)
+            .padding(4.dp)
+    ) {
+        val segmentWidth = maxWidth / options.size
+        val indicatorOffset by animateDpAsState(
+            targetValue = segmentWidth * selectedIndex.coerceIn(0, options.lastIndex),
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "segmentIndicator"
+        )
+
+        Box(
+            modifier = Modifier
+                .offset(x = indicatorOffset)
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(listOf(Color(0xFF1C1C1F), SkillCircleColors.Ink)),
+                    CircleShape
+                )
+        )
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            options.forEachIndexed { idx, label ->
+                val isSelected = idx == selectedIndex
+                val textColor by animateColorAsState(
+                    targetValue = if (isSelected) Color.White else SkillCircleColors.Secondary,
+                    label = "segmentText"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelect(idx) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = textColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Floating Liquid Glass 5-tab navigation bar positioned 16dp above bottom safe area.
+ */
+@Composable
+fun FloatingTabBar(
+    selectedTab: BottomTab?,
+    hasUnreadMessages: Boolean,
+    hasPendingSwaps: Boolean,
+    onSelectTab: (BottomTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tabs = listOf(
+        Triple(BottomTab.HOME, "Home", false),
+        Triple(BottomTab.EXPLORE, "Explore", false),
+        Triple(BottomTab.SWAP, "Swaps", hasPendingSwaps),
+        Triple(BottomTab.MESSAGES, "Chats", hasUnreadMessages),
+        Triple(BottomTab.ACCOUNT, "Account", false)
+    )
+    val selectedIdx = tabs.indexOfFirst { it.first == selectedTab }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+    ) {
+        val barShape = RoundedCornerShape(32.dp)
+        val fillBrush = Brush.verticalGradient(
+            listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
+        )
+
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.Top
+                .height(64.dp)
+                .shadow(
+                    elevation = 16.dp,
+                    shape = barShape,
+                    ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.16f),
+                    spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.18f)
+                )
+                .clip(barShape)
+                .applyLiquidBlur(strong = true, radiusDp = 24.dp)
+                .background(fillBrush, barShape)
+                .border(1.dp, SkillCircleColors.GlassRim, barShape)
+                .padding(4.dp)
         ) {
-            Image(
-                painter = painterResource(mentor.avatar),
-                contentDescription = mentor.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(98.dp)
-                    .clip(RoundedCornerShape(16.dp))
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Text(
-                        text = mentor.name,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SkillCircleColors.InkBlack,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    BookmarkRibbonIcon(
-                        filled = isBookmarked,
-                        tint = SkillCircleColors.InkBlack,
-                        size = 19.dp,
-                        modifier = Modifier
-                            .clickable(onClick = onBookmarkClick)
-                            .padding(2.dp)
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 2.dp)
-                ) {
-                    Text(
-                        text = "${mentor.role}  —  ",
-                        fontSize = 14.sp,
-                        color = SkillCircleColors.InkBlack
-                    )
-                    StarRatingRow(rating = mentor.rating, starSize = 13.dp)
-                }
-                Spacer(Modifier.height(3.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Experience = ",
-                        fontSize = 12.sp,
-                        color = SkillCircleColors.InkBlack
-                    )
-                    Text(
-                        text = "${mentor.experienceYears}year +",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SkillCircleColors.ExperienceGreen
-                    )
-                }
-                Spacer(Modifier.height(7.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        HeartOutlineIcon(size = 15.dp)
-                        Spacer(Modifier.width(4.dp))
-                        Text(mentor.likesLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SwapArrowsIcon(tint = SkillCircleColors.InkBlack, size = 15.dp)
-                        Spacer(Modifier.width(4.dp))
-                        Text(mentor.swapsLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ChatBubbleOutlineIcon(size = 15.dp)
-                        Spacer(Modifier.width(4.dp))
-                        Text("${mentor.reviewsCount}", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = onPrimaryClick,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = primaryButtonColor,
-                        contentColor = primaryButtonTextColor
+            val tabWidth = maxWidth / tabs.size
+            if (selectedIdx >= 0) {
+                val pillX by animateDpAsState(
+                    targetValue = tabWidth * selectedIdx,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
                     ),
+                    label = "floatingTabPill"
+                )
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(34.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-                ) {
-                    Text(
-                        text = primaryButtonText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.sp
-                    )
-                }
-                if (secondaryButtonText != null && onSecondaryClick != null) {
-                    Spacer(Modifier.height(7.dp))
-                    Button(
-                        onClick = onSecondaryClick,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = secondaryButtonColor,
-                            contentColor = secondaryButtonTextColor
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-                    ) {
-                        Text(
-                            text = secondaryButtonText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.sp
+                        .offset(x = pillX)
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(
+                            Brush.verticalGradient(listOf(Color(0xFF1C1C1F), SkillCircleColors.Ink)),
+                            RoundedCornerShape(28.dp)
                         )
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                tabs.forEach { (tab, label, showDot) ->
+                    val isSelected = selectedTab == tab
+                    val contentColor by animateColorAsState(
+                        targetValue = if (isSelected) Color.White else SkillCircleColors.Ink,
+                        label = "tabColor"
+                    )
+                    val labelColor by animateColorAsState(
+                        targetValue = if (isSelected) Color.White else SkillCircleColors.Secondary,
+                        label = "tabLabelColor"
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(28.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectTab(tab) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box {
+                                when (tab) {
+                                    BottomTab.HOME -> HomeNavIcon(tint = contentColor, size = 20.dp)
+                                    BottomTab.EXPLORE -> SearchLensIcon(tint = contentColor, size = 20.dp)
+                                    BottomTab.SWAP -> SwapArrowsIcon(tint = contentColor, size = 20.dp)
+                                    BottomTab.MESSAGES -> ChatBubbleOutlineIcon(tint = contentColor, size = 20.dp)
+                                    BottomTab.ACCOUNT -> PersonNavIcon(tint = contentColor, size = 20.dp)
+                                }
+                                if (showDot && !isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 3.dp, y = (-2).dp)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(SkillCircleColors.Accent)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = label,
+                                fontSize = 10.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = labelColor,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -636,14 +893,140 @@ fun MentorListCard(
     }
 }
 
+/**
+ * Dedicated 4-tab floating Liquid Glass bar for the Admin dashboard (Overview, Users, Reports, Skills).
+ */
+@Composable
+fun FloatingAdminTabBar(
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val labels = listOf("Overview", "Users", "Reports", "Skills")
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+    ) {
+        val barShape = RoundedCornerShape(32.dp)
+        val fillBrush = Brush.verticalGradient(
+            listOf(SkillCircleColors.GlassStrongTop, SkillCircleColors.GlassStrongBottom)
+        )
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .shadow(16.dp, barShape, ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.16f))
+                .clip(barShape)
+                .applyLiquidBlur(strong = true, radiusDp = 24.dp)
+                .background(fillBrush, barShape)
+                .border(1.dp, SkillCircleColors.GlassRim, barShape)
+                .padding(4.dp)
+        ) {
+            val tabWidth = maxWidth / labels.size
+            val pillX by animateDpAsState(
+                targetValue = tabWidth * selectedIndex.coerceIn(0, labels.lastIndex),
+                animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+                label = "adminTabPill"
+            )
+            Box(
+                modifier = Modifier
+                    .offset(x = pillX)
+                    .width(tabWidth)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(SkillCircleColors.Ink, RoundedCornerShape(28.dp))
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                labels.forEachIndexed { idx, label ->
+                    val isSelected = idx == selectedIndex
+                    val tint by animateColorAsState(if (isSelected) Color.White else SkillCircleColors.Ink)
+                    val lblColor by animateColorAsState(if (isSelected) Color.White else SkillCircleColors.Secondary)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(28.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectIndex(idx) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            when (idx) {
+                                0 -> AdminBarChartIcon(tint = tint, size = 20.dp)
+                                1 -> UsersGroupIcon(tint = tint, size = 20.dp)
+                                2 -> AdminFlagIcon(tint = tint, size = 20.dp)
+                                else -> BookSkillIcon(tint = tint, size = 20.dp)
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = label,
+                                fontSize = 10.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = lblColor
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean transparent glass navigation header with circular Back button and centered title.
+ */
+@Composable
+fun GlassTopBar(
+    title: String = "",
+    onBack: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onBack != null) {
+            GlassIconButton(onClick = onBack) {
+                ChevronBackIcon(tint = SkillCircleColors.Ink, size = 20.dp)
+            }
+        } else {
+            Spacer(Modifier.size(40.dp))
+        }
+        Text(
+            text = title,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = SkillCircleColors.Ink,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+        )
+        if (trailing != null) {
+            trailing()
+        } else {
+            Spacer(Modifier.size(40.dp))
+        }
+    }
+}
+
+/**
+ * Liquid Glass monthly calendar card used in Schedule Class and Birth Date flows.
+ */
 @Composable
 fun SkillCircleCalendarCard(
     monthIndex: Int,
     year: Int,
     selectedDay: Int,
     highlightedDays: Set<Int> = emptySet(),
-    backgroundColor: Color = SkillCircleColors.White,
-    selectedIsCoralGradient: Boolean = true,
     showYearInTitle: Boolean = false,
     mondayFirst: Boolean = true,
     onPreviousMonth: () -> Unit,
@@ -661,7 +1044,6 @@ fun SkillCircleCalendarCard(
     val prevYear = if (safeMonth == 0) year - 1 else year
     val daysInPrevMonth = daysInMonth(prevYear, prevMonthIdx)
 
-    // dayOfWeekSun0: 0 = Sunday .. 6 = Saturday
     val firstDaySun0 = dayOfWeekSunday0(year, safeMonth + 1, 1)
     val leadingCount = if (mondayFirst) (firstDaySun0 + 6) % 7 else firstDaySun0
     val headers = if (mondayFirst) {
@@ -671,129 +1053,83 @@ fun SkillCircleCalendarCard(
     }
 
     val cells = buildList {
-        for (i in leadingCount downTo 1) {
-            add((daysInPrevMonth - i + 1) to false)
-        }
-        for (d in 1..daysInMonth) {
-            add(d to true)
-        }
+        for (i in leadingCount downTo 1) add((daysInPrevMonth - i + 1) to false)
+        for (d in 1..daysInMonth) add(d to true)
         var nextDay = 1
-        while (size % 7 != 0 || size < 35) {
-            add(nextDay++ to false)
-        }
+        while (size % 7 != 0 || size < 35) add(nextDay++ to false)
     }
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = backgroundColor,
-        shadowElevation = 4.dp,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+    GlassCard(modifier = modifier.fillMaxWidth(), strong = true) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            GlassIconButton(onClick = onPreviousMonth, size = 34.dp) {
+                ChevronBackIcon(size = 18.dp)
+            }
+            Text(
+                text = if (showYearInTitle) "${monthNames[safeMonth]} $year" else monthNames[safeMonth],
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = SkillCircleColors.Ink
+            )
+            GlassIconButton(onClick = onNextMonth, size = 34.dp) {
+                ChevronRightIcon(tint = SkillCircleColors.Ink, size = 18.dp)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            headers.forEach { label ->
+                Text(
+                    text = label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = SkillCircleColors.Secondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        cells.chunked(7).forEach { week ->
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onPreviousMonth),
-                    contentAlignment = Alignment.Center
-                ) {
-                    BackArrowIcon(tint = SkillCircleColors.InkBlack, size = 20.dp)
-                }
-                Text(
-                    text = if (showYearInTitle) "${monthNames[safeMonth]}, $year" else monthNames[safeMonth],
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SkillCircleColors.InkBlack
-                )
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onNextMonth),
-                    contentAlignment = Alignment.Center
-                ) {
-                    ForwardArrowIcon(tint = SkillCircleColors.InkBlack, size = 20.dp)
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            Row(modifier = Modifier.fillMaxWidth()) {
-                headers.forEach { label ->
-                    Text(
-                        text = label,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SkillCircleColors.InkBlack,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            cells.chunked(7).forEach { week ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    week.forEach { (dayNum, inCurrentMonth) ->
-                        val isSelected = inCurrentMonth && dayNum == selectedDay
-                        val isExtraMarked = inCurrentMonth && dayNum in highlightedDays && !isSelected
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val badgeModifier = when {
-                                isSelected && selectedIsCoralGradient -> Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(Color(0xFFFF6D3D), Color(0xFFFFAC8C))
-                                        )
-                                    )
-                                isSelected -> Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(SkillCircleColors.InkBlack)
-                                isExtraMarked -> Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .border(1.4.dp, SkillCircleColors.CoralOrange, CircleShape)
-                                else -> Modifier.size(34.dp).clip(CircleShape)
-                            }
+                week.forEach { (dayNum, inCurrentMonth) ->
+                    val isSelected = inCurrentMonth && dayNum == selectedDay
+                    val hasClass = inCurrentMonth && dayNum in highlightedDays
+                    Box(
+                        modifier = Modifier.weight(1f).height(38.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(
-                                modifier = badgeModifier.clickable(enabled = inCurrentMonth) {
-                                    onDayClick(dayNum)
-                                },
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) SkillCircleColors.Ink else Color.Transparent)
+                                    .clickable(enabled = inCurrentMonth) { onDayClick(dayNum) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "$dayNum",
                                     fontSize = 14.sp,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = when {
-                                        isSelected && !selectedIsCoralGradient -> Color.White
-                                        isSelected -> SkillCircleColors.InkBlack
-                                        inCurrentMonth -> SkillCircleColors.InkBlack
-                                        else -> Color(0xFF9E9B92)
+                                        isSelected -> Color.White
+                                        inCurrentMonth -> SkillCircleColors.Ink
+                                        else -> SkillCircleColors.Faint
                                     }
+                                )
+                            }
+                            if (hasClass && !isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(4.dp)
+                                        .clip(CircleShape)
+                                        .background(SkillCircleColors.Accent)
                                 )
                             }
                         }
@@ -821,316 +1157,44 @@ private fun dayOfWeekSunday0(year: Int, month1Based: Int, day: Int): Int {
 }
 
 @Composable
-fun SkillCircleDrawerOverlay(
-    isOpen: Boolean,
-    isPremium: Boolean,
-    hasTimeTableDot: Boolean,
-    onDismiss: () -> Unit,
-    onPersonalDetails: () -> Unit,
-    onCommunity: () -> Unit,
-    onPremium: () -> Unit,
-    onTimeTable: () -> Unit,
-    onHistory: () -> Unit,
-    onPortfolio: () -> Unit,
-    onPersonaliseCoaching: () -> Unit,
-    onPolicy: () -> Unit,
-    onHelp: () -> Unit,
-    onLogout: () -> Unit
-) {
-    if (!isOpen) return
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.28f))
-            .clickable(onClick = onDismiss)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
-            color = Color.White,
-            shadowElevation = 16.dp,
-            modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(0.64f)
-                .clickable(enabled = false) {}
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BackArrowIcon(
-                        tint = SkillCircleColors.InkBlack,
-                        size = 24.dp,
-                        modifier = Modifier.clickable(onClick = onDismiss)
-                    )
-                    Spacer(Modifier.width(24.dp))
-                    Text(
-                        text = "Menu",
-                        fontSize = 23.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = SkillCircleColors.InkNavy
-                    )
-                }
-                HorizontalDivider(color = Color(0xFF9C9C9C), thickness = 0.9.dp)
-                Spacer(Modifier.height(10.dp))
-
-                DrawerRowItem(
-                    label = "Personal Details",
-                    onClick = onPersonalDetails,
-                    leading = {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .border(1.8.dp, SkillCircleColors.InkBlack, RoundedCornerShape(5.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            PersonNavIcon(tint = SkillCircleColors.InkBlack, size = 15.dp)
-                        }
-                    }
-                )
-                DrawerRowItem(
-                    label = "Community",
-                    onClick = onCommunity,
-                    leading = {
-                        Canvas(modifier = Modifier.size(22.dp)) {
-                            val r = size.width * 0.13f
-                            drawCircle(SkillCircleColors.InkBlack, r, Offset(size.width * 0.25f, size.height * 0.25f))
-                            drawCircle(SkillCircleColors.InkBlack, r, Offset(size.width * 0.75f, size.height * 0.25f))
-                            drawCircle(SkillCircleColors.InkBlack, r, Offset(size.width * 0.25f, size.height * 0.75f))
-                            drawCircle(SkillCircleColors.InkBlack, r, Offset(size.width * 0.75f, size.height * 0.75f))
-                            drawCircle(SkillCircleColors.InkBlack, r * 1.15f, Offset(size.width * 0.5f, size.height * 0.5f))
-                        }
-                    }
-                )
-                DrawerRowItem(
-                    label = "Premium",
-                    onClick = onPremium,
-                    leading = {
-                        Canvas(modifier = Modifier.size(22.dp)) {
-                            val w = size.width
-                            val h = size.height
-                            val p = androidx.compose.ui.graphics.Path().apply {
-                                moveTo(w * 0.12f, h * 0.78f)
-                                lineTo(w * 0.08f, h * 0.30f)
-                                lineTo(w * 0.34f, h * 0.52f)
-                                lineTo(w * 0.50f, h * 0.18f)
-                                lineTo(w * 0.66f, h * 0.52f)
-                                lineTo(w * 0.92f, h * 0.30f)
-                                lineTo(w * 0.88f, h * 0.78f)
-                                close()
-                            }
-                            drawPath(p, SkillCircleColors.InkBlack)
-                        }
-                    }
-                )
-                DrawerRowItem(
-                    label = "Time Table",
-                    showRedDot = hasTimeTableDot,
-                    onClick = onTimeTable,
-                    leading = { StopwatchIcon(tint = SkillCircleColors.InkBlack, size = 22.dp) }
-                )
-                DrawerRowItem(
-                    label = "History",
-                    onClick = onHistory,
-                    leading = {
-                        Canvas(modifier = Modifier.size(22.dp)) {
-                            val s = size.width * 0.10f
-                            drawArc(
-                                color = SkillCircleColors.InkBlack,
-                                startAngle = -30f,
-                                sweepAngle = 300f,
-                                useCenter = false,
-                                style = androidx.compose.ui.graphics.drawscope.Stroke(s, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                            )
-                            drawLine(SkillCircleColors.InkBlack, Offset(size.width * 0.5f, size.height * 0.3f), Offset(size.width * 0.5f, size.height * 0.55f), s)
-                            drawLine(SkillCircleColors.InkBlack, Offset(size.width * 0.5f, size.height * 0.55f), Offset(size.width * 0.7f, size.height * 0.65f), s)
-                        }
-                    }
-                )
-                DrawerRowItem(
-                    label = "Portfolio",
-                    showPremiumCrown = !isPremium,
-                    onClick = onPortfolio,
-                    leading = {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .background(SkillCircleColors.InkBlack, RoundedCornerShape(4.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Box(Modifier.width(10.dp).height(1.8.dp).background(Color.White))
-                                Box(Modifier.width(7.dp).height(1.8.dp).background(Color.White))
-                            }
-                        }
-                    }
-                )
-                DrawerRowItem(
-                    label = "Personalise\nCoaching",
-                    showPremiumCrown = !isPremium,
-                    onClick = onPersonaliseCoaching,
-                    leading = { PersonNavIcon(tint = SkillCircleColors.InkBlack, size = 22.dp) }
-                )
-
-                Spacer(Modifier.weight(1f))
-
-                Text(
-                    text = "Privacy Policy • Terms of Service",
-                    fontSize = 11.sp,
-                    color = SkillCircleColors.InkBlack,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onPolicy)
-                        .padding(vertical = 10.dp)
-                )
-                HorizontalDivider(color = SkillCircleColors.InkBlack, thickness = 1.dp)
-
-                DrawerRowItem(
-                    label = "Help and feedback",
-                    showDivider = false,
-                    onClick = onHelp,
-                    leading = {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(SkillCircleColors.InkBlack),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("?", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                )
-                DrawerRowItem(
-                    label = "Log out",
-                    showDivider = false,
-                    onClick = onLogout,
-                    leading = { BackArrowIcon(tint = SkillCircleColors.InkBlack, size = 20.dp) }
-                )
-                Spacer(Modifier.height(10.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun DrawerRowItem(
-    label: String,
-    showRedDot: Boolean = false,
-    showPremiumCrown: Boolean = false,
-    showDivider: Boolean = true,
-    onClick: () -> Unit,
-    leading: @Composable () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(modifier = Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                leading()
-            }
-            Spacer(Modifier.width(16.dp))
-            Text(
-                text = label,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = SkillCircleColors.InkBlack,
-                modifier = Modifier.weight(1f)
-            )
-            if (showRedDot) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(SkillCircleColors.BadgeRed)
-                )
-            }
-            if (showPremiumCrown) {
-                CrownBadgeIcon(size = 20.dp)
-            }
-        }
-        if (showDivider) {
-            HorizontalDivider(color = Color(0xFFD5D5D5), thickness = 0.8.dp)
-        }
-    }
-}
-
-@Composable
 fun FilterMentorsDialog(
     minExperience: Int,
     minRating: Float,
     onApply: (Int, Float) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var exp = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(minExperience) }
-    var rating = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(minRating) }
+    var exp by remember { mutableStateOf(minExperience) }
+    var rating by remember { mutableStateOf(minRating) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SkillCircleColors.CreamLight,
-        title = {
-            Text("Filter Skill Mentors", fontWeight = FontWeight.Bold, color = SkillCircleColors.InkNavy)
-        },
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Filter mentors", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Minimum Experience", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Text("Minimum experience", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "All", 3 to "3+ yrs", 5 to "5+ yrs", 7 to "7+ yrs").forEach { (yrs, lbl) ->
-                        val active = exp.value == yrs
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (active) SkillCircleColors.EspressoButton else SkillCircleColors.PastelYellow,
-                            modifier = Modifier.clickable { exp.value = yrs }
-                        ) {
-                            Text(
-                                lbl,
-                                color = if (active) Color.White else SkillCircleColors.InkBlack,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
+                    listOf(0 to "All", 3 to "3+ yrs", 5 to "5+ yrs").forEach { (yrs, lbl) ->
+                        GlassChip(label = lbl, selected = exp == yrs, onClick = { exp = yrs })
                     }
                 }
-                Text("Minimum Rating", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Text("Minimum rating", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0f to "Any", 4.5f to "4.5★+", 4.8f to "4.8★+").forEach { (r, lbl) ->
-                        val active = rating.value == r
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (active) SkillCircleColors.EspressoButton else SkillCircleColors.PastelYellow,
-                            modifier = Modifier.clickable { rating.value = r }
-                        ) {
-                            Text(
-                                lbl,
-                                color = if (active) Color.White else SkillCircleColors.InkBlack,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
+                    listOf(0f to "Any", 4.5f to "4.5+", 4.8f to "4.8+").forEach { (r, lbl) ->
+                        GlassChip(label = lbl, selected = rating == r, onClick = { rating = r })
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(exp.value, rating.value) }) {
-                Text("Apply", fontWeight = FontWeight.Bold, color = SkillCircleColors.EspressoButton)
+            TextButton(onClick = { onApply(exp, rating) }) {
+                Text("Apply", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
             }
         },
         dismissButton = {
             TextButton(onClick = { onApply(0, 0f) }) {
-                Text("Reset", color = SkillCircleColors.MutedGrayText)
+                Text("Reset", color = SkillCircleColors.Accent, fontWeight = FontWeight.SemiBold)
             }
         }
     )

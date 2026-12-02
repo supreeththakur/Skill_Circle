@@ -1,17 +1,18 @@
 package com.skillcircle.data
 
+import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.Course
 import com.skillcircle.model.ExploreArticle
 import com.skillcircle.model.HistoryItem
-import com.skillcircle.model.MembershipPlan
 import com.skillcircle.model.Mentor
 import com.skillcircle.model.ScheduleInviteState
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
+import com.skillcircle.model.WorkshopItem
 import com.skillcircle.resources.Res
 import com.skillcircle.resources.article_books
 import com.skillcircle.resources.article_internships
@@ -567,24 +568,60 @@ object SeedData {
         )
     )
 
-    val membershipPlans: List<MembershipPlan> = listOf(
-        MembershipPlan(
-            id = "plan_12m",
-            months = 12,
-            pricePerMonth = "$6.00/mt",
-            saveBadge = "Save 66%"
+    val exploreCategories = listOf(
+        "All",
+        "Music",
+        "Coding",
+        "Design",
+        "Languages",
+        "Cooking",
+        "Fitness",
+        "Dance"
+    )
+
+    val skillLevels = listOf("Beginner", "Intermediate", "Advanced")
+
+    val quickLearnChips = listOf("Guitar", "Cooking", "Photography", "Kannada", "Python", "UI/UX")
+
+    val quickRateTags = listOf("Patient", "Clear", "On time", "Friendly")
+
+    val defaultWorkshops = listOf(
+        WorkshopItem(
+            id = "ws_photography",
+            title = "Basics of Photography",
+            host = "by Karthik Hegde",
+            dateTime = "Sat, 28 Nov · 11:00 am",
+            location = "In person · Tilakwadi",
+            filledSeats = 12,
+            totalSeats = 20,
+            toneIndex = 0
         ),
-        MembershipPlan(
-            id = "plan_3m",
-            months = 3,
-            pricePerMonth = "$9.00/mt",
-            saveBadge = "Save 33%"
+        WorkshopItem(
+            id = "ws_english",
+            title = "Spoken English Circle",
+            host = "by Priya Desai",
+            dateTime = "Sun, 29 Nov · 6:00 pm",
+            location = "Online",
+            filledSeats = 8,
+            totalSeats = 15,
+            toneIndex = 1
         ),
-        MembershipPlan(
-            id = "plan_1m",
-            months = 1,
-            pricePerMonth = "$12.00/mt",
-            saveBadge = null
+        WorkshopItem(
+            id = "ws_cooking",
+            title = "Home Cooking: South Indian",
+            host = "by Lakshmi Rao",
+            dateTime = "Wed, 2 Dec · 5:00 pm",
+            location = "In person · Shahapur",
+            filledSeats = 5,
+            totalSeats = 10,
+            toneIndex = 2
         )
+    )
+
+    val adminMonthlyClasses = listOf(38, 46, 44, 62, 55, 76, 68, 84, 92, 98, 108, 124)
+
+    val defaultAdminReports = listOf(
+        AdminReportItem("rep_1", "RM", "Rakesh M", "Missed 3 classes"),
+        AdminReportItem("rep_2", "UU", "Unknown user", "Spam messages")
     )
 }

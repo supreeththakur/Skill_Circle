@@ -5,8 +5,9 @@ import org.jetbrains.compose.resources.DrawableResource
 
 enum class BottomTab {
     HOME,
-    MESSAGES,
+    EXPLORE,
     SWAP,
+    MESSAGES,
     ACCOUNT
 }
 
@@ -34,15 +35,18 @@ sealed interface AppRoute {
     data object Home : AppRoute
     data class Search(val initialQuery: String = "", val showResultsImmediately: Boolean = false) : AppRoute
     data class MentorProfile(val mentorId: String, val searchContext: String = "Musician") : AppRoute
+    data class RequestSwap(val mentorId: String) : AppRoute
     data class Community(val initialCategory: String = "") : AppRoute
-    data class Swap(val initialTab: SwapTab = SwapTab.SEND) : AppRoute
+    data class Swap(val initialTab: SwapTab = SwapTab.RECEIVED) : AppRoute
     data object Messages : AppRoute
     data class ChatThread(val threadId: String) : AppRoute
     data object Account : AppRoute
     data class ScheduleClass(val preselectedThreadId: String? = null) : AppRoute
     data object ScheduleRecipients : AppRoute
     data object TimeTable : AppRoute
-    data object Premium : AppRoute
+    data object Wallet : AppRoute
+    data object Notifications : AppRoute
+    data object Admin : AppRoute
     data object History : AppRoute
     data object Portfolio : AppRoute
     data object PersonaliseCoaching : AppRoute
@@ -157,13 +161,6 @@ data class HistoryItem(
     val statusLabel: String
 )
 
-data class MembershipPlan(
-    val id: String,
-    val months: Int,
-    val pricePerMonth: String,
-    val saveBadge: String?
-)
-
 data class UserProfile(
     val firstName: String = "",
     val lastName: String = "",
@@ -187,4 +184,51 @@ data class UserProfile(
 ) {
     val fullName: String
         get() = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "SkillCircle Member" }
+
+    val initials: String
+        get() {
+            val parts = listOf(firstName.trim(), lastName.trim()).filter { it.isNotEmpty() }
+            return when {
+                parts.size >= 2 -> "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
+                parts.size == 1 && parts[0].length >= 2 -> parts[0].take(2).uppercase()
+                parts.size == 1 -> parts[0].first().uppercaseChar().toString()
+                else -> "SC"
+            }
+        }
 }
+
+// UI-only models supporting Liquid Glass screens (time credits, no money)
+data class TeachSkillEntry(
+    val name: String,
+    val level: String = "Intermediate"
+)
+
+data class UiNotification(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val timeLabel: String,
+    val isToday: Boolean,
+    val unread: Boolean,
+    val kind: String // "swap", "accept", "clock", "star", "community", "wallet"
+)
+
+data class WorkshopItem(
+    val id: String,
+    val title: String,
+    val host: String,
+    val dateTime: String,
+    val location: String,
+    val filledSeats: Int,
+    val totalSeats: Int,
+    val toneIndex: Int = 0,
+    val joined: Boolean = false
+)
+
+data class AdminReportItem(
+    val id: String,
+    val initials: String,
+    val name: String,
+    val reason: String,
+    val resolved: Boolean = false
+)

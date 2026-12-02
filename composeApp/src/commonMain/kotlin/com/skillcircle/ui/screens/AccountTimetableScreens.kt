@@ -1,555 +1,684 @@
 package com.skillcircle.ui.screens
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.ScheduledClass
-import com.skillcircle.resources.Res
-import com.skillcircle.resources.membership_texture
-import com.skillcircle.resources.premium_macbook
+import com.skillcircle.model.SwapStatus
+import com.skillcircle.model.UiNotification
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
-import com.skillcircle.ui.components.EspressoButton
-import com.skillcircle.ui.components.OutlinedAuthField
+import com.skillcircle.ui.components.DarkGlassCard
+import com.skillcircle.ui.components.FloatingAdminTabBar
+import com.skillcircle.ui.components.GlassAvatar
+import com.skillcircle.ui.components.GlassCard
+import com.skillcircle.ui.components.GlassChip
+import com.skillcircle.ui.components.GlassIconButton
+import com.skillcircle.ui.components.GlassTag
+import com.skillcircle.ui.components.GlassTextField
+import com.skillcircle.ui.components.GlassTopBar
+import com.skillcircle.ui.components.PrimaryButton
+import com.skillcircle.ui.components.SecondaryButton
 import com.skillcircle.ui.components.SkillCircleCalendarCard
 import com.skillcircle.ui.components.UserAvatarImage
-import com.skillcircle.ui.components.WhiteTopBar
-import com.skillcircle.ui.icons.BookmarkRibbonIcon
-import com.skillcircle.ui.icons.ExclamationHexIcon
-import com.skillcircle.ui.icons.GearIcon
+import com.skillcircle.ui.components.initialsFromName
+import com.skillcircle.ui.icons.CalendarIcon
+import com.skillcircle.ui.icons.ChatBubbleOutlineIcon
+import com.skillcircle.ui.icons.CheckIcon
+import com.skillcircle.ui.icons.ChevronRightIcon
+import com.skillcircle.ui.icons.ClockHistoryIcon
+import com.skillcircle.ui.icons.HelpCircleIcon
+import com.skillcircle.ui.icons.LogOutIcon
+import com.skillcircle.ui.icons.MoreDotsIcon
 import com.skillcircle.ui.icons.PersonNavIcon
-import com.skillcircle.ui.icons.StopwatchIcon
-import org.jetbrains.compose.resources.painterResource
+import com.skillcircle.ui.icons.PlusIcon
+import com.skillcircle.ui.icons.SettingsSunIcon
+import com.skillcircle.ui.icons.ShieldCheckIcon
+import com.skillcircle.ui.icons.SingleStarIcon
+import com.skillcircle.ui.icons.SkillCircleLogoMark
+import com.skillcircle.ui.icons.SwapArrowsIcon
+import com.skillcircle.ui.icons.TrendingUpIcon
+import com.skillcircle.ui.icons.UsersGroupIcon
+import com.skillcircle.ui.icons.WalletCardIcon
+
+// ==================== 11_TIMETABLE ====================
 
 @Composable
-fun AccountScreen(store: SkillCircleStore) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.White)
-    ) {
-        WhiteTopBar(
-            title = "",
-            useMenuIcon = true,
-            onLeadingClick = { store.isDrawerOpen = true },
-            trailing = { UserAvatarImage(profile = store.userProfile, size = 40.dp) }
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
-                Text(
-                    text = "My Account",
-                    fontSize = 27.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SkillCircleColors.InkNavy
-                )
-                Spacer(Modifier.height(16.dp))
-
-                // Swaps & Likes Cards
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1.45f)
-                            .height(82.dp)
-                            .shadow(6.dp, RoundedCornerShape(10.dp))
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color(0xFFFF1A8B), Color(0xFFFF7A45), Color(0xFFFFD61F))
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val padded = store.swapsCount.toString().padStart(2, '0')
-                        Text(
-                            text = "Swaps :   $padded",
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(82.dp)
-                            .shadow(6.dp, RoundedCornerShape(10.dp))
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF3E3B39)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Likes :  ${store.likesCount}",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                // Textured Coral Take Membership Card
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(142.dp)
-                        .shadow(6.dp, RoundedCornerShape(12.dp))
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SkillCircleColors.CoralOrange)
-                        .clickable { store.navigate(AppRoute.Premium) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(Res.drawable.membership_texture),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().alpha(0.32f)
-                    )
-                    Text(
-                        text = if (store.isPremium) "SkillCircle\nPremium Active" else "Take\nMembership",
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 31.sp,
-                        lineHeight = 40.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color.White,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-
-            HorizontalDivider(color = Color(0xFF9E9E9E), thickness = 0.8.dp)
-            AccountActionRow(
-                label = "Personal Details",
-                onClick = { store.navigate(AppRoute.PersonalCore(fromAccount = true)) },
-                icon = {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .border(2.2.dp, SkillCircleColors.AcceptYellow, RoundedCornerShape(6.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        PersonNavIcon(tint = SkillCircleColors.AcceptYellow, size = 18.dp)
-                    }
-                }
-            )
-            AccountActionRow(
-                label = "Schedule Classes",
-                showRedDot = store.hasScheduledClassDot,
-                onClick = { store.navigate(AppRoute.ScheduleClass()) },
-                icon = { StopwatchIcon(tint = SkillCircleColors.AcceptYellow, size = 28.dp) }
-            )
-            AccountActionRow(
-                label = "Settings",
-                onClick = { store.showSettingsDialog = true },
-                icon = { GearIcon(tint = SkillCircleColors.AcceptYellow, size = 28.dp) }
-            )
-            AccountActionRow(
-                label = "Language",
-                onClick = { store.showLanguageDialog = true },
-                icon = {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .border(2.dp, SkillCircleColors.AcceptYellow, RoundedCornerShape(6.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("文", color = SkillCircleColors.AcceptYellow, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    }
-                }
-            )
-            AccountActionRow(
-                label = "Reference",
-                onClick = { store.navigate(AppRoute.Bookmarks) },
-                icon = {
-                    BookmarkRibbonIcon(
-                        filled = true,
-                        tint = SkillCircleColors.AcceptYellow,
-                        size = 26.dp
-                    )
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun AccountActionRow(
-    label: String,
-    showRedDot: Boolean = false,
-    onClick: () -> Unit,
-    icon: @Composable () -> Unit
+fun TimeTableScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
 ) {
-    Column(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 28.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(modifier = Modifier.width(34.dp), contentAlignment = Alignment.Center) {
-                icon()
-            }
-            Spacer(Modifier.width(24.dp))
-            Text(
-                text = label,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Medium,
-                color = SkillCircleColors.InkBlack,
-                modifier = Modifier.weight(1f)
-            )
-            if (showRedDot) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(SkillCircleColors.BadgeRed)
+    val weekDays = listOf(
+        "Mon" to 23, "Tue" to 24, "Wed" to 25, "Thu" to 26,
+        "Fri" to 27, "Sat" to 28, "Sun" to 29
+    )
+    var selectedDayIdx by remember { mutableIntStateOf(1) } // Tue 24 default
+    var joinDialogClass by remember { mutableStateOf<ScheduledClass?>(null) }
+
+    val dayClasses = remember(store.scheduledClasses.toList()) {
+        if (store.scheduledClasses.isNotEmpty()) {
+            store.scheduledClasses.toList()
+        } else {
+            SeedData.initialScheduledClasses
+        }
+    }
+
+    val fullDayTitle = when (selectedDayIdx) {
+        0 -> "Monday, 23 November"
+        1 -> "Tuesday, 24 November"
+        2 -> "Wednesday, 25 November"
+        3 -> "Thursday, 26 November"
+        4 -> "Friday, 27 November"
+        5 -> "Saturday, 28 November"
+        else -> "Sunday, 29 November"
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Header: Timetable + "+" button + subtitle
+        item {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Timetable",
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink,
+                        letterSpacing = (-0.6).sp
+                    )
+                    GlassIconButton(onClick = { store.navigate(AppRoute.ScheduleClass()) }) {
+                        PlusIcon(tint = SkillCircleColors.Ink, size = 19.dp)
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "November 2026",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = SkillCircleColors.Secondary
                 )
             }
         }
-        HorizontalDivider(color = Color(0xFF9E9E9E), thickness = 0.8.dp)
-    }
-}
 
-@Composable
-fun ScheduleClassScreen(store: SkillCircleStore) {
-    var showDaysPopover by remember { mutableStateOf(false) }
-    var showTimingsMenu by remember { mutableStateOf(false) }
-    val monthNames = listOf(
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December"
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.White)
-    ) {
-        WhiteTopBar(
-            title = "",
-            useMenuIcon = false,
-            onLeadingClick = { store.navigateBack() },
-            trailing = { UserAvatarImage(profile = store.userProfile, size = 40.dp) }
-        )
-
-        Box(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 18.dp)
+        // Week Strip Glass Card
+        item {
+            GlassCard(
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StopwatchIcon(tint = SkillCircleColors.AcceptYellow, size = 28.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = "Schedule Class",
-                        fontSize = 27.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SkillCircleColors.InkNavy
-                    )
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                // Days row (Account-1.svg)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color.White,
-                        border = BorderStroke(1.2.dp, SkillCircleColors.InkBlack),
-                        modifier = Modifier.clickable { showDaysPopover = !showDaysPopover }
-                    ) {
-                        Text(
-                            text = if (showDaysPopover) "Days ^" else "Days ⌄",
-                            fontSize = 16.sp,
-                            color = SkillCircleColors.InkBlack,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(24.dp))
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SkillCircleColors.PastelYellow.copy(alpha = 0.7f))
-                            .clickable { showDaysPopover = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${store.draftDayOfMonth} , ${monthNames[store.draftMonthIndex]}, ${store.draftYear}",
-                            fontSize = 13.sp,
-                            color = SkillCircleColors.InkBlack
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(18.dp))
-
-                // Timings row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color.White,
-                            border = BorderStroke(1.2.dp, SkillCircleColors.InkBlack),
-                            modifier = Modifier.clickable { showTimingsMenu = true }
-                        ) {
-                            Text(
-                                text = "Timings ⌄",
-                                fontSize = 16.sp,
-                                color = SkillCircleColors.InkBlack,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showTimingsMenu,
-                            onDismissRequest = { showTimingsMenu = false },
-                            modifier = Modifier.background(SkillCircleColors.CreamLight)
-                        ) {
-                            SeedData.timingOptions.forEach { slot ->
-                                DropdownMenuItem(
-                                    text = { Text(slot) },
-                                    onClick = {
-                                        store.draftSelectedTiming = slot
-                                        showTimingsMenu = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SkillCircleColors.PastelYellow.copy(alpha = 0.7f))
-                            .clickable { showTimingsMenu = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = store.draftSelectedTiming,
-                            fontSize = 13.sp,
-                            color = SkillCircleColors.InkBlack
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                // Note Box
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(104.dp)
-                        .background(Color(0xFFFFF8D6))
-                        .border(1.4.dp, SkillCircleColors.BorderYellow)
-                        .padding(14.dp)
-                ) {
-                    if (store.draftNote.isEmpty()) {
-                        Text("Add Note ...", color = Color(0xFF9C9476), fontSize = 16.sp)
-                    }
-                    BasicTextField(
-                        value = store.draftNote,
-                        onValueChange = { store.draftNote = it },
-                        textStyle = TextStyle(color = SkillCircleColors.InkBlack, fontSize = 13.sp, lineHeight = 18.sp),
-                        cursorBrush = SolidColor(SkillCircleColors.EspressoButton),
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                SkillCircleCalendarCard(
-                    monthIndex = store.draftMonthIndex,
-                    year = store.draftYear,
-                    selectedDay = store.draftDayOfMonth,
-                    backgroundColor = Color(0xFFFFF6CE),
-                    selectedIsCoralGradient = true,
-                    showYearInTitle = false,
-                    mondayFirst = true,
-                    onPreviousMonth = {
-                        val m = store.draftMonthIndex
-                        store.draftMonthIndex = if (m == 0) 11 else m - 1
-                        if (m == 0) store.draftYear -= 1
-                    },
-                    onNextMonth = {
-                        val m = store.draftMonthIndex
-                        store.draftMonthIndex = (m + 1) % 12
-                        if (m == 11) store.draftYear += 1
-                    },
-                    onDayClick = { store.draftDayOfMonth = it }
-                )
-
-                Spacer(Modifier.height(20.dp))
-
-                Button(
-                    onClick = { store.navigate(AppRoute.ScheduleRecipients) },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SkillCircleColors.AcceptYellow,
-                        contentColor = SkillCircleColors.InkBlack
-                    ),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Text("Select Recipients", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            // Days Popover Overlay matching Account-2.svg
-            if (showDaysPopover) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.14f))
-                        .clickable { showDaysPopover = false }
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color(0xFFFFF7D4),
-                        shadowElevation = 10.dp,
-                        modifier = Modifier
-                            .padding(top = 112.dp, start = 24.dp)
-                            .width(248.dp)
-                            .clickable(enabled = false) {}
-                    ) {
+                    weekDays.forEachIndexed { idx, (dayLabel, dateNum) ->
+                        val selected = idx == selectedDayIdx
+                        val hasDot = idx == 2 || idx == 5
                         Column(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (selected) SkillCircleColors.Ink else Color.Transparent)
+                                .clickable { selectedDayIdx = idx }
+                                .padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Row(verticalAlignment = Alignment.Top) {
-                                ExclamationHexIcon(size = 20.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "Choose your preferred dates and create a personalized class schedule that fits your availability.",
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.sp,
-                                    color = SkillCircleColors.InkBlack
-                                )
-                            }
-                            Spacer(Modifier.height(14.dp))
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = SkillCircleColors.AcceptYellow,
-                                border = BorderStroke(1.2.dp, SkillCircleColors.InkBlack),
-                                modifier = Modifier.fillMaxWidth(0.76f)
-                            ) {
-                                Text(
-                                    text = "Total Days",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 4.dp)
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            ScheduleStepperPill(
-                                value = store.draftTotalDays,
-                                onDecrement = { if (store.draftTotalDays > 1) store.draftTotalDays -= 1 },
-                                onIncrement = { store.draftTotalDays += 1 }
+                            Text(
+                                text = dayLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (selected) Color.White.copy(alpha = 0.72f) else SkillCircleColors.Secondary
                             )
-                            Spacer(Modifier.height(12.dp))
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = SkillCircleColors.AcceptYellow,
-                                border = BorderStroke(1.2.dp, SkillCircleColors.InkBlack),
-                                modifier = Modifier.fillMaxWidth(0.76f)
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = "$dateNum",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) Color.White else SkillCircleColors.Ink
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            if (hasDot && !selected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(SkillCircleColors.Accent)
+                                )
+                            } else {
+                                Spacer(Modifier.height(5.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Day Title
+        item {
+            Text(
+                text = fullDayTitle,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                color = SkillCircleColors.Ink
+            )
+        }
+
+        // Timeline Class Rows
+        items(dayClasses.size) { index ->
+            val cls = dayClasses[index]
+            val kind = when (index % 3) {
+                0 -> "Teaching"
+                1 -> "Learning"
+                else -> "Workshop"
+            }
+            val (tagBg, tagFg) = when (kind) {
+                "Teaching" -> SkillCircleColors.TagPeachBg to SkillCircleColors.TagPeachText
+                "Learning" -> SkillCircleColors.TagBlueBg to SkillCircleColors.TagBlueText
+                else -> SkillCircleColors.TagMintBg to SkillCircleColors.TagMintText
+            }
+            val startHour = cls.timingLabel.substringBefore("-").trim().let {
+                if (it.contains("am", ignoreCase = true) || it.contains("pm", ignoreCase = true)) it
+                else "$it pm"
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                Text(
+                    text = startHour,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = SkillCircleColors.Secondary,
+                    modifier = Modifier.width(68.dp).padding(top = 14.dp)
+                )
+                GlassCard(
+                    modifier = Modifier.weight(1f),
+                    cornerRadius = 22.dp,
+                    contentPadding = PaddingValues(16.dp),
+                    onClick = {
+                        if (index == 0) store.rateSheetClass = cls else joinDialogClass = cls
+                    }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GlassTag(
+                                text = kind,
+                                backgroundColor = tagBg,
+                                textColor = tagFg
+                            )
+                            if (index == 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(SkillCircleColors.Ink)
+                                        .clickable { store.rateSheetClass = cls }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Mark completed",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.85f))
+                                        .border(0.8.dp, Color.White, CircleShape)
+                                        .clickable { joinDialogClass = cls }
+                                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Join",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SkillCircleColors.Ink
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = cls.topic,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (kind == "Workshop") "Community · ${cls.partnerName}" else "with ${cls.partnerName}",
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                        Text(
+                            text = if (index == 0) "In person · Local studio" else "Online",
+                            fontSize = 12.sp,
+                            color = SkillCircleColors.Faint
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    joinDialogClass?.let { cls ->
+        JoinClassGlassDialog(
+            scheduledClass = cls,
+            onMarkCompleted = {
+                joinDialogClass = null
+                store.rateSheetClass = cls
+            },
+            onDismiss = { joinDialogClass = null }
+        )
+    }
+}
+
+// ==================== 12_RATE_CLASS BOTTOM SHEET ====================
+
+@Composable
+fun RateClassSheet(
+    scheduledClass: ScheduledClass?,
+    balanceAfter: Int,
+    onSubmit: (ScheduledClass, Int, Set<String>, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AnimatedVisibility(
+        visible = scheduledClass != null,
+        enter = fadeIn() + slideInVertically(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            initialOffsetY = { it }
+        ),
+        exit = fadeOut() + slideOutVertically(targetOffsetY = { it })
+    ) {
+        if (scheduledClass != null) {
+            var stars by remember(scheduledClass.id) { mutableIntStateOf(4) }
+            val chosenTags = remember(scheduledClass.id) { mutableStateListOf("Patient") }
+            var review by remember(scheduledClass.id) { mutableStateOf("") }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    ),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xFFFBFBFB).copy(alpha = 0.96f),
+                                    Color(0xFFF3F2EF).copy(alpha = 0.98f)
+                                )
+                            )
+                        )
+                        .border(
+                            1.dp,
+                            Color.White,
+                            RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Handle pill
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFC8C8CE))
+                    )
+                    Spacer(Modifier.height(20.dp))
+
+                    // Dark check circle
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(SkillCircleColors.Ink),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CheckIcon(tint = Color.White, size = 24.dp)
+                    }
+                    Spacer(Modifier.height(14.dp))
+
+                    Text(
+                        text = "Class completed",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "1 credit moved for ${scheduledClass.partnerName.substringBefore(" ")}. Balance: $balanceAfter",
+                        fontSize = 14.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                    Spacer(Modifier.height(20.dp))
+
+                    Text(
+                        text = "How was ${scheduledClass.topic}?",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    // Interactive 5 stars
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        for (i in 1..5) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { stars = i }
+                                    .padding(2.dp)
                             ) {
-                                Text(
-                                    text = "Gap In Days",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 4.dp)
+                                SingleStarIcon(
+                                    filled = i <= stars,
+                                    tint = if (i <= stars) SkillCircleColors.Accent else SkillCircleColors.Secondary,
+                                    size = 32.dp
                                 )
                             }
-                            Spacer(Modifier.height(8.dp))
-                            ScheduleStepperPill(
-                                value = store.draftGapDays,
-                                onDecrement = { if (store.draftGapDays > 0) store.draftGapDays -= 1 },
-                                onIncrement = { store.draftGapDays += 1 }
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+
+                    // Quick feedback chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SeedData.quickRateTags.take(3).forEach { tag ->
+                            val isSelected = tag in chosenTags
+                            GlassChip(
+                                label = tag,
+                                selected = isSelected,
+                                onClick = {
+                                    if (isSelected) chosenTags.remove(tag) else chosenTags.add(tag)
+                                }
                             )
-                            Spacer(Modifier.height(14.dp))
-                            Button(
-                                onClick = { showDaysPopover = false },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = SkillCircleColors.UnswapGreen,
-                                    contentColor = Color.White
-                                ),
-                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 4.dp),
-                                modifier = Modifier.height(34.dp)
-                            ) {
-                                Text("Done", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+
+                    GlassTextField(
+                        value = review,
+                        onValueChange = { review = it },
+                        placeholder = "Write a short review (optional)",
+                        singleLine = false,
+                        height = 84.dp,
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    Spacer(Modifier.height(18.dp))
+
+                    PrimaryButton(
+                        text = "Submit review",
+                        onClick = { onSubmit(scheduledClass, stars, chosenTags.toSet(), review) }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
+    }
+}
+
+// ==================== 13_WALLET ====================
+
+@Composable
+fun WalletScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
+    var filterTab by remember { mutableStateOf("All") }
+
+    val filteredHistory = remember(filterTab, store.historyItems.toList()) {
+        val base = store.historyItems.toList()
+        when (filterTab) {
+            "Earned" -> base.filter {
+                it.statusLabel.equals("Earned", true) || it.statusLabel.equals("Completed", true)
+            }
+            "Spent" -> base.filter {
+                it.statusLabel.equals("Sent", true) || it.statusLabel.equals("Spent", true) || it.statusLabel.equals("Accepted", true)
+            }
+            else -> base
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        GlassTopBar(title = "Wallet", onBack = { store.navigateBack() })
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Big dark hero card
+            item {
+                DarkGlassCard(cornerRadius = 28.dp, contentPadding = PaddingValues(22.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Available balance",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White.copy(alpha = 0.72f)
+                            )
+                            SkillCircleLogoMark(
+                                size = 28.dp,
+                                primaryColor = Color.White,
+                                accentColor = SkillCircleColors.Accent
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                text = "${store.timeCredits}",
+                                fontSize = 58.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                letterSpacing = (-1.5).sp,
+                                lineHeight = 60.sp
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "credits",
+                                fontSize = 17.sp,
+                                color = Color.White.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "1 credit = 1 hour of learning. No money involved.",
+                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.62f)
+                        )
+                    }
+                }
+            }
+
+            // Earned / Spent 2-card grid
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    GlassCard(
+                        modifier = Modifier.weight(1f),
+                        cornerRadius = 22.dp,
+                        contentPadding = PaddingValues(18.dp)
+                    ) {
+                        Column {
+                            Text("Earned", fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "+${store.earnedCredits}",
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkillCircleColors.Success
+                            )
+                        }
+                    }
+                    GlassCard(
+                        modifier = Modifier.weight(1f),
+                        cornerRadius = 22.dp,
+                        contentPadding = PaddingValues(18.dp)
+                    ) {
+                        Column {
+                            Text("Spent", fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "-${store.spentCredits}",
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkillCircleColors.Accent
+                            )
+                        }
+                    }
+                }
+            }
+
+            // History header + filter chips
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "History",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("All", "Earned", "Spent").forEach { f ->
+                            GlassChip(
+                                label = f,
+                                selected = filterTab == f,
+                                onClick = { filterTab = f }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Grouped ledger glass card
+            item {
+                GlassCard(
+                    cornerRadius = 24.dp,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Column {
+                        filteredHistory.forEachIndexed { idx, item ->
+                            val isEarned = item.statusLabel.equals("Earned", true) ||
+                                item.statusLabel.equals("Completed", true) ||
+                                item.statusLabel.equals("Active", true)
+                            WalletHistoryRow(
+                                isCredit = isEarned,
+                                title = item.title,
+                                subtitle = "${item.subtitle} · ${item.dateLabel}",
+                                amountText = if (isEarned) "+1" else "-1"
+                            )
+                            HorizontalDivider(color = SkillCircleColors.Hairline)
+                        }
+                        if (filterTab != "Spent") {
+                            WalletHistoryRow(
+                                isCredit = true,
+                                title = "Starter credits",
+                                subtitle = "Welcome to SkillCircle",
+                                amountText = "+${store.starterCredits}"
+                            )
                         }
                     }
                 }
@@ -559,659 +688,1086 @@ fun ScheduleClassScreen(store: SkillCircleStore) {
 }
 
 @Composable
-private fun ScheduleStepperPill(
-    value: Int,
-    onDecrement: () -> Unit,
-    onIncrement: () -> Unit
+private fun WalletHistoryRow(
+    isCredit: Boolean,
+    title: String,
+    subtitle: String,
+    amountText: String
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color.White,
-        border = BorderStroke(1.2.dp, SkillCircleColors.InkBlack),
-        modifier = Modifier.fillMaxWidth(0.86f).height(30.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(if (isCredit) SkillCircleColors.TagMintBg else SkillCircleColors.TagPeachBg),
+            contentAlignment = Alignment.Center
         ) {
-            Text("|◁", fontSize = 13.sp, modifier = Modifier.clickable(onClick = onDecrement))
-            Text("$value", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text("▷|", fontSize = 13.sp, modifier = Modifier.clickable(onClick = onIncrement))
+            if (isCredit) {
+                TrendingUpIcon(tint = SkillCircleColors.Ink, size = 18.dp)
+            } else {
+                SwapArrowsIcon(tint = SkillCircleColors.Ink, size = 18.dp)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SkillCircleColors.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = SkillCircleColors.Secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = amountText,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (isCredit) SkillCircleColors.Success else SkillCircleColors.Accent
+        )
+    }
+}
+
+// ==================== 14_NOTIFICATIONS ====================
+
+@Composable
+fun NotificationsScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
+    val combinedNotifications = remember(store.notifications.toList(), store.swaps.toList()) {
+        if (store.notifications.isNotEmpty()) {
+            store.notifications.toList()
+        } else {
+            val swapNotifs = store.swaps.take(2).mapIndexed { i, swap ->
+                val m = store.getMentor(swap.mentorId)
+                UiNotification(
+                    id = "auto_${swap.id}",
+                    title = if (swap.status == SwapStatus.ACCEPTED) {
+                        "${m?.name ?: "Partner"} accepted your request"
+                    } else {
+                        "New swap request from ${m?.name ?: "Member"}"
+                    },
+                    subtitle = m?.role ?: swap.note.substringBefore("|"),
+                    timeLabel = if (i == 0) "2 min" else "1 hr",
+                    isToday = true,
+                    unread = i == 0 || swap.status == SwapStatus.PENDING,
+                    kind = if (swap.status == SwapStatus.ACCEPTED) "accept" else "swap"
+                )
+            }
+            swapNotifs + listOf(
+                UiNotification("auto_class", "Class reminder", "Check upcoming classes in Timetable", "3 hr", isToday = true, unread = false, kind = "clock"),
+                UiNotification("auto_rate", "Community feedback", "Keep swapping to earn more hours", "Mon", isToday = false, unread = false, kind = "star"),
+                UiNotification("auto_ws", "New workshop near you", "Join workshops from the Community tab", "Sun", isToday = false, unread = false, kind = "community"),
+                UiNotification("auto_wallet", "Starter credits active", "${store.starterCredits} credits available in Wallet", "Fri", isToday = false, unread = false, kind = "wallet")
+            )
+        }
+    }
+
+    val todayItems = combinedNotifications.filter { it.isToday }
+    val earlierItems = combinedNotifications.filterNot { it.isToday }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        GlassTopBar(title = "Notifications", onBack = { store.navigateBack() })
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Today",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Secondary
+                    )
+                    Text(
+                        text = "Mark all read",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkillCircleColors.Accent,
+                        modifier = Modifier.clickable { store.markAllNotificationsRead() }
+                    )
+                }
+            }
+
+            items(todayItems, key = { it.id }) { notif ->
+                NotificationGlassCard(
+                    item = notif,
+                    onClick = {
+                        when (notif.kind) {
+                            "swap", "accept" -> store.navigate(AppRoute.Swap())
+                            "clock" -> store.navigate(AppRoute.TimeTable)
+                            "community" -> store.navigate(AppRoute.Community())
+                            "wallet" -> store.navigate(AppRoute.Wallet)
+                            else -> Unit
+                        }
+                    }
+                )
+            }
+
+            if (earlierItems.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Earlier",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Secondary
+                    )
+                }
+                items(earlierItems, key = { it.id }) { notif ->
+                    NotificationGlassCard(
+                        item = notif,
+                        onClick = {
+                            when (notif.kind) {
+                                "community" -> store.navigate(AppRoute.Community())
+                                "wallet" -> store.navigate(AppRoute.Wallet)
+                                else -> store.navigate(AppRoute.History)
+                            }
+                        }
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-fun ScheduleRecipientsScreen(store: SkillCircleStore) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.White)
+private fun NotificationGlassCard(
+    item: UiNotification,
+    onClick: () -> Unit
+) {
+    val darkBadge = item.unread && (item.kind == "swap" || item.kind == "accept")
+    GlassCard(
+        cornerRadius = 22.dp,
+        contentPadding = PaddingValues(16.dp),
+        onClick = onClick
     ) {
-        WhiteTopBar(
-            title = "",
-            useMenuIcon = false,
-            leadingTint = SkillCircleColors.BronzeBar,
-            onLeadingClick = { store.navigateBack() },
-            trailing = { UserAvatarImage(profile = store.userProfile, size = 40.dp) }
-        )
-
-        // Bronze SELECTED header (Account-3.svg / Account-4.svg)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SkillCircleColors.BronzeBar)
-                .padding(horizontal = 24.dp, vertical = 14.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(if (darkBadge) SkillCircleColors.Ink else Color.White.copy(alpha = 0.85f))
+                    .border(
+                        width = if (darkBadge) 0.dp else 0.8.dp,
+                        color = Color.White,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                val tint = if (darkBadge) Color.White else SkillCircleColors.Ink
+                when (item.kind) {
+                    "swap" -> SwapArrowsIcon(tint = tint, size = 18.dp)
+                    "accept" -> CheckIcon(tint = tint, size = 18.dp)
+                    "clock" -> ClockHistoryIcon(tint = tint, size = 18.dp)
+                    "star" -> SingleStarIcon(filled = false, tint = tint, size = 18.dp)
+                    "community" -> UsersGroupIcon(tint = tint, size = 18.dp)
+                    else -> WalletCardIcon(tint = tint, size = 18.dp)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkillCircleColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = item.subtitle,
+                    fontSize = 13.sp,
+                    color = SkillCircleColors.Secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = item.timeLabel,
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Faint
+                )
+                Spacer(Modifier.height(6.dp))
+                if (item.unread) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(SkillCircleColors.Accent)
+                    )
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+    }
+}
+
+// ==================== 16_ACCOUNT ====================
+
+@Composable
+fun AccountScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
+    val skillsSummary = store.parsedTeachSkills()
+        .joinToString(" · ") { it.name }
+        .ifBlank { store.userProfile.skillOwned.ifBlank { "Add your skills" } }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Header Row: "Account" + sun/settings icon button
+        item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "SELECTED",
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SkillCircleColors.InkNavy
-                )
-                Text(
-                    text = "${store.selectedRecipientThreadIds.size}",
-                    fontSize = 24.sp,
+                    text = "Account",
+                    fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
-                    color = SkillCircleColors.InkNavy
+                    color = SkillCircleColors.Ink,
+                    letterSpacing = (-0.6).sp
+                )
+                GlassIconButton(onClick = { store.showSettingsDialog = true }) {
+                    SettingsSunIcon(tint = SkillCircleColors.Ink, size = 19.dp)
+                }
+            }
+        }
+
+        // Profile summary card
+        item {
+            GlassCard(
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(18.dp),
+                onClick = { store.navigate(AppRoute.PersonalBio(fromAccount = true)) }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    UserAvatarImage(profile = store.userProfile, size = 56.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = store.userProfile.fullName,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = skillsSummary,
+                            fontSize = 14.sp,
+                            color = SkillCircleColors.Secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    ChevronRightIcon(tint = SkillCircleColors.Secondary, size = 18.dp)
+                }
+            }
+        }
+
+        // 3 Stat Cards: Credits / Swaps / Rating
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AccountStatGlassCard(
+                    value = "${store.timeCredits}",
+                    label = "Credits",
+                    onClick = { store.navigate(AppRoute.Wallet) },
+                    modifier = Modifier.weight(1f)
+                )
+                AccountStatGlassCard(
+                    value = "${store.swapsCount.coerceAtLeast(store.swaps.size)}",
+                    label = "Swaps",
+                    onClick = { store.navigate(AppRoute.Swap()) },
+                    modifier = Modifier.weight(1f)
+                )
+                AccountStatGlassCard(
+                    value = "4.8",
+                    label = "Rating",
+                    onClick = { store.navigate(AppRoute.History) },
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(vertical = 10.dp)
-        ) {
-            items(store.threads, key = { it.id }) { thread ->
-                val isSelected = thread.id in store.selectedRecipientThreadIds
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { store.toggleScheduleRecipient(thread.id) }
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Image(
-                        painter = painterResource(thread.avatar),
-                        contentDescription = thread.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(54.dp).clip(CircleShape)
+        // Grouped Settings Card
+        item {
+            GlassCard(
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
+            ) {
+                Column {
+                    AccountMenuRow(
+                        label = "Personal details",
+                        icon = { PersonNavIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.navigate(AppRoute.PersonalBio(fromAccount = true)) }
                     )
-                    Spacer(Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = thread.title,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SkillCircleColors.InkBlack
-                        )
-                        Text(
-                            text = thread.subtitlePreview,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = Color(0xFF423E34)
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    AccountMenuRow(
+                        label = "My skills",
+                        icon = { ChatBubbleOutlineIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.navigate(AppRoute.PersonalCore(fromAccount = true)) }
+                    )
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    AccountMenuRow(
+                        label = "Timetable",
+                        icon = { CalendarIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.navigate(AppRoute.TimeTable) }
+                    )
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    AccountMenuRow(
+                        label = "Wallet",
+                        icon = { WalletCardIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.navigate(AppRoute.Wallet) }
+                    )
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    AccountMenuRow(
+                        label = "History",
+                        icon = { ClockHistoryIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.navigate(AppRoute.History) }
+                    )
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    AccountMenuRow(
+                        label = "Privacy and safety",
+                        icon = { ShieldCheckIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.showPolicyDialog = true }
+                    )
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    AccountMenuRow(
+                        label = "Help and feedback",
+                        icon = { HelpCircleIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.showHelpDialog = true }
+                    )
+                    if (store.isAdmin) {
+                        HorizontalDivider(color = SkillCircleColors.Hairline)
+                        AccountMenuRow(
+                            label = "Admin dashboard",
+                            icon = { UsersGroupIcon(tint = SkillCircleColors.Accent, size = 19.dp) },
+                            onClick = { store.navigate(AppRoute.Admin) }
                         )
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .border(2.6.dp, SkillCircleColors.AcceptYellow, CircleShape),
-                        contentAlignment = Alignment.Center
+                }
+            }
+        }
+
+        // Log out card
+        item {
+            GlassCard(
+                cornerRadius = 22.dp,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                onClick = { store.logout() }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LogOutIcon(tint = SkillCircleColors.Accent, size = 20.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "Log out",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkillCircleColors.Accent
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountStatGlassCard(
+    value: String,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    GlassCard(
+        modifier = modifier,
+        cornerRadius = 22.dp,
+        contentPadding = PaddingValues(16.dp),
+        onClick = onClick
+    ) {
+        Column {
+            Text(
+                text = value,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Bold,
+                color = SkillCircleColors.Ink
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                color = SkillCircleColors.Secondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountMenuRow(
+    label: String,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        icon()
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = SkillCircleColors.Ink,
+            modifier = Modifier.weight(1f)
+        )
+        ChevronRightIcon(tint = SkillCircleColors.Faint, size = 16.dp)
+    }
+}
+
+// ==================== 17_ADMIN ====================
+
+@Composable
+fun AdminScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: Overview, 1: Users, 2: Reports, 3: Skills
+
+    if (!store.isAdmin) {
+        Column(modifier = modifier.fillMaxSize()) {
+            GlassTopBar(title = "Admin", onBack = { store.navigateBack() })
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                GlassCard {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (isSelected) {
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(SkillCircleColors.AcceptYellow)
+                        Text(
+                            text = "Admin access only",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Text(
+                            text = "This dashboard is restricted to accounts with Admin privileges.",
+                            fontSize = 14.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                        PrimaryButton(
+                            text = "Back to Home",
+                            onClick = { store.replaceRoot(AppRoute.Home) }
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val openReports = store.adminReports.count { !it.resolved } + 3
+
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Admin top bar
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SkillCircleLogoMark(size = 26.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "SkillCircle",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkillCircleColors.Ink
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    GlassTag(text = "Admin", dark = true)
+                    Spacer(Modifier.weight(1f))
+                    GlassIconButton(onClick = { store.navigateBack() }) {
+                        MoreDotsIcon(tint = SkillCircleColors.Ink, size = 18.dp)
+                    }
+                }
+            }
+
+            when (selectedTab) {
+                0 -> {
+                    item {
+                        Column {
+                            Text(
+                                text = "Overview",
+                                fontSize = 32.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkillCircleColors.Ink,
+                                letterSpacing = (-0.6).sp
                             )
+                            Text(
+                                text = "November 2026",
+                                fontSize = 14.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                        }
+                    }
+
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                DarkGlassCard(
+                                    modifier = Modifier.weight(1f),
+                                    cornerRadius = 24.dp,
+                                    contentPadding = PaddingValues(18.dp)
+                                ) {
+                                    Column {
+                                        Text("1,240", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text("Users", fontSize = 13.sp, color = Color.White.copy(alpha = 0.72f))
+                                    }
+                                }
+                                GlassCard(
+                                    modifier = Modifier.weight(1f),
+                                    cornerRadius = 24.dp,
+                                    contentPadding = PaddingValues(18.dp)
+                                ) {
+                                    Column {
+                                        Text("86", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text("Active today", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                GlassCard(
+                                    modifier = Modifier.weight(1f),
+                                    cornerRadius = 24.dp,
+                                    contentPadding = PaddingValues(18.dp)
+                                ) {
+                                    Column {
+                                        Text("3,800", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text("Hours swapped", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                    }
+                                }
+                                GlassCard(
+                                    modifier = Modifier.weight(1f),
+                                    cornerRadius = 24.dp,
+                                    contentPadding = PaddingValues(18.dp)
+                                ) {
+                                    Column {
+                                        Text("$openReports", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text("Open reports", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Classes per month bar chart
+                    item {
+                        val maxVal = (SeedData.adminMonthlyClasses.maxOrNull() ?: 124).toFloat()
+                        GlassCard(cornerRadius = 24.dp, contentPadding = PaddingValues(18.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                Text(
+                                    text = "Classes per month",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SkillCircleColors.Ink
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(128.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    SeedData.adminMonthlyClasses.forEachIndexed { idx, count ->
+                                        val isLast = idx == SeedData.adminMonthlyClasses.lastIndex
+                                        val frac = (count / maxVal).coerceIn(0.18f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .width(15.dp)
+                                                .fillMaxHeight(frac)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(
+                                                    if (isLast) SkillCircleColors.Accent
+                                                    else if (idx >= SeedData.adminMonthlyClasses.lastIndex - 1) SkillCircleColors.Ink
+                                                    else Color(0xFF28282D)
+                                                )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Reports",
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkillCircleColors.Ink
+                            )
+                            Text(
+                                text = "See all",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SkillCircleColors.Secondary,
+                                modifier = Modifier.clickable { selectedTab = 2 }
+                            )
+                        }
+                    }
+
+                    items(store.adminReports, key = { it.id }) { report ->
+                        AdminReportGlassRow(
+                            initials = report.initials,
+                            name = report.name,
+                            reason = report.reason,
+                            resolved = report.resolved,
+                            onReview = { store.resolveAdminReport(report.id) }
+                        )
+                    }
+                }
+
+                1 -> {
+                    item {
+                        Text(
+                            text = "Members",
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink
+                        )
+                    }
+                    items(store.mentors, key = { it.id }) { mentor ->
+                        GlassCard(
+                            cornerRadius = 22.dp,
+                            contentPadding = PaddingValues(16.dp),
+                            onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GlassAvatar(initials = initialsFromName(mentor.name), size = 44.dp, toneSeed = mentor.id)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(mentor.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                    Text("${mentor.role} · ${mentor.swapsLabel}", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                }
+                                GlassTag(text = "Active", backgroundColor = SkillCircleColors.TagMintBg, textColor = SkillCircleColors.TagMintText)
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
+                    item {
+                        Text(
+                            text = "Reports",
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink
+                        )
+                    }
+                    items(store.adminReports, key = { it.id }) { report ->
+                        AdminReportGlassRow(
+                            initials = report.initials,
+                            name = report.name,
+                            reason = report.reason,
+                            resolved = report.resolved,
+                            onReview = { store.resolveAdminReport(report.id) }
+                        )
+                    }
+                }
+
+                else -> {
+                    item {
+                        Text(
+                            text = "Top skills",
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink
+                        )
+                    }
+                    items(SeedData.exploreCategories.drop(1)) { skillCat ->
+                        val count = store.mentors.count { m ->
+                            m.role.contains(skillCat, true) || m.categoryTags.any { it.contains(skillCat, true) }
+                        }
+                        GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(skillCat, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                Text(
+                                    text = "$count active mentors",
+                                    fontSize = 13.sp,
+                                    color = SkillCircleColors.Secondary
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        Button(
-            onClick = { store.sendScheduledClassToRecipients() },
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = SkillCircleColors.AcceptYellow,
-                contentColor = SkillCircleColors.InkNavy
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-                .height(52.dp)
-        ) {
-            Text("SENT", fontSize = 22.sp, fontWeight = FontWeight.Medium)
-        }
+        FloatingAdminTabBar(
+            selectedIndex = selectedTab,
+            onSelectIndex = { selectedTab = it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
     }
 }
 
 @Composable
-fun TimeTableScreen(store: SkillCircleStore) {
-    var selectedMonthIdx by remember { mutableStateOf(6) } // July
-    var selectedYear by remember { mutableStateOf(2023) }
-    var selectedDay by remember { mutableStateOf(1) }
-    var showCustomizePopover by remember { mutableStateOf(false) }
-    var showCustomizeEditor by remember { mutableStateOf(false) }
-    var activeMeetingDialog by remember { mutableStateOf<ScheduledClass?>(null) }
-    var customTiming by remember { mutableStateOf("4:00 - 6:00 pm") }
-    var customTopic by remember { mutableStateOf("Guitar & App Design Swap") }
+private fun AdminReportGlassRow(
+    initials: String,
+    name: String,
+    reason: String,
+    resolved: Boolean,
+    onReview: () -> Unit
+) {
+    GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            GlassAvatar(initials = initials, size = 44.dp, toneSeed = name)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                Spacer(Modifier.height(2.dp))
+                Text(reason, fontSize = 13.sp, color = SkillCircleColors.Secondary)
+            }
+            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (resolved) SkillCircleColors.Success else SkillCircleColors.Ink)
+                    .clickable(enabled = !resolved, onClick = onReview)
+                    .padding(horizontal = 18.dp, vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (resolved) "Reviewed" else "Review",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+            }
+        }
+    }
+}
 
+// ==================== SECONDARY LIQUID GLASS SCREENS ====================
+
+@Composable
+fun ScheduleClassScreen(
+    store: SkillCircleStore,
+    @Suppress("UNUSED_PARAMETER") preselectedThreadId: String? = null,
+    modifier: Modifier = Modifier
+) {
     val monthNames = listOf(
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December"
     )
-    val currentMonthName = monthNames[selectedMonthIdx]
-    val scheduledDaysInMonth = remember(store.scheduledClasses.toList(), currentMonthName) {
-        store.scheduledClasses
-            .filter { it.monthName.equals(currentMonthName, ignoreCase = true) }
-            .map { it.dayOfMonth }
-            .toSet()
-    }
-    val dayClasses = remember(store.scheduledClasses.toList(), currentMonthName, selectedDay) {
-        store.scheduledClasses.filter {
-            it.monthName.equals(currentMonthName, ignoreCase = true) && it.dayOfMonth == selectedDay
-        }
-    }
-    val primaryClass = dayClasses.firstOrNull() ?: store.scheduledClasses.firstOrNull()
+    var showAddMeetingDialog by remember { mutableStateOf(false) }
+    var meetingTopic by remember { mutableStateOf("") }
+    var meetingTime by remember { mutableStateOf("5:00 - 6:00 pm") }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SkillCircleColors.CreamBg)
-    ) {
-        WhiteTopBar(
-            title = "Time Table",
-            onLeadingClick = { store.navigateBack() },
-            trailing = {
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (showCustomizePopover) SkillCircleColors.BronzeBar else Color.Transparent,
-                        modifier = Modifier.clickable { showCustomizePopover = !showCustomizePopover }
-                    ) {
-                        Text(
-                            text = "•••",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (showCustomizePopover) Color.White else SkillCircleColors.BronzeBar,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showCustomizePopover,
-                        onDismissRequest = { showCustomizePopover = false },
-                        modifier = Modifier.background(Color.White).width(210.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .clickable {
-                                    showCustomizePopover = false
-                                    showCustomizeEditor = true
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                        ) {
-                            Text(
-                                text = "Customize meeting",
-                                fontSize = 15.sp,
-                                textDecoration = TextDecoration.Underline,
-                                color = SkillCircleColors.EspressoButton,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
+    Column(modifier = modifier.fillMaxSize()) {
+        GlassTopBar(title = "Schedule class", onBack = { store.navigateBack() })
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            GlassCard {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Session cadence",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf(7, 14, 30).forEach { days ->
+                            GlassChip(
+                                label = "$days days",
+                                selected = store.draftTotalDays == days,
+                                onClick = { store.draftTotalDays = days }
                             )
-                            Spacer(Modifier.height(10.dp))
-                            Row(verticalAlignment = Alignment.Top) {
-                                ExclamationHexIcon(size = 18.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "Customize your meeting in a day .",
-                                    fontSize = 12.sp,
-                                    color = SkillCircleColors.InkBlack
-                                )
-                            }
+                        }
+                    }
+                    Text(
+                        text = "Preferred time",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf("4:00 - 6:00 pm", "6:00 - 8:00 pm").forEach { slot ->
+                            GlassChip(
+                                label = slot,
+                                selected = store.draftSelectedTiming == slot,
+                                onClick = { store.draftSelectedTiming = slot }
+                            )
                         }
                     }
                 }
             }
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 20.dp)
-        ) {
-            Text(
-                text = "Classes Scheduled for Today",
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Medium,
-                color = SkillCircleColors.InkBlack
-            )
-
-            Spacer(Modifier.height(18.dp))
 
             SkillCircleCalendarCard(
-                monthIndex = selectedMonthIdx,
-                year = selectedYear,
-                selectedDay = selectedDay,
-                highlightedDays = scheduledDaysInMonth,
-                backgroundColor = Color.White,
-                selectedIsCoralGradient = true,
-                showYearInTitle = false,
-                mondayFirst = true,
+                monthIndex = store.draftMonthIndex,
+                year = store.draftYear,
+                selectedDay = store.draftDayOfMonth,
                 onPreviousMonth = {
-                    val m = selectedMonthIdx
-                    selectedMonthIdx = if (m == 0) 11 else m - 1
-                    if (m == 0) selectedYear -= 1
+                    if (store.draftMonthIndex == 0) {
+                        store.draftMonthIndex = 11
+                        store.draftYear -= 1
+                    } else {
+                        store.draftMonthIndex -= 1
+                    }
                 },
                 onNextMonth = {
-                    val m = selectedMonthIdx
-                    selectedMonthIdx = (m + 1) % 12
-                    if (m == 11) selectedYear += 1
+                    if (store.draftMonthIndex == 11) {
+                        store.draftMonthIndex = 0
+                        store.draftYear += 1
+                    } else {
+                        store.draftMonthIndex += 1
+                    }
                 },
-                onDayClick = { selectedDay = it }
+                onDayClick = { day -> store.draftDayOfMonth = day }
             )
 
-            Spacer(Modifier.height(22.dp))
+            GlassTextField(
+                value = store.draftNote,
+                onValueChange = { store.draftNote = it },
+                placeholder = "Session note for your swap partner...",
+                singleLine = false,
+                height = 88.dp,
+                shape = RoundedCornerShape(20.dp)
+            )
 
-            Text("Time", fontSize = 20.sp, color = SkillCircleColors.InkBlack)
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color.White,
-                shadowElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = dayClasses.firstOrNull()?.timingLabel ?: "4:00 - 6:00 pm",
-                    fontSize = 19.sp,
-                    color = Color(0xFF4F4B41),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SecondaryButton(
+                    text = "Quick add",
+                    onClick = { showAddMeetingDialog = true },
+                    modifier = Modifier.weight(1f)
+                )
+                PrimaryButton(
+                    text = "Choose partner",
+                    onClick = { store.navigate(AppRoute.ScheduleRecipients) },
+                    modifier = Modifier.weight(1.25f)
                 )
             }
-
-            Spacer(Modifier.height(20.dp))
-
-            Text("Meeting", fontSize = 20.sp, color = SkillCircleColors.InkBlack)
-            Spacer(Modifier.height(10.dp))
-            EspressoButton(
-                text = "Join",
-                onClick = { activeMeetingDialog = primaryClass },
-                modifier = Modifier.fillMaxWidth(),
-                height = 48.dp,
-                fontSize = 18
-            )
+            Spacer(Modifier.height(16.dp))
         }
     }
 
-    if (activeMeetingDialog != null) {
-        val session = activeMeetingDialog!!
-        var micMuted by remember { mutableStateOf(false) }
-        var camOff by remember { mutableStateOf(false) }
+    if (showAddMeetingDialog) {
         AlertDialog(
-            onDismissRequest = { activeMeetingDialog = null },
-            containerColor = SkillCircleColors.CreamLight,
-            title = { Text("Live SkillCircle Session", fontWeight = FontWeight.Bold) },
+            onDismissRequest = { showAddMeetingDialog = false },
+            containerColor = SkillCircleColors.Base,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Quick class", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Partner: ${session.partnerName}", fontWeight = FontWeight.SemiBold)
-                    Text("Topic: ${session.topic}", fontSize = 13.sp)
-                    Text("Time: ${session.dayOfMonth} ${session.monthName} • ${session.timingLabel}", fontSize = 12.sp, color = SkillCircleColors.MutedGrayText)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (micMuted) SkillCircleColors.BadgeRed else SkillCircleColors.UnswapGreen,
-                            modifier = Modifier.clickable { micMuted = !micMuted }
-                        ) {
-                            Text(
-                                if (micMuted) "Mic Muted" else "Mic Live",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (camOff) SkillCircleColors.CharcoalCard else SkillCircleColors.EspressoButton,
-                            modifier = Modifier.clickable { camOff = !camOff }
-                        ) {
-                            Text(
-                                if (camOff) "Camera Off" else "Camera On",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
+                    GlassTextField(value = meetingTopic, onValueChange = { meetingTopic = it }, placeholder = "Skill topic")
+                    GlassTextField(value = meetingTime, onValueChange = { meetingTime = it }, placeholder = "Time slot")
                 }
             },
             confirmButton = {
-                TextButton(onClick = { activeMeetingDialog = null }) {
-                    Text("Leave Session", color = SkillCircleColors.BadgeRed, fontWeight = FontWeight.Bold)
-                }
-            }
-        )
-    }
-
-    if (showCustomizeEditor) {
-        AlertDialog(
-            onDismissRequest = { showCustomizeEditor = false },
-            containerColor = SkillCircleColors.CreamLight,
-            title = { Text("Customize Meeting ($selectedDay $currentMonthName)", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedAuthField(
-                        value = customTiming,
-                        onValueChange = { customTiming = it },
-                        placeholder = "Time slot (e.g. 5:00 - 6:30 pm)"
-                    )
-                    OutlinedAuthField(
-                        value = customTopic,
-                        onValueChange = { customTopic = it },
-                        placeholder = "Session topic"
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    store.addCustomScheduledClass(
-                        monthName = currentMonthName,
-                        dayOfMonth = selectedDay,
-                        year = selectedYear,
-                        timingLabel = customTiming,
-                        topic = customTopic,
-                        partnerName = "SkillCircle Session"
-                    )
-                    showCustomizeEditor = false
-                }) { Text("Save", fontWeight = FontWeight.Bold) }
+                PrimaryButton(
+                    text = "Save",
+                    height = 42.dp,
+                    fontSize = 14,
+                    onClick = {
+                        store.addCustomScheduledClass(
+                            monthName = monthNames[store.draftMonthIndex.coerceIn(0, 11)],
+                            dayOfMonth = store.draftDayOfMonth,
+                            year = store.draftYear,
+                            timingLabel = meetingTime,
+                            topic = meetingTopic
+                        )
+                        showAddMeetingDialog = false
+                        store.navigate(AppRoute.TimeTable)
+                    },
+                    modifier = Modifier.width(100.dp)
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showCustomizeEditor = false }) { Text("Cancel") }
+                TextButton(onClick = { showAddMeetingDialog = false }) {
+                    Text("Cancel", color = SkillCircleColors.Secondary)
+                }
             }
         )
     }
 }
 
 @Composable
-fun PremiumScreen(store: SkillCircleStore) {
-    val selectedPlan = SeedData.membershipPlans.find { it.id == store.selectedPlanId }
-        ?: SeedData.membershipPlans[1]
+fun ScheduleRecipientsScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        GlassTopBar(title = "Select partner", onBack = { store.navigateBack() })
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SkillCircleColors.CreamBg)
-    ) {
-        WhiteTopBar(
-            title = "PREMIUM",
-            titleColor = Color(0xFFC49222),
-            leadingTint = Color(0xFFC49222),
-            onLeadingClick = { store.navigateBack() },
-            trailing = { UserAvatarImage(profile = store.userProfile, size = 40.dp) }
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(214.dp)
-                    .clip(CircleShape)
-                    .background(SkillCircleColors.AcceptYellow),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(Res.drawable.premium_macbook),
-                    contentDescription = "SkillCircle Premium",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = "Upgrade To Premium",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = SkillCircleColors.EspressoButton
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Unlock all the features with Premium",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = SkillCircleColors.MutedGrayText
-            )
-
-            Spacer(Modifier.height(22.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SeedData.membershipPlans.forEach { plan ->
-                    val isSelected = plan.id == store.selectedPlanId
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.White,
-                        border = if (isSelected) BorderStroke(2.2.dp, SkillCircleColors.BorderYellow) else null,
-                        shadowElevation = if (isSelected) 7.dp else 4.dp,
-                        modifier = Modifier
-                            .weight(if (isSelected) 1.32f else 1f)
-                            .height(if (isSelected) 128.dp else 110.dp)
-                            .clickable { store.selectedPlanId = plan.id }
+            items(store.threads, key = { it.id }) { thread ->
+                val isSelected = thread.id in store.selectedRecipientThreadIds
+                GlassCard(
+                    cornerRadius = 22.dp,
+                    contentPadding = PaddingValues(16.dp),
+                    onClick = { store.toggleScheduleRecipient(thread.id) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceBetween
+                        GlassAvatar(initials = initialsFromName(thread.title), size = 44.dp, toneSeed = thread.id)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(thread.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                            Text(thread.subtitlePreview, fontSize = 13.sp, color = SkillCircleColors.Secondary, maxLines = 1)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) SkillCircleColors.Ink else Color.White.copy(alpha = 0.7f))
+                                .border(1.dp, SkillCircleColors.Hairline, CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
-                            if (plan.saveBadge != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp),
-                                    color = SkillCircleColors.AcceptYellow
-                                ) {
-                                    Text(
-                                        text = plan.saveBadge,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = SkillCircleColors.InkBlack,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
-                                    )
-                                }
-                            } else {
-                                Spacer(Modifier.height(10.dp))
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "${plan.months}",
-                                    fontSize = 32.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SkillCircleColors.InkBlack
-                                )
-                                Text(
-                                    text = "Months",
-                                    fontSize = 12.sp,
-                                    color = if (isSelected) SkillCircleColors.InkBlack else SkillCircleColors.MutedGrayText
-                                )
-                            }
-                            Text(
-                                text = plan.pricePerMonth,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isSelected) Color(0xFFF0A500) else SkillCircleColors.InkBlack,
-                                modifier = Modifier.padding(bottom = 10.dp)
-                            )
+                            if (isSelected) CheckIcon(tint = Color.White, size = 14.dp)
                         }
                     }
                 }
             }
+        }
 
-            Spacer(Modifier.height(22.dp))
-
-            val priceValue = selectedPlan.pricePerMonth.substringBefore("/")
-            Button(
-                onClick = { store.activatePremium(selectedPlan.id) },
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (store.isPremium) SkillCircleColors.UnswapGreen else SkillCircleColors.AcceptYellow,
-                    contentColor = if (store.isPremium) Color.White else SkillCircleColors.InkBlack
-                ),
-                modifier = Modifier.fillMaxWidth(0.82f).height(46.dp)
-            ) {
-                Text(
-                    text = if (store.isPremium) "Premium Active ✓" else "Get ${selectedPlan.months} Months / $priceValue",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = "When will I be billed ?",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = SkillCircleColors.EspressoButton
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Billing for your subscription will occur automatically according to your selected billing cycle, ensuring uninterrupted access to our services",
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color(0xFF4F4C44),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 10.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+        ) {
+            PrimaryButton(
+                text = "Send class invite",
+                onClick = { store.sendScheduledClassToRecipients() }
             )
         }
     }
 }
 
 @Composable
-fun HistoryScreen(store: SkillCircleStore) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SkillCircleColors.CreamBg)
-    ) {
-        WhiteTopBar(title = "History", onLeadingClick = { store.navigateBack() })
+fun HistoryScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        GlassTopBar(title = "History", onBack = { store.navigateBack() })
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(18.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(store.historyItems, key = { it.id }) { item ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White,
-                    shadowElevation = 3.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
                     Row(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = SkillCircleColors.InkNavy)
+                            Text(item.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
                             Spacer(Modifier.height(3.dp))
-                            Text(item.subtitle, fontSize = 12.sp, color = SkillCircleColors.MutedGrayText)
-                            Spacer(Modifier.height(3.dp))
-                            Text(item.dateLabel, fontSize = 11.sp, color = SkillCircleColors.BronzeBar)
+                            Text("${item.subtitle} · ${item.dateLabel}", fontSize = 13.sp, color = SkillCircleColors.Secondary)
                         }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = SkillCircleColors.PastelYellow
-                        ) {
-                            Text(
-                                item.statusLabel,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun PortfolioScreen(store: SkillCircleStore) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SkillCircleColors.CreamBg)
-    ) {
-        WhiteTopBar(title = "Portfolio", onLeadingClick = { store.navigateBack() })
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            if (!store.isPremium) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = SkillCircleColors.CardYellow,
-                    shadowElevation = 5.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text("SkillCircle Portfolio Showcase", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Upgrade to SkillCircle Premium to publish verified project case studies, audio/design reels, and featured badges on your mentor card.",
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        EspressoButton(
-                            text = "Unlock with Premium",
-                            onClick = { store.navigate(AppRoute.Premium) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = Color.White,
-                    shadowElevation = 5.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("${store.userProfile.fullName}'s Portfolio", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.InkNavy)
-                        Text(
-                            "Skill: ${store.userProfile.skillOwned.ifBlank { "Multiplatform Builder & Mentor" }}",
-                            fontSize = 14.sp,
-                            color = SkillCircleColors.ExperienceGreen,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            store.userProfile.description.ifBlank { "Verified SkillCircle contributor sharing weekly hands-on workshops and design critiques." },
-                            fontSize = 13.sp
+                        Spacer(Modifier.width(10.dp))
+                        GlassTag(
+                            text = item.statusLabel,
+                            backgroundColor = if (item.statusLabel.equals("Completed", true) || item.statusLabel.equals("Earned", true)) {
+                                SkillCircleColors.TagMintBg
+                            } else {
+                                SkillCircleColors.TagBlueBg
+                            },
+                            textColor = SkillCircleColors.Ink
                         )
                     }
                 }
@@ -1221,156 +1777,164 @@ fun PortfolioScreen(store: SkillCircleStore) {
 }
 
 @Composable
-fun PersonaliseCoachingScreen(store: SkillCircleStore) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SkillCircleColors.CreamBg)
-    ) {
-        WhiteTopBar(title = "Personalise Coaching", onLeadingClick = { store.navigateBack() })
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            if (!store.isPremium) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = SkillCircleColors.CardYellow,
-                    shadowElevation = 5.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text("1-on-1 Personalised Coaching", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Get matched with top-rated mentors for structured weekly skill milestones, feedback reviews, and priority scheduling.",
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        EspressoButton(
-                            text = "Upgrade to Premium",
-                            onClick = { store.navigate(AppRoute.Premium) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            } else {
-                store.mentors.take(3).forEach { mentor ->
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color.White,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Image(
-                                painter = painterResource(mentor.avatar),
-                                contentDescription = mentor.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(56.dp).clip(CircleShape)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(mentor.name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                Text("${mentor.role} • ${mentor.experienceYears}yr+", fontSize = 12.sp, color = SkillCircleColors.ExperienceGreen)
-                            }
-                            EspressoButton(
-                                text = "Book",
-                                onClick = { store.openChatWithMentor(mentor) },
-                                height = 36.dp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun BookmarksScreen(store: SkillCircleStore) {
+fun BookmarksScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
     val savedMentors = store.mentors.filter { it.id in store.bookmarkedMentorIds }
     val savedCourses = store.courses.filter { it.id in store.bookmarkedCourseIds }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SkillCircleColors.CreamBg)
-    ) {
-        WhiteTopBar(title = "Reference", onLeadingClick = { store.navigateBack() })
+    Column(modifier = modifier.fillMaxSize()) {
+        GlassTopBar(title = "Saved", onBack = { store.navigateBack() })
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (savedMentors.isEmpty() && savedCourses.isEmpty()) {
                 item {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color.White,
-                        modifier = Modifier.fillMaxWidth()
+                    GlassCard {
+                        Text(
+                            text = "Bookmark profiles or learning guides in Explore to find them quickly here.",
+                            fontSize = 14.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                }
+            } else {
+                items(savedMentors, key = { it.id }) { m ->
+                    GlassCard(
+                        cornerRadius = 22.dp,
+                        onClick = { store.navigate(AppRoute.MentorProfile(m.id, m.role)) }
                     ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text("No saved mentors or courses yet", fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "Tap the bookmark ribbon on any course or mentor card to save it here.",
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center,
-                                color = SkillCircleColors.MutedGrayText
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            GlassAvatar(initials = initialsFromName(m.name), size = 44.dp, toneSeed = m.id)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(m.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                Text(m.role, fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                            }
+                            ChevronRightIcon(tint = SkillCircleColors.Faint, size = 16.dp)
                         }
                     }
                 }
+                items(savedCourses, key = { it.id }) { c ->
+                    GlassCard(
+                        cornerRadius = 22.dp,
+                        onClick = { store.selectedCourseModal = c }
+                    ) {
+                        Text(c.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                        Text("${c.instructor} · ${c.durationLabel}", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                    }
+                }
             }
-            items(savedCourses, key = { it.id }) { course ->
-                FreeLearningCourseCard(
-                    course = course,
-                    isBookmarked = true,
-                    onClick = { store.selectedCourseModal = course },
-                    onBookmark = { store.toggleCourseBookmark(course.id) }
-                )
-            }
-            items(savedMentors, key = { it.id }) { mentor ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = SkillCircleColors.CardYellow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) }
-                ) {
+        }
+    }
+}
+
+@Composable
+fun PortfolioScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
+    var link by remember { mutableStateOf(store.userProfile.workLink) }
+    var bio by remember { mutableStateOf(store.userProfile.description) }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        GlassTopBar(title = "Portfolio", onBack = { store.navigateBack() })
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            GlassTextField(value = link, onValueChange = { link = it }, placeholder = "Portfolio or social URL")
+            GlassTextField(
+                value = bio,
+                onValueChange = { bio = it },
+                placeholder = "About your craft...",
+                singleLine = false,
+                height = 120.dp,
+                shape = RoundedCornerShape(20.dp)
+            )
+            PrimaryButton(
+                text = "Save",
+                onClick = {
+                    store.updateProfile { copy(workLink = link.trim(), description = bio.trim()) }
+                    store.showToast("Portfolio updated")
+                    store.navigateBack()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun PersonaliseCoachingScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
+    var onlineOnly by remember { mutableStateOf(store.preferredSwapMode == "Online") }
+    var notificationsOn by remember { mutableStateOf(true) }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        GlassTopBar(title = "Preferences", onBack = { store.navigateBack() })
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            GlassCard {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Image(
-                            painter = painterResource(mentor.avatar),
-                            contentDescription = mentor.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(52.dp).clip(CircleShape)
-                        )
-                        Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(mentor.name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text("${mentor.role} • ${mentor.experienceYears}year+", fontSize = 12.sp)
+                            Text("Online swaps preferred", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SkillCircleColors.Ink)
+                            Text("Prioritize remote video sessions", fontSize = 13.sp, color = SkillCircleColors.Secondary)
                         }
-                        BookmarkRibbonIcon(
-                            filled = true,
-                            modifier = Modifier.clickable { store.toggleMentorBookmark(mentor.id) }
+                        Switch(
+                            checked = onlineOnly,
+                            onCheckedChange = {
+                                onlineOnly = it
+                                store.preferredSwapMode = if (it) "Online" else "Both"
+                            },
+                            colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
                         )
+                    }
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Class reminders", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SkillCircleColors.Ink)
+                            Text("Alert 1 hour before scheduled swaps", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                        }
+                        Switch(
+                            checked = notificationsOn,
+                            onCheckedChange = { notificationsOn = it },
+                            colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
+                        )
+                    }
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { store.showLanguageDialog = true }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Language", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = SkillCircleColors.Ink)
+                        Text(store.selectedLanguage, fontSize = 14.sp, color = SkillCircleColors.Accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

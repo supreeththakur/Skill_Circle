@@ -2,9 +2,14 @@ package com.skillcircle
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,23 +23,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -46,12 +54,17 @@ import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
 import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.state.SkillCircleStore
+import com.skillcircle.theme.AppBackground
+import com.skillcircle.theme.BackgroundVariant
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.theme.SkillCircleTheme
-import com.skillcircle.ui.components.OutlinedAuthField
-import com.skillcircle.ui.components.SkillCircleBottomNavBar
-import com.skillcircle.ui.components.SkillCircleDrawerOverlay
+import com.skillcircle.ui.components.FloatingTabBar
+import com.skillcircle.ui.components.GlassTextField
+import com.skillcircle.ui.components.LocalHazeState
+import com.skillcircle.ui.components.PrimaryButton
+import com.skillcircle.ui.icons.CheckIcon
 import com.skillcircle.ui.screens.AccountScreen
+import com.skillcircle.ui.screens.AdminScreen
 import com.skillcircle.ui.screens.ArticleDetailDialog
 import com.skillcircle.ui.screens.BookmarksScreen
 import com.skillcircle.ui.screens.ChatThreadScreen
@@ -63,13 +76,15 @@ import com.skillcircle.ui.screens.HomeScreen
 import com.skillcircle.ui.screens.LoginScreen
 import com.skillcircle.ui.screens.MentorProfileScreen
 import com.skillcircle.ui.screens.MessagesInboxScreen
+import com.skillcircle.ui.screens.NotificationsScreen
 import com.skillcircle.ui.screens.OnboardingScreen
 import com.skillcircle.ui.screens.PersonalBioScreen
 import com.skillcircle.ui.screens.PersonalCoreScreen
 import com.skillcircle.ui.screens.PersonalDobScreen
 import com.skillcircle.ui.screens.PersonaliseCoachingScreen
 import com.skillcircle.ui.screens.PortfolioScreen
-import com.skillcircle.ui.screens.PremiumScreen
+import com.skillcircle.ui.screens.RateClassSheet
+import com.skillcircle.ui.screens.RequestSwapScreen
 import com.skillcircle.ui.screens.ScheduleClassScreen
 import com.skillcircle.ui.screens.ScheduleRecipientsScreen
 import com.skillcircle.ui.screens.SearchExploreScreen
@@ -77,6 +92,9 @@ import com.skillcircle.ui.screens.SplashScreen
 import com.skillcircle.ui.screens.SwapScreen
 import com.skillcircle.ui.screens.TimeTableScreen
 import com.skillcircle.ui.screens.UploadPicturesScreen
+import com.skillcircle.ui.screens.WalletScreen
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
 
 @Composable
@@ -84,8 +102,12 @@ fun SkillCircleApp() {
     val store = remember { SkillCircleStore() }
     val route = store.currentRoute
 
-    PlatformBackHandler(enabled = store.canNavigateBack || store.isDrawerOpen) {
-        store.navigateBack()
+    PlatformBackHandler(enabled = store.canNavigateBack || store.rateSheetClass != null) {
+        if (store.rateSheetClass != null) {
+            store.rateSheetClass = null
+        } else {
+            store.navigateBack()
+        }
     }
 
     LaunchedEffect(store.toastMessage) {
@@ -96,63 +118,87 @@ fun SkillCircleApp() {
     }
 
     val showBottomBar = when (route) {
-        AppRoute.Splash,
-        AppRoute.Onboarding,
-        AppRoute.Login,
-        AppRoute.CreateAccount,
-        is AppRoute.PersonalDob,
-        is AppRoute.PersonalCore,
-        is AppRoute.PersonalBio,
-        is AppRoute.UploadPictures -> false
-        else -> true
+        AppRoute.Home,
+        is AppRoute.Search,
+        is AppRoute.Swap,
+        AppRoute.Messages,
+        AppRoute.Account,
+        is AppRoute.Community,
+        AppRoute.TimeTable -> true
+        else -> false
     }
 
     val selectedTab: BottomTab? = when (route) {
         AppRoute.Home,
         is AppRoute.Community,
-        AppRoute.TimeTable,
-        AppRoute.History,
-        AppRoute.Portfolio,
-        AppRoute.PersonaliseCoaching -> BottomTab.HOME
-        AppRoute.Messages,
-        is AppRoute.ChatThread -> BottomTab.MESSAGES
+        AppRoute.TimeTable -> BottomTab.HOME
+        is AppRoute.Search -> BottomTab.EXPLORE
         is AppRoute.Swap -> BottomTab.SWAP
-        AppRoute.Account,
-        is AppRoute.ScheduleClass,
-        AppRoute.ScheduleRecipients,
-        AppRoute.Bookmarks -> BottomTab.ACCOUNT
-        is AppRoute.Search,
-        is AppRoute.MentorProfile,
-        AppRoute.Premium -> null
+        AppRoute.Messages -> BottomTab.MESSAGES
+        AppRoute.Account -> BottomTab.ACCOUNT
         else -> null
     }
 
-    SkillCircleTheme {
-        val density = LocalDensity.current
-        var bottomBarHeightPx by remember { mutableIntStateOf(0) }
-        val imeBottomPx = WindowInsets.ime.getBottom(density)
-        val effectiveBottomPx = if (showBottomBar) {
-            maxOf(bottomBarHeightPx, imeBottomPx)
-        } else {
-            imeBottomPx
-        }
-        val effectiveBottomDp = with(density) { effectiveBottomPx.toDp() }
-        val isImeCoveringBottomBar = showBottomBar && bottomBarHeightPx > 0 && imeBottomPx > bottomBarHeightPx / 2
+    val bgVariant = when (route) {
+        AppRoute.Splash,
+        AppRoute.Login,
+        AppRoute.Home,
+        AppRoute.Wallet,
+        AppRoute.Notifications -> BackgroundVariant.WARM_GLOW
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            Surface(
-                color = SkillCircleColors.CreamBg,
-                modifier = Modifier.fillMaxSize()
-            ) {
+        AppRoute.Onboarding,
+        AppRoute.CreateAccount,
+        is AppRoute.PersonalDob,
+        is AppRoute.PersonalCore,
+        is AppRoute.PersonalBio,
+        is AppRoute.UploadPictures,
+        AppRoute.TimeTable -> BackgroundVariant.ONBOARDING_MINT
+
+        is AppRoute.Search,
+        is AppRoute.MentorProfile,
+        is AppRoute.RequestSwap,
+        AppRoute.Messages,
+        is AppRoute.ChatThread -> BackgroundVariant.EXPLORE_SOFT
+
+        else -> BackgroundVariant.ACCOUNT_ADMIN
+    }
+
+    SkillCircleTheme {
+        val hazeState = rememberHazeState()
+        val density = LocalDensity.current
+        val imeBottomPx = WindowInsets.ime.getBottom(density)
+        val imeBottomDp = with(density) { imeBottomPx.toDp() }
+        val isKeyboardOpen = imeBottomPx > with(density) { 48.dp.roundToPx() }
+
+        CompositionLocalProvider(LocalHazeState provides hazeState) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Soft pastel liquid-glass background canvas
+                AppBackground(
+                    variant = bgVariant,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .hazeSource(state = hazeState, zIndex = 0f)
+                )
+
+                // Screen layer (pushes up cleanly for keyboard IME when open)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = effectiveBottomDp)
+                        .padding(bottom = imeBottomDp)
+                        .hazeSource(state = hazeState, zIndex = 1f)
                 ) {
                     AnimatedContent(
                         targetState = route,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        label = "routeTransition"
+                        transitionSpec = {
+                            (fadeIn(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) +
+                                scaleIn(
+                                    initialScale = 0.985f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                )) togetherWith
+                                (fadeOut(animationSpec = spring(stiffness = Spring.StiffnessMedium)) +
+                                    scaleOut(targetScale = 0.99f))
+                        },
+                        label = "liquidGlassRouteTransition"
                     ) { r ->
                         when (r) {
                             AppRoute.Splash -> SplashScreen(store)
@@ -166,15 +212,18 @@ fun SkillCircleApp() {
                             AppRoute.Home -> HomeScreen(store)
                             is AppRoute.Search -> SearchExploreScreen(store, r.initialQuery, r.showResultsImmediately)
                             is AppRoute.MentorProfile -> MentorProfileScreen(store, r.mentorId, r.searchContext)
+                            is AppRoute.RequestSwap -> RequestSwapScreen(store, r.mentorId)
                             is AppRoute.Community -> CommunityScreen(store, r.initialCategory)
                             is AppRoute.Swap -> SwapScreen(store, r.initialTab)
                             AppRoute.Messages -> MessagesInboxScreen(store)
                             is AppRoute.ChatThread -> ChatThreadScreen(store, r.threadId)
                             AppRoute.Account -> AccountScreen(store)
-                            is AppRoute.ScheduleClass -> ScheduleClassScreen(store)
+                            is AppRoute.ScheduleClass -> ScheduleClassScreen(store, r.preselectedThreadId)
                             AppRoute.ScheduleRecipients -> ScheduleRecipientsScreen(store)
                             AppRoute.TimeTable -> TimeTableScreen(store)
-                            AppRoute.Premium -> PremiumScreen(store)
+                            AppRoute.Wallet -> WalletScreen(store)
+                            AppRoute.Notifications -> NotificationsScreen(store)
+                            AppRoute.Admin -> AdminScreen(store)
                             AppRoute.History -> HistoryScreen(store)
                             AppRoute.Portfolio -> PortfolioScreen(store)
                             AppRoute.PersonaliseCoaching -> PersonaliseCoachingScreen(store)
@@ -182,67 +231,62 @@ fun SkillCircleApp() {
                         }
                     }
                 }
-            }
 
-            if (showBottomBar && !isImeCoveringBottomBar) {
-                SkillCircleBottomNavBar(
-                    selectedTab = selectedTab,
-                    hasUnreadMessages = store.unreadMessagesCount > 0,
-                    hasPendingSwaps = store.pendingReceivedSwapsCount > 0,
-                    hasAccountBadge = store.hasScheduledClassDot,
-                    onSelectTab = { store.selectBottomTab(it) },
+                // Floating 5-tab Liquid Glass bottom navigation pill
+                AnimatedVisibility(
+                    visible = showBottomBar && !isKeyboardOpen && store.rateSheetClass == null,
+                    enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)),
+                    exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    FloatingTabBar(
+                        selectedTab = selectedTab,
+                        hasUnreadMessages = store.unreadMessagesCount > 0,
+                        hasPendingSwaps = store.pendingReceivedSwapsCount > 0,
+                        onSelectTab = { store.selectBottomTab(it) }
+                    )
+                }
+
+                // 12_Rate_Class modal sheet overlay
+                RateClassSheet(
+                    scheduledClass = store.rateSheetClass,
+                    balanceAfter = store.timeCredits + 1,
+                    onSubmit = { cls, stars, tags, review ->
+                        store.completeClassWithRating(cls, stars, tags, review)
+                    },
+                    onDismiss = { store.rateSheetClass = null }
+                )
+
+                // Toast glass pill
+                AnimatedVisibility(
+                    visible = store.toastMessage != null,
+                    enter = fadeIn() + scaleIn(initialScale = 0.94f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.94f),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .onSizeChanged { bottomBarHeightPx = it.height }
-                )
-            }
-
-            // Side Menu Drawer Overlay (menu.svg)
-            SkillCircleDrawerOverlay(
-                isOpen = store.isDrawerOpen,
-                isPremium = store.isPremium,
-                hasTimeTableDot = store.hasScheduledClassDot,
-                onDismiss = { store.isDrawerOpen = false },
-                onPersonalDetails = { store.navigate(AppRoute.PersonalCore(fromAccount = true)) },
-                onCommunity = { store.navigate(AppRoute.Community()) },
-                onPremium = { store.navigate(AppRoute.Premium) },
-                onTimeTable = { store.navigate(AppRoute.TimeTable) },
-                onHistory = { store.navigate(AppRoute.History) },
-                onPortfolio = { store.navigate(AppRoute.Portfolio) },
-                onPersonaliseCoaching = { store.navigate(AppRoute.PersonaliseCoaching) },
-                onPolicy = {
-                    store.isDrawerOpen = false
-                    store.showPolicyDialog = true
-                },
-                onHelp = {
-                    store.isDrawerOpen = false
-                    store.showHelpDialog = true
-                },
-                onLogout = { store.logout() }
-            )
-
-            // Toast notification pill
-            AnimatedVisibility(
-                visible = store.toastMessage != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = maxOf(if (showBottomBar) 82.dp else 26.dp, effectiveBottomDp + 16.dp), start = 24.dp, end = 24.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = SkillCircleColors.EspressoDark,
-                    shadowElevation = 8.dp
+                        .navigationBarsPadding()
+                        .padding(
+                            bottom = maxOf(
+                                if (showBottomBar && !isKeyboardOpen) 98.dp else 28.dp,
+                                imeBottomDp + 16.dp
+                            ),
+                            start = 24.dp,
+                            end = 24.dp
+                        )
                 ) {
-                    Text(
-                        text = store.toastMessage ?: "",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = SkillCircleColors.DarkGlassTop,
+                        shadowElevation = 10.dp
+                    ) {
+                        Text(
+                            text = store.toastMessage ?: "",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp)
+                        )
+                    }
                 }
             }
         }
@@ -254,11 +298,7 @@ fun SkillCircleApp() {
                 course = courseModal,
                 isBookmarked = store.isCourseBookmarked(courseModal.id),
                 onBookmark = { store.toggleCourseBookmark(courseModal.id) },
-                onDismiss = { store.selectedCourseModal = null },
-                onStartLearning = {
-                    store.selectedCourseModal = null
-                    store.showToast("Enrolled in \"${courseModal.title}\"")
-                }
+                onDismiss = { store.selectedCourseModal = null }
             )
         }
 
@@ -273,32 +313,41 @@ fun SkillCircleApp() {
         if (store.showLanguageDialog) {
             AlertDialog(
                 onDismissRequest = { store.showLanguageDialog = false },
-                containerColor = SkillCircleColors.CreamLight,
-                title = { Text("Select Language", fontWeight = FontWeight.Bold) },
+                containerColor = SkillCircleColors.Base,
+                shape = RoundedCornerShape(26.dp),
+                title = { Text("Select language", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SeedData.languageOptions.forEach { lang ->
                             val selected = store.selectedLanguage == lang
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) SkillCircleColors.CardYellow else Color.White,
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        if (selected) SkillCircleColors.Ink else Color.White.copy(alpha = 0.78f)
+                                    )
                                     .clickable { store.updateLanguage(lang) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(lang, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                                    if (selected) Text("✓", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = lang,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Color.White else SkillCircleColors.Ink
+                                )
+                                if (selected) {
+                                    CheckIcon(tint = Color.White, size = 16.dp)
                                 }
                             }
                         }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { store.showLanguageDialog = false }) { Text("Close") }
+                    TextButton(onClick = { store.showLanguageDialog = false }) {
+                        Text("Close", color = SkillCircleColors.Ink, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             )
         }
@@ -310,35 +359,43 @@ fun SkillCircleApp() {
             var sbKey by remember { mutableStateOf(SupabaseConfig.anonKey) }
             AlertDialog(
                 onDismissRequest = { store.showSettingsDialog = false },
-                containerColor = SkillCircleColors.CreamLight,
-                title = { Text("SkillCircle Settings", fontWeight = FontWeight.Bold) },
+                containerColor = SkillCircleColors.Base,
+                shape = RoundedCornerShape(26.dp),
+                title = { Text("SkillCircle settings", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Swap & Class Reminders", fontSize = 14.sp)
-                            Switch(checked = pushNotifs, onCheckedChange = { pushNotifs = it })
+                            Text("Swap & class reminders", fontSize = 14.sp, color = SkillCircleColors.Ink)
+                            Switch(
+                                checked = pushNotifs,
+                                onCheckedChange = { pushNotifs = it },
+                                colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
+                            )
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Gmail Swap Alerts", fontSize = 14.sp)
-                            Switch(checked = emailAlerts, onCheckedChange = { emailAlerts = it })
+                            Text("Email swap alerts", fontSize = 14.sp, color = SkillCircleColors.Ink)
+                            Switch(
+                                checked = emailAlerts,
+                                onCheckedChange = { emailAlerts = it },
+                                colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
+                            )
                         }
-                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Supabase Backend: ${store.backendStatus.label}",
+                            text = "Supabase: ${store.backendStatus.label}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = when (store.backendStatus) {
-                                BackendStatus.CONNECTED -> SkillCircleColors.UnswapGreen
-                                BackendStatus.ERROR -> SkillCircleColors.BadgeRed
-                                else -> SkillCircleColors.EspressoButton
+                                BackendStatus.CONNECTED -> SkillCircleColors.Success
+                                BackendStatus.ERROR -> SkillCircleColors.Accent
+                                else -> SkillCircleColors.Ink
                             }
                         )
                         store.lastBackendError?.let { err ->
@@ -346,29 +403,37 @@ fun SkillCircleApp() {
                                 text = err,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
-                                color = SkillCircleColors.BadgeRed
+                                color = SkillCircleColors.Accent
                             )
                         }
-                        OutlinedAuthField(
+                        GlassTextField(
                             value = sbUrl,
                             onValueChange = { sbUrl = it },
                             placeholder = "https://YOUR_ID.supabase.co"
                         )
-                        OutlinedAuthField(
+                        GlassTextField(
                             value = sbKey,
                             onValueChange = { sbKey = it },
-                            placeholder = "Supabase Publishable / Anon Key"
+                            placeholder = "Supabase Publishable Key"
                         )
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = {
-                        store.configureSupabase(sbUrl, sbKey)
-                        store.showSettingsDialog = false
-                    }) { Text("Save & Sync", fontWeight = FontWeight.Bold) }
+                    PrimaryButton(
+                        text = "Save & sync",
+                        height = 42.dp,
+                        fontSize = 14,
+                        onClick = {
+                            store.configureSupabase(sbUrl, sbKey)
+                            store.showSettingsDialog = false
+                        },
+                        modifier = Modifier.width(134.dp)
+                    )
                 },
                 dismissButton = {
-                    TextButton(onClick = { store.showSettingsDialog = false }) { Text("Cancel") }
+                    TextButton(onClick = { store.showSettingsDialog = false }) {
+                        Text("Cancel", color = SkillCircleColors.Secondary)
+                    }
                 }
             )
         }
@@ -376,23 +441,33 @@ fun SkillCircleApp() {
         if (store.showHelpDialog) {
             AlertDialog(
                 onDismissRequest = { store.showHelpDialog = false },
-                containerColor = SkillCircleColors.CreamLight,
-                title = { Text("Help & Support", fontWeight = FontWeight.Bold) },
+                containerColor = SkillCircleColors.Base,
+                shape = RoundedCornerShape(26.dp),
+                title = { Text("Help and feedback", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
                 text = {
                     Text(
-                        "Need help with a skill swap or scheduled session?\n\nReach the SkillCircle support team at support@skillcircle.app or message \"Teams of SC\" directly in your Messages tab.",
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp
+                        text = "Need help with a skill swap, class rating, or time credits?\n\nMessage \"Teams of SC\" directly in Chats or write to support@skillcircle.app.",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = SkillCircleColors.Secondary
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
-                        store.showHelpDialog = false
-                        store.navigate(AppRoute.ChatThread("thread_teams_sc"))
-                    }) { Text("Message Teams of SC", fontWeight = FontWeight.Bold) }
+                    PrimaryButton(
+                        text = "Message team",
+                        height = 42.dp,
+                        fontSize = 14,
+                        onClick = {
+                            store.showHelpDialog = false
+                            store.navigate(AppRoute.ChatThread("thread_teams_sc"))
+                        },
+                        modifier = Modifier.width(142.dp)
+                    )
                 },
                 dismissButton = {
-                    TextButton(onClick = { store.showHelpDialog = false }) { Text("Close") }
+                    TextButton(onClick = { store.showHelpDialog = false }) {
+                        Text("Close", color = SkillCircleColors.Secondary)
+                    }
                 }
             )
         }
@@ -400,17 +475,25 @@ fun SkillCircleApp() {
         if (store.showPolicyDialog) {
             AlertDialog(
                 onDismissRequest = { store.showPolicyDialog = false },
-                containerColor = SkillCircleColors.CreamLight,
-                title = { Text("Privacy Policy & Terms", fontWeight = FontWeight.Bold) },
+                containerColor = SkillCircleColors.Base,
+                shape = RoundedCornerShape(26.dp),
+                title = { Text("Privacy and safety", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
                 text = {
                     Text(
-                        "SkillCircle respects your privacy. Profile details, swap requests, and class schedules are stored securely on your device and shared only with peers you choose to swap with.",
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp
+                        text = "SkillCircle is built around fair time-credit exchanges with zero monetary transactions. Your profile, swaps, and class schedules sync securely with Supabase and are visible only to peers you connect with.",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = SkillCircleColors.Secondary
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = { store.showPolicyDialog = false }) { Text("Got It") }
+                    PrimaryButton(
+                        text = "Got it",
+                        height = 42.dp,
+                        fontSize = 14,
+                        onClick = { store.showPolicyDialog = false },
+                        modifier = Modifier.width(104.dp)
+                    )
                 }
             )
         }
@@ -419,18 +502,41 @@ fun SkillCircleApp() {
             val callee = store.activeCallThreadName!!
             AlertDialog(
                 onDismissRequest = { store.activeCallThreadName = null },
-                containerColor = SkillCircleColors.EspressoDark,
-                title = { Text("SkillCircle Audio Call", color = Color.White, fontWeight = FontWeight.Bold) },
+                containerColor = SkillCircleColors.DarkGlassTop,
+                shape = RoundedCornerShape(26.dp),
+                title = {
+                    Text(
+                        text = "SkillCircle Session Call",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 text = {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                        Text("Calling $callee...", color = SkillCircleColors.CardYellow, fontSize = 16.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text("Ringing • HD Peer Audio", color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Connecting to $callee...",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "HD peer session audio",
+                            color = Color.White.copy(alpha = 0.68f),
+                            fontSize = 13.sp
+                        )
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = { store.activeCallThreadName = null }) {
-                        Text("End Call", color = SkillCircleColors.BadgeRed, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "End call",
+                            color = SkillCircleColors.Accent,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             )

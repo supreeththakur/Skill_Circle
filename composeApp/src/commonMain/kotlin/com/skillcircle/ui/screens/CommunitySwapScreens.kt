@@ -1,6 +1,6 @@
 package com.skillcircle.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,27 +10,24 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Surface
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,339 +36,325 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CommunityGroup
+import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
+import com.skillcircle.model.WorkshopItem
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
-import com.skillcircle.ui.components.BronzeTopBar
-import com.skillcircle.ui.components.FilterMentorsDialog
-import com.skillcircle.ui.components.FilterPillButton
-import com.skillcircle.ui.components.MentorListCard
-import com.skillcircle.ui.components.OverlappingAvatars
-import com.skillcircle.ui.icons.BackArrowIcon
-import com.skillcircle.ui.icons.ExclamationHexIcon
-import com.skillcircle.ui.icons.MicIcon
-import com.skillcircle.ui.icons.SearchLensIcon
+import com.skillcircle.ui.components.GlassAvatar
+import com.skillcircle.ui.components.GlassCard
+import com.skillcircle.ui.components.GlassChip
+import com.skillcircle.ui.components.GlassIconButton
+import com.skillcircle.ui.components.GlassSegmentedControl
+import com.skillcircle.ui.components.GlassTag
+import com.skillcircle.ui.components.GlassTextField
+import com.skillcircle.ui.components.PrimaryButton
+import com.skillcircle.ui.components.SecondaryButton
+import com.skillcircle.ui.components.initialsFromName
+import com.skillcircle.ui.icons.CalendarIcon
+import com.skillcircle.ui.icons.ChatBubbleOutlineIcon
+import com.skillcircle.ui.icons.CheckIcon
+import com.skillcircle.ui.icons.MapPinIcon
+import com.skillcircle.ui.icons.PlusIcon
+import com.skillcircle.ui.icons.UsersGroupIcon
+import org.jetbrains.compose.resources.painterResource
 
 @Composable
-fun CommunityScreen(store: SkillCircleStore, initialCategory: String) {
-    var searchQuery by remember(initialCategory) { mutableStateOf(initialCategory) }
-    var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory.uppercase()) }
-    var joinedOnlyFilter by remember { mutableStateOf(false) }
-
-    val showingResults = selectedCategory.isNotBlank() || searchQuery.isNotBlank() || joinedOnlyFilter
-
-    val visibleCommunities = remember(
-        searchQuery,
-        selectedCategory,
-        joinedOnlyFilter,
-        store.communities.toList()
-    ) {
-        store.communities.filter { group ->
-            val q = searchQuery.trim().lowercase()
-            val matchesCat = selectedCategory.isBlank() ||
-                group.category.equals(selectedCategory, ignoreCase = true) ||
-                group.category.lowercase().contains(q)
-            val matchesQuery = q.isEmpty() ||
-                group.name.lowercase().contains(q) ||
-                group.category.lowercase().contains(q) ||
-                group.description.lowercase().contains(q)
-            val matchesJoined = !joinedOnlyFilter || group.joined
-            (matchesCat || (q.isNotEmpty() && matchesQuery)) && matchesJoined
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SkillCircleColors.CreamBg)
-    ) {
-        BronzeTopBar(
-            leading = {
-                BackArrowIcon(
-                    tint = Color.White,
-                    size = 24.dp,
-                    modifier = Modifier.clickable {
-                        if (showingResults) {
-                            selectedCategory = ""
-                            searchQuery = ""
-                            joinedOnlyFilter = false
-                        } else {
-                            store.navigateBack()
-                        }
-                    }
-                )
-            },
-            center = {
-                Text(
-                    text = "Community",
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White
-                )
-            }
-        )
-
-        // White Search Sub-bar matching Community.svg & Community-1.svg
-        Surface(
-            color = Color.White,
-            shadowElevation = 4.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SearchLensIcon(
-                    tint = SkillCircleColors.InkBlack,
-                    size = 22.dp,
-                    modifier = Modifier.clickable {
-                        if (searchQuery.isBlank()) selectedCategory = "GRAPHIC DESIGNER"
-                    }
-                )
-                Spacer(Modifier.width(14.dp))
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(SkillCircleColors.GrayPill)
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search here!",
-                            color = Color(0xFF6B6860),
-                            fontSize = 15.sp
-                        )
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = {
-                            searchQuery = it
-                            if (it.isBlank()) selectedCategory = ""
-                        },
-                        singleLine = true,
-                        textStyle = TextStyle(color = SkillCircleColors.InkBlack, fontSize = 15.sp),
-                        cursorBrush = SolidColor(SkillCircleColors.EspressoButton),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = SkillCircleColors.AcceptYellow,
-                    shadowElevation = 4.dp,
-                    modifier = Modifier.size(36.dp).clickable {
-                        searchQuery = "Graphic Designer"
-                        selectedCategory = "GRAPHIC DESIGNER"
-                    }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        MicIcon(tint = SkillCircleColors.InkBlack, size = 18.dp)
-                    }
-                }
-            }
-        }
-
-        if (!showingResults) {
-            // Community.svg Most Searched categories
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Most Searched",
-                        fontSize = 27.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SkillCircleColors.InkNavy
-                    )
-                    FilterPillButton(
-                        activeCount = if (joinedOnlyFilter) 1 else 0,
-                        onClick = { joinedOnlyFilter = !joinedOnlyFilter }
-                    )
-                }
-
-                SeedData.communityCategories.forEach { category ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White,
-                        border = BorderStroke(2.2.dp, SkillCircleColors.BorderYellow),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(62.dp)
-                            .clickable {
-                                selectedCategory = category
-                                searchQuery = category.lowercase()
-                                    .split(" ")
-                                    .joinToString(" ") { word ->
-                                        word.replaceFirstChar { it.uppercaseChar() }
-                                    }
-                            }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = category,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.6.sp,
-                                color = SkillCircleColors.InkBlack
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            // Community-1.svg Results
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 18.dp, bottom = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Results",
-                        fontSize = 27.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFF3E4552)
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = SkillCircleColors.PastelYellow,
-                            modifier = Modifier.clickable {
-                                selectedCategory = ""
-                                searchQuery = ""
-                                joinedOnlyFilter = false
-                            }
-                        ) {
-                            Text(
-                                text = "CATEGORIES",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SkillCircleColors.EspressoButton,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                            )
-                        }
-                        FilterPillButton(
-                            activeCount = if (joinedOnlyFilter) 1 else 0,
-                            onClick = { joinedOnlyFilter = !joinedOnlyFilter }
-                        )
-                    }
-                }
-
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
-                ) {
-                    items(visibleCommunities, key = { it.id }) { group ->
-                        CommunityGroupCard(
-                            group = group,
-                            onJoinToggle = { store.toggleJoinCommunity(group.id) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CommunityGroupCard(
-    group: CommunityGroup,
-    onJoinToggle: () -> Unit
+fun CommunityScreen(
+    store: SkillCircleStore,
+    initialCategory: String = "",
+    modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = SkillCircleColors.CardYellow,
-        shadowElevation = 6.dp,
-        modifier = Modifier.fillMaxWidth()
+    var segmentIdx by remember { mutableStateOf(if (initialCategory.isNotBlank()) 1 else 0) }
+    var showCreateDialog by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+        // Header Row: "Community" + circular "+" button
+        item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = group.name,
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SkillCircleColors.InkBlack,
-                    modifier = Modifier.weight(1f)
+                    text = "Community",
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SkillCircleColors.Ink,
+                    letterSpacing = (-0.6).sp
                 )
-                Column(horizontalAlignment = Alignment.End) {
-                    if (group.badgeCountLabel != null) {
-                        Text(
-                            text = group.badgeCountLabel,
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SkillCircleColors.InkBlack
-                        )
-                    }
-                    OverlappingAvatars(avatars = group.memberAvatars, avatarSize = 24.dp)
+                GlassIconButton(onClick = { showCreateDialog = true }) {
+                    PlusIcon(tint = SkillCircleColors.Ink, size = 19.dp)
                 }
             }
-            Spacer(Modifier.height(10.dp))
+        }
+
+        // Segmented Control: Workshops / Groups
+        item {
+            GlassSegmentedControl(
+                options = listOf("Workshops", "Groups"),
+                selectedIndex = segmentIdx,
+                onSelect = { segmentIdx = it }
+            )
+        }
+
+        if (segmentIdx == 0) {
+            items(store.workshops, key = { it.id }) { workshop ->
+                WorkshopGlassCard(
+                    workshop = workshop,
+                    onToggleJoin = { store.toggleJoinWorkshop(workshop.id) }
+                )
+            }
+        } else {
+            items(store.communities, key = { it.id }) { group ->
+                CommunityGroupGlassCard(
+                    group = group,
+                    onToggleJoin = { store.toggleJoinCommunity(group.id) }
+                )
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        CreateCommunityGlassDialog(
+            onCreate = { name, category ->
+                store.createCommunity(name, category)
+                segmentIdx = 1
+                showCreateDialog = false
+            },
+            onDismiss = { showCreateDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun WorkshopGlassCard(
+    workshop: WorkshopItem,
+    onToggleJoin: () -> Unit
+) {
+    val boxColor = when (workshop.toneIndex % 3) {
+        0 -> SkillCircleColors.TagPeachBg
+        1 -> SkillCircleColors.TagBlueBg
+        else -> SkillCircleColors.TagMintBg
+    }
+    val progress = (workshop.filledSeats.toFloat() / workshop.totalSeats.coerceAtLeast(1).toFloat())
+        .coerceIn(0f, 1f)
+
+    GlassCard(
+        cornerRadius = 24.dp,
+        contentPadding = PaddingValues(18.dp),
+        onClick = onToggleJoin
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(boxColor)
+                        .border(0.8.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    UsersGroupIcon(tint = SkillCircleColors.Ink, size = 23.dp)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = workshop.title,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = workshop.host,
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CalendarIcon(tint = SkillCircleColors.Secondary, size = 15.dp)
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = workshop.dateTime,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MapPinIcon(tint = SkillCircleColors.Secondary, size = 15.dp)
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = workshop.location,
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(12.dp))
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "${workshop.filledSeats} of ${workshop.totalSeats} seats",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(114.dp)
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.72f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(progress)
+                                .clip(CircleShape)
+                                .background(SkillCircleColors.Ink)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (workshop.joined) SkillCircleColors.Success else SkillCircleColors.Ink)
+                            .clickable(onClick = onToggleJoin)
+                            .padding(horizontal = 22.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (workshop.joined) "Joined" else "Join",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommunityGroupGlassCard(
+    group: CommunityGroup,
+    onToggleJoin: () -> Unit
+) {
+    GlassCard(
+        cornerRadius = 24.dp,
+        contentPadding = PaddingValues(18.dp),
+        onClick = onToggleJoin
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.name,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "${group.memberCountLabel} members · ${group.category}",
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                }
+                GlassTag(
+                    text = group.category,
+                    backgroundColor = SkillCircleColors.TagBlueBg,
+                    textColor = SkillCircleColors.TagBlueText
+                )
+            }
             Text(
                 text = group.description,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                color = SkillCircleColors.InkBlack
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                color = SkillCircleColors.Secondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = onJoinToggle,
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (group.joined) SkillCircleColors.UnswapGreen else SkillCircleColors.EspressoButton,
-                    contentColor = Color.White
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                modifier = Modifier.fillMaxWidth().height(42.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.height(32.dp)) {
+                    group.memberAvatars.take(3).forEachIndexed { idx, res ->
+                        Image(
+                            painter = painterResource(res),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .offset(x = (idx * 20).dp)
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .border(1.5.dp, Color.White, CircleShape)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (group.joined) SkillCircleColors.Success else SkillCircleColors.Ink)
+                        .clickable(onClick = onToggleJoin)
+                        .padding(horizontal = 20.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = if (group.joined) "Requested ✓" else "Ask to Join",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                    Text(
-                        text = group.memberCountLabel,
-                        fontSize = 9.sp,
-                        color = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.align(Alignment.BottomEnd)
+                        text = if (group.joined) "Joined" else "Join",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
                     )
                 }
             }
@@ -380,302 +363,367 @@ private fun CommunityGroupCard(
 }
 
 @Composable
-fun SwapScreen(store: SkillCircleStore, initialTab: SwapTab) {
-    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
-    var sendStatusFilter by remember { mutableStateOf<SwapStatus?>(null) }
-    var showStatusMenu by remember { mutableStateOf(false) }
-    var showFilterDialog by remember { mutableStateOf(false) }
+private fun CreateCommunityGlassDialog(
+    onCreate: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("Music") }
 
-    val sendEntries = remember(
-        store.swaps.toList(),
-        sendStatusFilter,
-        store.minExperienceFilter,
-        store.minRatingFilter
-    ) {
-        store.swaps.filter { entry ->
-            if (!entry.isSentByMe) return@filter false
-            val mentor = store.getMentor(entry.mentorId) ?: return@filter false
-            val matchesStatus = sendStatusFilter == null || entry.status == sendStatusFilter
-            val matchesExp = mentor.experienceYears >= store.minExperienceFilter
-            val matchesRating = mentor.rating >= store.minRatingFilter
-            matchesStatus && matchesExp && matchesRating
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = "Create skill circle",
+                fontWeight = FontWeight.Bold,
+                fontSize = 19.sp,
+                color = SkillCircleColors.Ink
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                GlassTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    placeholder = "Circle or workshop title"
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SeedData.exploreCategories.drop(1).take(3).forEach { cat ->
+                        GlassChip(
+                            label = cat,
+                            selected = category == cat,
+                            onClick = { category = cat }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = "Create",
+                height = 42.dp,
+                fontSize = 14,
+                enabled = name.isNotBlank(),
+                onClick = { onCreate(name, category) },
+                modifier = Modifier.width(120.dp)
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SkillCircleColors.Secondary, fontWeight = FontWeight.SemiBold)
+            }
         }
+    )
+}
+
+@Composable
+fun SwapScreen(
+    store: SkillCircleStore,
+    initialTab: SwapTab = SwapTab.RECEIVED,
+    modifier: Modifier = Modifier
+) {
+    var selectedTab by remember { mutableStateOf(initialTab) }
+
+    LaunchedEffect(initialTab) {
+        selectedTab = initialTab
     }
 
-    val receivedEntries = remember(
-        store.swaps.toList(),
-        store.minExperienceFilter,
-        store.minRatingFilter
-    ) {
-        store.swaps.filter { entry ->
-            if (entry.isSentByMe) return@filter false
-            val mentor = store.getMentor(entry.mentorId) ?: return@filter false
-            mentor.experienceYears >= store.minExperienceFilter &&
-                mentor.rating >= store.minRatingFilter
-        }
-    }
+    val receivedList = store.swaps.filter { !it.isSentByMe }
+    val sentList = store.swaps.filter { it.isSentByMe }
+    val shownList = if (selectedTab == SwapTab.RECEIVED) receivedList else sentList
+    val userMainTeach = store.parsedTeachSkills().firstOrNull()?.name
+        ?: store.userProfile.skillOwned.ifBlank { "Python Basics" }
 
-    Column(
-        modifier = Modifier
+    LazyColumn(
+        modifier = modifier
             .fillMaxSize()
-            .background(SkillCircleColors.CreamBg)
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        BronzeTopBar(
-            leading = {
-                BackArrowIcon(
-                    tint = Color.White,
-                    size = 24.dp,
-                    modifier = Modifier.clickable { store.navigateBack() }
-                )
-            },
-            center = {
-                Text(
-                    text = "SWAP",
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White
-                )
-            },
-            trailing = {
-                SearchLensIcon(
-                    tint = Color.White,
-                    size = 24.dp,
-                    modifier = Modifier.clickable { store.navigate(AppRoute.Search()) }
-                )
-            }
-        )
-
-        // SEND / RECEIVED Tab Header
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
-                SwapTabHeader(
-                    title = "SEND",
-                    selected = activeTab == SwapTab.SEND,
-                    onClick = { activeTab = SwapTab.SEND },
-                    modifier = Modifier.weight(1f)
-                )
-                SwapTabHeader(
-                    title = "RECEIVED",
-                    selected = activeTab == SwapTab.RECEIVED,
-                    onClick = { activeTab = SwapTab.RECEIVED },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            HorizontalDivider(color = SkillCircleColors.DividerLight, thickness = 1.dp)
+        item {
+            Text(
+                text = "Swaps",
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Bold,
+                color = SkillCircleColors.Ink,
+                letterSpacing = (-0.6).sp
+            )
         }
 
-        // Controls row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterPillButton(
-                    activeCount = (if (store.minExperienceFilter > 0) 1 else 0) +
-                        (if (store.minRatingFilter > 0f) 1 else 0),
-                    onClick = { showFilterDialog = true }
-                )
-                if (activeTab == SwapTab.SEND && sendStatusFilter != null) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = SkillCircleColors.CardYellow,
-                        modifier = Modifier.clickable { sendStatusFilter = null }
-                    ) {
-                        Text(
-                            text = "${sendStatusFilter?.label} ✕",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
+        // Segmented Control: "Received N" / "Sent N"
+        item {
+            val segIndex = if (selectedTab == SwapTab.RECEIVED) 0 else 1
+            GlassSegmentedControl(
+                options = listOf("Received ${receivedList.size}", "Sent ${sentList.size}"),
+                selectedIndex = segIndex,
+                onSelect = { idx ->
+                    selectedTab = if (idx == 0) SwapTab.RECEIVED else SwapTab.SEND
                 }
-            }
-
-            if (activeTab == SwapTab.SEND) {
-                Box {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (showStatusMenu) SkillCircleColors.CardYellow else Color.Transparent)
-                            .clickable { showStatusMenu = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "⋮",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SkillCircleColors.BronzeBar
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showStatusMenu,
-                        onDismissRequest = { showStatusMenu = false },
-                        modifier = Modifier
-                            .background(SkillCircleColors.PastelYellow)
-                            .border(1.2.dp, SkillCircleColors.InkBlack, RoundedCornerShape(6.dp))
-                    ) {
-                        val items = listOf(
-                            null to "All",
-                            SwapStatus.SEEN to "Seen",
-                            SwapStatus.ACCEPTED to "Accepted",
-                            SwapStatus.DECLINED to "Declined"
-                        )
-                        items.forEachIndexed { idx, (statusVal, label) ->
-                            val isSelected = sendStatusFilter == statusVal
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = label,
-                                        fontSize = 14.sp,
-                                        textDecoration = if (isSelected) TextDecoration.Underline else TextDecoration.None,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = SkillCircleColors.InkBlack,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                },
-                                onClick = {
-                                    sendStatusFilter = statusVal
-                                    showStatusMenu = false
-                                }
-                            )
-                            if (idx < items.lastIndex) {
-                                HorizontalDivider(color = SkillCircleColors.InkBlack, thickness = 0.8.dp)
-                            }
-                        }
-                    }
-                }
-            }
+            )
         }
 
-        if (activeTab == SwapTab.SEND) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
-                items(sendEntries, key = { it.id }) { entry ->
-                    val mentor = store.getMentor(entry.mentorId) ?: return@items
-                    MentorListCard(
-                        mentor = mentor,
-                        isBookmarked = store.isMentorBookmarked(mentor.id),
-                        primaryButtonText = "UNSWAP",
-                        primaryButtonColor = SkillCircleColors.UnswapGreen,
-                        cardBackground = SkillCircleColors.CardYellow,
-                        onCardClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) },
-                        onBookmarkClick = { store.toggleMentorBookmark(mentor.id) },
-                        onPrimaryClick = { store.unswap(entry.id) }
-                    )
-                }
-
-                item {
+        if (shownList.isEmpty()) {
+            item {
+                GlassCard {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        ExclamationHexIcon(size = 22.dp)
-                        Spacer(Modifier.height(8.dp))
                         Text(
-                            text = buildAnnotatedString {
-                                append("The Response of the person will be notified to you your provided ")
-                                withStyle(SpanStyle(color = SkillCircleColors.CoralOrange, fontWeight = FontWeight.Medium)) {
-                                    append("gmail")
-                                }
-                                append(" account for more information\nContact on ")
-                                withStyle(SpanStyle(color = SkillCircleColors.CoralOrange, fontWeight = FontWeight.Medium)) {
-                                    append("Help and Support")
-                                }
-                                append(" .")
+                            text = if (selectedTab == SwapTab.RECEIVED) {
+                                "No incoming swap requests yet"
+                            } else {
+                                "No sent swap requests yet"
                             },
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            textAlign = TextAlign.Center,
-                            color = SkillCircleColors.InkBlack,
-                            modifier = Modifier
-                                .padding(horizontal = 24.dp)
-                                .clickable { store.showHelpDialog = true }
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Ink
+                        )
+                        PrimaryButton(
+                            text = "Explore matches",
+                            height = 46.dp,
+                            onClick = { store.navigate(AppRoute.Search()) },
+                            modifier = Modifier.width(190.dp)
                         )
                     }
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
-                items(receivedEntries, key = { it.id }) { entry ->
-                    val mentor = store.getMentor(entry.mentorId) ?: return@items
-                    val accepted = entry.status == SwapStatus.ACCEPTED
-                    MentorListCard(
-                        mentor = mentor,
-                        isBookmarked = store.isMentorBookmarked(mentor.id),
-                        primaryButtonText = if (accepted) "MESSAGE" else "ACCEPT",
-                        primaryButtonColor = if (accepted) SkillCircleColors.UnswapGreen else SkillCircleColors.AcceptYellow,
-                        primaryButtonTextColor = if (accepted) Color.White else SkillCircleColors.InkBlack,
-                        secondaryButtonText = if (accepted) null else "DELETE",
-                        secondaryButtonColor = Color(0xFF9E9E9E),
-                        secondaryButtonTextColor = SkillCircleColors.InkBlack,
-                        cardBackground = Color.White,
-                        onCardClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) },
-                        onBookmarkClick = { store.toggleMentorBookmark(mentor.id) },
-                        onPrimaryClick = {
-                            if (accepted) {
-                                store.openChatWithMentor(mentor)
-                            } else {
-                                store.acceptReceivedSwap(entry.id)
-                            }
-                        },
-                        onSecondaryClick = if (accepted) null else {
-                            { store.declineReceivedSwap(entry.id) }
-                        }
+            items(shownList, key = { it.id }) { entry ->
+                val mentor = store.getMentor(entry.mentorId) ?: store.mentors.firstOrNull()
+                if (mentor != null) {
+                    val (teachText, learnText, timeText) = parseSwapDetails(
+                        entry = entry,
+                        fallbackTeach = userMainTeach,
+                        fallbackLearn = mentor.role
+                    )
+                    SwapRequestGlassCard(
+                        entry = entry,
+                        mentorName = mentor.name,
+                        mentorId = mentor.id,
+                        timeSubtitle = timeText,
+                        youTeach = teachText,
+                        youLearn = learnText,
+                        onOpenProfile = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) },
+                        onAccept = { store.acceptReceivedSwap(entry.id) },
+                        onDecline = { store.declineReceivedSwap(entry.id) },
+                        onUnswap = { store.unswap(entry.id) },
+                        onMessage = { store.openChatWithMentor(mentor) }
                     )
                 }
             }
         }
     }
+}
 
-    if (showFilterDialog) {
-        FilterMentorsDialog(
-            minExperience = store.minExperienceFilter,
-            minRating = store.minRatingFilter,
-            onApply = { exp, rating ->
-                store.minExperienceFilter = exp
-                store.minRatingFilter = rating
-                showFilterDialog = false
-            },
-            onDismiss = { showFilterDialog = false }
-        )
+private fun parseSwapDetails(
+    entry: SwapEntry,
+    fallbackTeach: String,
+    fallbackLearn: String
+): Triple<String, String, String> {
+    val cleanNote = entry.note.substringBefore(" |").trim()
+    return if (cleanNote.contains("↔")) {
+        val mainPart = cleanNote.substringBefore(" •").trim()
+        val teach = mainPart.substringBefore("↔").trim().ifBlank { fallbackTeach }
+        val learn = mainPart.substringAfter("↔").trim().ifBlank { fallbackLearn }
+        val time = cleanNote.substringAfter("•", "Wed, 25 Nov · 6 pm").trim()
+        Triple(teach, learn, time)
+    } else {
+        Triple(fallbackTeach, fallbackLearn, "Wed, 25 Nov · 6 pm")
     }
 }
 
 @Composable
-private fun SwapTabHeader(
-    title: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+private fun SwapRequestGlassCard(
+    entry: SwapEntry,
+    mentorName: String,
+    mentorId: String,
+    timeSubtitle: String,
+    youTeach: String,
+    youLearn: String,
+    onOpenProfile: () -> Unit,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onUnswap: () -> Unit,
+    onMessage: () -> Unit
+) {
+    val (statusLabel, badgeBg, badgeFg) = when {
+        !entry.isSentByMe && entry.status == SwapStatus.PENDING ->
+            Triple("New", SkillCircleColors.Accent, Color.White)
+        entry.status == SwapStatus.ACCEPTED ->
+            Triple("Accepted", SkillCircleColors.Success, Color.White)
+        entry.status == SwapStatus.DECLINED ->
+            Triple("Declined", Color.White.copy(alpha = 0.72f), SkillCircleColors.Secondary)
+        else ->
+            Triple(
+                if (entry.status == SwapStatus.SEEN) "Seen" else "Pending",
+                Color.White.copy(alpha = 0.78f),
+                SkillCircleColors.Secondary
+            )
+    }
+
+    GlassCard(
+        cornerRadius = 24.dp,
+        contentPadding = PaddingValues(18.dp),
+        onClick = onOpenProfile
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassAvatar(
+                    initials = initialsFromName(mentorName),
+                    size = 44.dp,
+                    toneSeed = mentorId
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = mentorName,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = timeSubtitle,
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(badgeBg)
+                        .border(
+                            width = if (badgeBg == SkillCircleColors.Accent || badgeBg == SkillCircleColors.Success) 0.dp else 0.8.dp,
+                            color = Color.White,
+                            shape = CircleShape
+                        )
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = statusLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeFg
+                    )
+                }
+            }
+
+            // Inner You teach / You learn white glass pills
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SwapSkillBox(
+                    caption = "You teach",
+                    value = youTeach,
+                    modifier = Modifier.weight(1f)
+                )
+                SwapSkillBox(
+                    caption = "You learn",
+                    value = youLearn,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Bottom action buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!entry.isSentByMe && (entry.status == SwapStatus.PENDING || entry.status == SwapStatus.SEEN)) {
+                    SecondaryButton(
+                        text = "Decline",
+                        height = 44.dp,
+                        fontSize = 14,
+                        onClick = onDecline,
+                        modifier = Modifier.weight(0.85f)
+                    )
+                    PrimaryButton(
+                        text = "Accept",
+                        height = 44.dp,
+                        fontSize = 14,
+                        leading = { CheckIcon(tint = Color.White, size = 17.dp) },
+                        onClick = onAccept,
+                        modifier = Modifier.weight(1.3f)
+                    )
+                } else if (entry.status == SwapStatus.ACCEPTED) {
+                    SecondaryButton(
+                        text = "Unswap",
+                        height = 44.dp,
+                        fontSize = 14,
+                        onClick = onUnswap,
+                        modifier = Modifier.weight(0.85f)
+                    )
+                    PrimaryButton(
+                        text = "Message",
+                        height = 44.dp,
+                        fontSize = 14,
+                        leading = { ChatBubbleOutlineIcon(tint = Color.White, size = 16.dp) },
+                        onClick = onMessage,
+                        modifier = Modifier.weight(1.3f)
+                    )
+                } else {
+                    SecondaryButton(
+                        text = "Withdraw",
+                        height = 44.dp,
+                        fontSize = 14,
+                        onClick = onUnswap,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrimaryButton(
+                        text = "View profile",
+                        height = 44.dp,
+                        fontSize = 14,
+                        onClick = onOpenProfile,
+                        modifier = Modifier.weight(1.2f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwapSkillBox(
+    caption: String,
+    value: String,
     modifier: Modifier = Modifier
 ) {
+    val shape = RoundedCornerShape(14.dp)
     Column(
-        modifier = modifier.clickable(onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.72f), shape)
+            .border(0.8.dp, Color.White.copy(alpha = 0.9f), shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Text(
-            text = title,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (selected) SkillCircleColors.InkBlack else Color(0xFF837D6A)
+            text = caption,
+            fontSize = 12.sp,
+            color = SkillCircleColors.Secondary
         )
-        Spacer(Modifier.height(10.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(0.68f)
-                .height(3.dp)
-                .background(if (selected) SkillCircleColors.AcceptYellow else Color.Transparent)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = value,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = SkillCircleColors.Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

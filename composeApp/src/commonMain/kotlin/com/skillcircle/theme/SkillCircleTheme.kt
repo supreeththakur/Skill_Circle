@@ -1,138 +1,270 @@
 package com.skillcircle.theme
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.skillcircle.resources.Res
+import com.skillcircle.resources.inter_bold
+import com.skillcircle.resources.inter_medium
+import com.skillcircle.resources.inter_regular
+import com.skillcircle.resources.inter_semibold
+import org.jetbrains.compose.resources.Font
 
+/**
+ * Liquid Glass design system palette for SkillCircle (time credits only).
+ */
 object SkillCircleColors {
-    val CreamBg = Color(0xFFFFF7D4)
-    val CreamLight = Color(0xFFFFFCEB)
-    val CardYellow = Color(0xFFFFDC52)
-    val PastelYellow = Color(0xFFFBE893)
-    val FieldYellow = Color(0xFFF5E28A)
-    val SplashYellowTop = Color(0xFFFFE45E)
-    val SplashYellowBottom = Color(0xFFFFC700)
-    val BronzeBar = Color(0xFFB89653)
-    val BronzeMuted = Color(0xFFBD9B52)
-    val ActiveNavPill = Color(0xFFF5CE5E)
-    val EspressoButton = Color(0xFF4A3C39)
-    val EspressoDark = Color(0xFF2D1E1A)
-    val InkNavy = Color(0xFF001129)
-    val InkBlack = Color(0xFF141414)
-    val MutedGrayText = Color(0xFF6E6A60)
-    val BorderDark = Color(0xFF1A1A1A)
-    val BorderYellow = Color(0xFFFFD400)
-    val ButtonGray = Color(0xFFD0D0D0)
-    val AcceptYellow = Color(0xFFF7C90F)
-    val UnswapGreen = Color(0xFF119F0A)
-    val SuccessGreen = Color(0xFF109E0A)
-    val CoralOrange = Color(0xFFEA6E55)
-    val CoralDot = Color(0xFFEA644A)
-    val BadgeRed = Color(0xFFD82B2B)
-    val StarAmber = Color(0xFFFF8C21)
-    val ExperienceGreen = Color(0xFF3E8E1E)
-    val LinkBlue = Color(0xFF1E56D9)
-    val PeachCard = Color(0xFFFFAC62)
-    val PinkCard = Color(0xFFFFAFE3)
-    val BlushCard = Color(0xFFFFBDC4)
-    val CharcoalCard = Color(0xFF463B3D)
+    val Ink = Color(0xFF0B0B0C)
+    val Secondary = Color(0xFF5E5E66)
+    val Faint = Color(0xFF8E8E96)
+    val Accent = Color(0xFFE8481C)
+    val AccentSoftText = Color(0xFFFFB59C)
+    val Success = Color(0xFF2E9E6B)
+    val Base = Color(0xFFF3F2EF)
     val White = Color(0xFFFFFFFF)
-    val DividerLight = Color(0xFFE6DEC0)
-    val GrayPill = Color(0xFFE5E5E5)
+
+    // Soft blurred background blobs
+    val BlobPeach = Color(0xFFFFB38A)
+    val BlobBlue = Color(0xFFC9D7FF)
+    val BlobMint = Color(0xFFC8F0E0)
+    val BlobPink = Color(0xFFF7C6D9)
+    val BlobCream = Color(0xFFFFE2B8)
+
+    // Glass & Dark surfaces
+    val GlassTop = Color(0xB8FFFFFF) // ~72%
+    val GlassBottom = Color(0x70FFFFFF) // ~44%
+    val GlassStrongTop = Color(0xE0FFFFFF) // ~88%
+    val GlassStrongBottom = Color(0xA8FFFFFF) // ~66%
+    val GlassRim = Brush.linearGradient(
+        0.0f to Color.White,
+        0.5f to Color.White.copy(alpha = 0.35f),
+        1.0f to Color.White.copy(alpha = 0.90f)
+    )
+
+    val DarkGlassTop = Color(0xEB1C1C1F) // ~92%
+    val DarkGlassBottom = Color(0xE00B0B0C) // ~88%
+    val DarkGlassRim = Brush.linearGradient(
+        0.0f to Color.White.copy(alpha = 0.35f),
+        1.0f to Color.White.copy(alpha = 0.05f)
+    )
+    val ShadowTint = Color(0xFF1A1A2E)
+    val Hairline = Color(0x140B0B0C)
+
+    // Pastel avatar circle backgrounds matching screenshots
+    val AvatarPalette = listOf(
+        Color(0xFFFFD9C7), // Peach (AK)
+        Color(0xFFD6E4FF), // Blue (RN / KH)
+        Color(0xFFF3DDFB), // Lavender (RD / PD)
+        Color(0xFFFFE8C2), // Warm cream (MJ / RM)
+        Color(0xFFD6F3E7)  // Mint (AP / SP)
+    )
+
+    // Category / Role tag backgrounds & inks
+    val TagPeachBg = Color(0xFFFFE3D6)
+    val TagPeachText = Color(0xFFBE3E1B)
+    val TagBlueBg = Color(0xFFDCE8FF)
+    val TagBlueText = Color(0xFF2855B8)
+    val TagMintBg = Color(0xFFDDF3E8)
+    val TagMintText = Color(0xFF207E53)
+}
+
+enum class BackgroundVariant {
+    WARM_GLOW,       // Splash, Login, Home, Wallet, Notifications
+    ONBOARDING_MINT, // Onboarding, Signup skills, Timetable, Rate class
+    EXPLORE_SOFT,    // Explore, Profile, Request swap, Chat
+    ACCOUNT_ADMIN    // Swaps, Community, Account, Admin
 }
 
 private val SkillCircleColorScheme = lightColorScheme(
-    primary = SkillCircleColors.EspressoButton,
+    primary = SkillCircleColors.Ink,
     onPrimary = SkillCircleColors.White,
-    secondary = SkillCircleColors.CardYellow,
-    onSecondary = SkillCircleColors.InkNavy,
-    tertiary = SkillCircleColors.BronzeBar,
+    secondary = SkillCircleColors.Accent,
+    onSecondary = SkillCircleColors.White,
+    tertiary = SkillCircleColors.Success,
     onTertiary = SkillCircleColors.White,
-    background = SkillCircleColors.CreamBg,
-    onBackground = SkillCircleColors.InkNavy,
+    background = SkillCircleColors.Base,
+    onBackground = SkillCircleColors.Ink,
     surface = SkillCircleColors.White,
-    onSurface = SkillCircleColors.InkNavy,
-    surfaceVariant = SkillCircleColors.PastelYellow,
-    onSurfaceVariant = SkillCircleColors.MutedGrayText,
-    outline = SkillCircleColors.BorderDark,
-    error = SkillCircleColors.BadgeRed
+    onSurface = SkillCircleColors.Ink,
+    surfaceVariant = SkillCircleColors.Base,
+    onSurfaceVariant = SkillCircleColors.Secondary,
+    outline = SkillCircleColors.Hairline,
+    error = SkillCircleColors.Accent
 )
 
-val SkillCircleTypography = Typography(
+val SkillCircleShapes = Shapes(
+    small = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(24.dp),
+    large = RoundedCornerShape(28.dp)
+)
+
+@Composable
+fun rememberInterFontFamily(): FontFamily {
+    val regular = Font(Res.font.inter_regular, FontWeight.Normal)
+    val medium = Font(Res.font.inter_medium, FontWeight.Medium)
+    val semiBold = Font(Res.font.inter_semibold, FontWeight.SemiBold)
+    val bold = Font(Res.font.inter_bold, FontWeight.Bold)
+    return remember(regular, medium, semiBold, bold) {
+        FontFamily(regular, medium, semiBold, bold)
+    }
+}
+
+fun skillCircleTypography(inter: FontFamily): Typography = Typography(
     displaySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 36.sp,
-        lineHeight = 42.sp,
-        color = SkillCircleColors.InkBlack
+        fontFamily = inter,
+        fontWeight = FontWeight.Bold,
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.6).sp,
+        color = SkillCircleColors.Ink
     ),
     headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = inter,
         fontWeight = FontWeight.Bold,
         fontSize = 26.sp,
         lineHeight = 32.sp,
-        color = SkillCircleColors.InkNavy
+        letterSpacing = (-0.5).sp,
+        color = SkillCircleColors.Ink
     ),
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = inter,
+        fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 28.sp,
-        color = SkillCircleColors.InkNavy
+        letterSpacing = (-0.3).sp,
+        color = SkillCircleColors.Ink
     ),
     titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 19.sp,
-        lineHeight = 25.sp,
-        color = SkillCircleColors.InkNavy
+        fontFamily = inter,
+        fontWeight = FontWeight.Bold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+        color = SkillCircleColors.Ink
     ),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
+        fontFamily = inter,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
-        color = SkillCircleColors.InkNavy
+        color = SkillCircleColors.Ink
     ),
     bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = inter,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 22.sp,
-        color = SkillCircleColors.InkBlack
+        lineHeight = 21.sp,
+        color = SkillCircleColors.Ink
     ),
     bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = inter,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
-        lineHeight = 19.sp,
-        color = SkillCircleColors.InkBlack
+        lineHeight = 18.sp,
+        color = SkillCircleColors.Secondary
+    ),
+    bodySmall = TextStyle(
+        fontFamily = inter,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        color = SkillCircleColors.Secondary
     ),
     labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = inter,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        letterSpacing = 0.4.sp
+        fontSize = 15.sp,
+        color = SkillCircleColors.Ink
     ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+    labelMedium = TextStyle(
+        fontFamily = inter,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp
+        fontSize = 12.sp,
+        color = SkillCircleColors.Secondary
     )
 )
 
 @Composable
 fun SkillCircleTheme(content: @Composable () -> Unit) {
+    val inter = rememberInterFontFamily()
     MaterialTheme(
         colorScheme = SkillCircleColorScheme,
-        typography = SkillCircleTypography,
+        typography = skillCircleTypography(inter),
+        shapes = SkillCircleShapes,
         content = content
     )
+}
+
+/**
+ * Soft Liquid Glass canvas background with 4 ambient pastel color blob layouts.
+ */
+@Composable
+fun AppBackground(
+    variant: BackgroundVariant,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.fillMaxSize()) {
+        drawRect(color = SkillCircleColors.Base)
+        val w = size.width
+        val h = size.height
+
+        fun drawBlob(cxRatio: Float, cyRatio: Float, radiusRatio: Float, color: Color, alpha: Float = 0.78f) {
+            val center = Offset(w * cxRatio, h * cyRatio)
+            val radius = maxOf(w, h) * radiusRatio
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        color.copy(alpha = alpha),
+                        color.copy(alpha = alpha * 0.45f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = radius
+                ),
+                radius = radius,
+                center = center
+            )
+        }
+
+        when (variant) {
+            BackgroundVariant.WARM_GLOW -> {
+                drawBlob(0.15f, 0.14f, 0.52f, SkillCircleColors.BlobPeach, 0.85f)
+                drawBlob(0.88f, 0.28f, 0.48f, SkillCircleColors.BlobBlue, 0.82f)
+                drawBlob(0.12f, 0.68f, 0.50f, SkillCircleColors.BlobCream, 0.78f)
+                drawBlob(0.82f, 0.88f, 0.46f, SkillCircleColors.BlobPink, 0.72f)
+            }
+            BackgroundVariant.ONBOARDING_MINT -> {
+                drawBlob(0.12f, 0.14f, 0.48f, SkillCircleColors.BlobBlue, 0.82f)
+                drawBlob(0.88f, 0.18f, 0.44f, SkillCircleColors.BlobPeach, 0.78f)
+                drawBlob(0.18f, 0.56f, 0.52f, SkillCircleColors.BlobMint, 0.82f)
+                drawBlob(0.84f, 0.86f, 0.48f, SkillCircleColors.BlobPink, 0.72f)
+            }
+            BackgroundVariant.EXPLORE_SOFT -> {
+                drawBlob(0.18f, 0.12f, 0.48f, SkillCircleColors.BlobBlue, 0.80f)
+                drawBlob(0.92f, 0.24f, 0.45f, SkillCircleColors.BlobPeach, 0.74f)
+                drawBlob(0.14f, 0.76f, 0.52f, SkillCircleColors.BlobMint, 0.76f)
+                drawBlob(0.85f, 0.82f, 0.48f, SkillCircleColors.BlobPink, 0.75f)
+            }
+            BackgroundVariant.ACCOUNT_ADMIN -> {
+                drawBlob(0.18f, 0.14f, 0.46f, SkillCircleColors.BlobPeach, 0.76f)
+                drawBlob(0.86f, 0.12f, 0.44f, SkillCircleColors.BlobMint, 0.78f)
+                drawBlob(0.16f, 0.62f, 0.50f, SkillCircleColors.BlobPink, 0.68f)
+                drawBlob(0.86f, 0.82f, 0.50f, SkillCircleColors.BlobBlue, 0.78f)
+            }
+        }
+    }
 }

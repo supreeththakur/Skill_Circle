@@ -18,6 +18,7 @@ import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.backend.SwapRequestRow
 import com.skillcircle.data.SeedData
+import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
 import com.skillcircle.model.ChatMessage
@@ -32,7 +33,10 @@ import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
+import com.skillcircle.model.TeachSkillEntry
+import com.skillcircle.model.UiNotification
 import com.skillcircle.model.UserProfile
+import com.skillcircle.model.WorkshopItem
 import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.currentTimestampLabel
 import com.skillcircle.resources.Res
@@ -130,10 +134,44 @@ class SkillCircleStore {
     var showHelpDialog by mutableStateOf(false)
     var showPolicyDialog by mutableStateOf(false)
     var activeCallThreadName by mutableStateOf<String?>(null)
+    var rateSheetClass by mutableStateOf<ScheduledClass?>(null)
 
     // Filter state for Search/Swap
     var minExperienceFilter by mutableStateOf(0)
     var minRatingFilter by mutableStateOf(0f)
+
+    // Time credits & onboarding skill state (UI-only helpers over Supabase profile/history)
+    var starterCredits by mutableStateOf(5)
+    val earnedCredits: Int
+        get() = starterCredits + historyItems.count {
+            it.statusLabel.equals("Earned", ignoreCase = true) ||
+                it.statusLabel.equals("Completed", ignoreCase = true)
+        }
+    val spentCredits: Int
+        get() = historyItems.count {
+            it.statusLabel.equals("Sent", ignoreCase = true) ||
+                it.statusLabel.equals("Spent", ignoreCase = true) ||
+                it.statusLabel.equals("Accepted", ignoreCase = true)
+        }
+    val timeCredits: Int
+        get() = maxOf(0, earnedCredits - spentCredits)
+    val earnedThisWeek: Int
+        get() = maxOf(1, historyItems.count { it.statusLabel.equals("Completed", ignoreCase = true) || it.statusLabel.equals("Earned", ignoreCase = true) })
+
+    val freeDays = mutableStateListOf(0, 2, 4, 5) // Mon, Wed, Fri, Sat
+    var preferredSwapMode by mutableStateOf("Both")
+    val workshops = mutableStateListOf<WorkshopItem>().apply { addAll(SeedData.defaultWorkshops) }
+    val notifications = mutableStateListOf<UiNotification>()
+    val adminReports = mutableStateListOf<AdminReportItem>().apply { addAll(SeedData.defaultAdminReports) }
+
+    val isAdmin: Boolean
+        get() = currentUserId != null && (
+            userProfile.email.lowercase().contains("admin") ||
+                userProfile.occupation.equals("Admin", ignoreCase = true)
+            )
+
+    val unreadNotificationsCount: Int
+        get() = notifications.count { it.unread } + if (pendingReceivedSwapsCount > 0) 1 else 0
 
     val unreadMessagesCount: Int
         get() = threads.count { it.hasUnread }
@@ -191,6 +229,8 @@ class SkillCircleStore {
         bookmarkedMentorIds.clear()
         bookmarkedCourseIds.clear()
         selectedRecipientThreadIds.clear()
+        notifications.clear()
+        rateSheetClass = null
     }
 
     private fun restoreSupabaseSession() {
@@ -531,8 +571,9 @@ class SkillCircleStore {
         isDrawerOpen = false
         val target = when (tab) {
             BottomTab.HOME -> AppRoute.Home
+            BottomTab.EXPLORE -> AppRoute.Search()
+            BottomTab.SWAP -> AppRoute.Swap(SwapTab.RECEIVED)
             BottomTab.MESSAGES -> AppRoute.Messages
-            BottomTab.SWAP -> AppRoute.Swap(SwapTab.SEND)
             BottomTab.ACCOUNT -> AppRoute.Account
         }
         if (currentRoute == target) return
@@ -1244,14 +1285,6 @@ class SkillCircleStore {
         navigate(AppRoute.TimeTable)
     }
 
-    fun activatePremium(planId: String) {
-        requireSignedInUser() ?: return
-        selectedPlanId = planId
-        isPremium = true
-        syncProfileToBackend()
-        showToast("SkillCircle Premium unlocked!")
-    }
-
     fun updateLanguage(language: String) {
         selectedLanguage = language
         if (currentUserId != null) {
@@ -1259,5 +1292,195 @@ class SkillCircleStore {
         }
         showLanguageDialog = false
         showToast("Language set to $language")
+    }
+
+    fun parsedTeachSkills(): List<TeachSkillEntry> {
+        val raw = userProfile.skillOwned.trim()
+        if (raw.isEmpty()) return emptyList()
+        return raw.split(",").mapNotNull { chunk ->
+            val part = chunk.trim()
+            if (part.isEmpty()) return@mapNotNull null
+            val level = SeedData.skillLevels.firstOrNull { part.contains("($it)", ignoreCase = true) } ?: "Intermediate"
+            val name = part.replace("($level)", "", ignoreCase = true).trim()
+            if (name.isNotEmpty()) TeachSkillEntry(name, level) else null
+        }
+    }
+
+    fun addTeachSkill(name: String, level: String) {
+        val cleaned = name.trim()
+        if (cleaned.isEmpty()) return
+        val existing = parsedTeachSkills().toMutableList()
+        if (existing.none { it.name.equals(cleaned, ignoreCase = true) }) {
+            existing.add(TeachSkillEntry(cleaned, level))
+        }
+        val formatted = existing.joinToString(", ") { "${it.name} (${it.level})" }
+        updateProfile {
+            copy(
+                skillOwned = formatted,
+                occupation = occupation.ifBlank { cleaned }
+            )
+        }
+    }
+
+    fun removeTeachSkill(name: String) {
+        val remaining = parsedTeachSkills().filterNot { it.name.equals(name, ignoreCase = true) }
+        updateProfile {
+            copy(skillOwned = remaining.joinToString(", ") { "${it.name} (${it.level})" })
+        }
+    }
+
+    fun parsedWantSkills(): List<String> =
+        userProfile.achievements.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun toggleWantSkill(skill: String) {
+        val cleaned = skill.trim()
+        if (cleaned.isEmpty()) return
+        val current = parsedWantSkills().toMutableList()
+        if (current.any { it.equals(cleaned, ignoreCase = true) }) {
+            current.removeAll { it.equals(cleaned, ignoreCase = true) }
+        } else {
+            current.add(cleaned)
+        }
+        updateProfile { copy(achievements = current.joinToString(", ")) }
+    }
+
+    fun toggleFreeDay(dayIdx: Int) {
+        if (dayIdx in freeDays) freeDays.remove(dayIdx) else freeDays.add(dayIdx)
+    }
+
+    fun sendSwapProposal(
+        mentorId: String,
+        learnSkill: String,
+        teachSkill: String,
+        proposedTime: String,
+        mode: String,
+        message: String
+    ) {
+        val uid = requireSignedInUser() ?: return
+        val noteText = "$teachSkill ↔ $learnSkill • $proposedTime • $mode" +
+            if (message.isNotBlank()) " | ${message.trim()}" else ""
+        val newEntry = SwapEntry(
+            id = nextRemoteId("swap", uid),
+            mentorId = mentorId,
+            isSentByMe = true,
+            status = SwapStatus.PENDING,
+            note = noteText
+        )
+        swaps.add(0, newEntry)
+        swapsCount += 1
+        val mentor = getMentor(mentorId)
+        val hist = HistoryItem(
+            id = nextRemoteId("hist", uid),
+            title = "Requested: $learnSkill",
+            subtitle = "${mentor?.name ?: "Mentor"} • $proposedTime ($mode)",
+            dateLabel = "Just now",
+            statusLabel = "Sent"
+        )
+        historyItems.add(0, hist)
+        notifications.add(
+            0,
+            UiNotification(
+                id = nextRemoteId("notif", uid),
+                title = "Swap request sent to ${mentor?.name ?: "Mentor"}",
+                subtitle = "$learnSkill for $teachSkill",
+                timeLabel = "Just now",
+                isToday = true,
+                unread = false,
+                kind = "swap"
+            )
+        )
+        backendScope.launch {
+            supabase.upsertSwap(
+                SwapRequestRow(newEntry.id, uid, mentorId, true, newEntry.status.name, newEntry.note)
+            ).onFailure { reportBackendError("Swap request", it) }
+            supabase.insertHistoryLog(
+                HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
+            ).onFailure { reportBackendError("History sync", it) }
+            syncProfileToBackend()
+        }
+        showToast("Swap request sent! (-1 credit reserved on completion)")
+        replaceRoot(AppRoute.Home)
+        navigate(AppRoute.Swap(SwapTab.SEND))
+    }
+
+    fun completeClassWithRating(
+        scheduledClass: ScheduledClass,
+        stars: Int,
+        tags: Set<String>,
+        review: String
+    ) {
+        val uid = requireSignedInUser() ?: return
+        scheduledClasses.removeAll { it.id == scheduledClass.id }
+        swapsCount += 1
+        val tagSummary = if (tags.isEmpty()) "${stars}★" else "${stars}★ · ${tags.joinToString(", ")}"
+        val hist = HistoryItem(
+            id = nextRemoteId("hist", uid),
+            title = "Completed: ${scheduledClass.topic}",
+            subtitle = "${scheduledClass.partnerName} · $tagSummary",
+            dateLabel = "Just now",
+            statusLabel = "Earned"
+        )
+        historyItems.add(0, hist)
+        notifications.add(
+            0,
+            UiNotification(
+                id = nextRemoteId("notif", uid),
+                title = "You earned +1 time credit",
+                subtitle = "${scheduledClass.topic} with ${scheduledClass.partnerName}",
+                timeLabel = "Just now",
+                isToday = true,
+                unread = true,
+                kind = "wallet"
+            )
+        )
+        rateSheetClass = null
+        backendScope.launch {
+            supabase.insertHistoryLog(
+                HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
+            ).onFailure { reportBackendError("Review sync", it) }
+            syncProfileToBackend()
+        }
+        showToast("Thanks for rating! +1 credit updated.")
+    }
+
+    fun toggleJoinWorkshop(workshopId: String) {
+        val uid = requireSignedInUser() ?: return
+        val idx = workshops.indexOfFirst { it.id == workshopId }
+        if (idx < 0) return
+        val w = workshops[idx]
+        val nextJoined = !w.joined
+        val nextSeats = if (nextJoined) minOf(w.totalSeats, w.filledSeats + 1) else maxOf(0, w.filledSeats - 1)
+        workshops[idx] = w.copy(joined = nextJoined, filledSeats = nextSeats)
+        if (nextJoined) {
+            val hist = HistoryItem(
+                id = nextRemoteId("hist", uid),
+                title = "Workshop: ${w.title}",
+                subtitle = "${w.host} · ${w.dateTime}",
+                dateLabel = "Just now",
+                statusLabel = "Spent"
+            )
+            historyItems.add(0, hist)
+            backendScope.launch {
+                supabase.insertHistoryLog(
+                    HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
+                )
+            }
+        }
+        showToast(if (nextJoined) "Joined workshop: ${w.title}" else "Left ${w.title}")
+    }
+
+    fun markAllNotificationsRead() {
+        for (i in notifications.indices) {
+            notifications[i] = notifications[i].copy(unread = false)
+        }
+        showToast("All notifications marked read")
+    }
+
+    fun resolveAdminReport(reportId: String) {
+        val idx = adminReports.indexOfFirst { it.id == reportId }
+        if (idx >= 0) {
+            adminReports[idx] = adminReports[idx].copy(resolved = true)
+            showToast("Report marked reviewed")
+        }
     }
 }
