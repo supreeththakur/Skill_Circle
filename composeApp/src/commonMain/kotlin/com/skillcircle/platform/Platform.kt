@@ -23,6 +23,8 @@ expect fun currentTimestampLabel(): String
 
 expect fun currentEpochMillis(): Long
 
+expect fun currentSundayWindowBoundsMs(): Pair<Long, Long>
+
 expect val usesNativeAppleChrome: Boolean
 
 expect fun syncAppleChrome(

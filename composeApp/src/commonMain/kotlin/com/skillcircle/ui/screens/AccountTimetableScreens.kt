@@ -582,14 +582,20 @@ fun WalletScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         val rollout = store.weeklyRollout
+                        if (store.timeCredits == 0) {
+                            Text(
+                                text = "Credits exhausted",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFFFB59C)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                        }
                         Text(
-                            text = if (store.timeCredits == 0) {
-                                "Credits exhausted — renews in ${rollout.countdownLabel}"
-                            } else {
-                                "Weekly rollout active · Refills in ${rollout.countdownLabel}"
-                            },
-                            fontSize = 13.sp,
-                            color = if (store.timeCredits == 0) Color(0xFFFFB59C) else Color.White.copy(alpha = 0.62f)
+                            text = "Refills every Sunday · Next in ${rollout.countdownLabel}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.72f)
                         )
                     }
                 }
@@ -651,13 +657,13 @@ fun WalletScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Weekly credits rollout",
+                                text = "Sunday credits rollout",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SkillCircleColors.Ink
                             )
                             Text(
-                                text = "Refills in ${rollout.countdownLabel}",
+                                text = "In ${rollout.countdownLabel}",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isExhausted) SkillCircleColors.Accent else SkillCircleColors.Success
@@ -680,9 +686,9 @@ fun WalletScreen(
                         }
                         Text(
                             text = if (isExhausted) {
-                                "Credits exhausted — your weekly allowance renews in ${rollout.countdownLabel}, or complete a teaching session for +1 credit now."
+                                "Credits exhausted — refills every Sunday (next in ${rollout.countdownLabel}), or teach 1 hr to earn +1 credit now."
                             } else {
-                                "Up to $WEEKLY_CREDITS_ALLOWANCE weekly time credits refill every 7 days. Earn bonus credits anytime by teaching."
+                                "Refills every Sunday up to $WEEKLY_CREDITS_ALLOWANCE free credits. Next refill in ${rollout.countdownLabel}."
                             },
                             fontSize = 13.sp,
                             lineHeight = 18.sp,

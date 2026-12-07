@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -100,6 +101,21 @@ actual fun currentTimestampLabel(): String {
 }
 
 actual fun currentEpochMillis(): Long = System.currentTimeMillis()
+
+actual fun currentSundayWindowBoundsMs(): Pair<Long, Long> {
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val diff = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY + 7) % 7
+    cal.add(Calendar.DAY_OF_YEAR, -diff)
+    val startMs = cal.timeInMillis
+    cal.add(Calendar.DAY_OF_YEAR, 7)
+    val nextSundayMs = cal.timeInMillis
+    return startMs to nextSundayMs
+}
 
 actual val usesNativeAppleChrome: Boolean = false
 

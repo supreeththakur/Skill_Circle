@@ -10,10 +10,10 @@ import com.skillcircle.model.UserProfile
 import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
-import com.skillcircle.model.computeElapsedWeeks
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.sanitizePublicCopy
+import com.skillcircle.model.shouldTriggerSundayRefill
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
 import kotlinx.coroutines.runBlocking
@@ -148,17 +148,18 @@ class SkillCircleTest {
     }
 
     @Test
-    fun weeklyCreditRolloutCalculatesCountdownAndElapsedWeeks() {
-        val start = 1_700_000_000_000L
-        val midWeek = calculateWeeklyRolloutStatus(
-            cycleStartMs = start,
-            nowMs = start + (3L * 24L * 60L * 60L * 1000L)
+    fun sundayRolloutCalculatesCountdownAndRefillBoundary() {
+        val sundayStart = 1_700_000_000_000L
+        val nextSunday = sundayStart + WEEKLY_CYCLE_MILLIS
+        val status = calculateWeeklyRolloutStatus(
+            weekStartSundayMs = sundayStart,
+            nextSundayMs = nextSunday,
+            nowMs = sundayStart + (3L * 24L * 60L * 60L * 1000L)
         )
-        assertEquals(4, midWeek.remainingDays)
-        assertTrue(midWeek.countdownLabel.contains("4 days"))
-        assertEquals(0, computeElapsedWeeks(start, start + (6L * 24L * 60L * 60L * 1000L)))
-        assertEquals(1, computeElapsedWeeks(start, start + WEEKLY_CYCLE_MILLIS))
-        assertEquals(2, computeElapsedWeeks(start, start + 2L * WEEKLY_CYCLE_MILLIS + 10_000L))
+        assertEquals(4, status.remainingDays)
+        assertTrue(status.countdownLabel.contains("4 days"))
+        assertFalse(shouldTriggerSundayRefill(sundayStart, sundayStart))
+        assertTrue(shouldTriggerSundayRefill(sundayStart, nextSunday))
     }
 
     @Test

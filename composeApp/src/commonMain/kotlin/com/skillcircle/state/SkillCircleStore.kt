@@ -47,14 +47,15 @@ import com.skillcircle.model.WeeklyRolloutStatus
 import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
-import com.skillcircle.model.computeElapsedWeeks
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.sanitizePublicCopy
+import com.skillcircle.model.shouldTriggerSundayRefill
 import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.currentEpochMillis
+import com.skillcircle.platform.currentSundayWindowBoundsMs
 import com.skillcircle.platform.currentTimestampLabel
 import com.skillcircle.platform.triggerSelectionHaptic
 import com.skillcircle.resources.Res
@@ -196,9 +197,11 @@ class SkillCircleStore {
     var minExperienceFilter by mutableStateOf(0)
     var minRatingFilter by mutableStateOf(0f)
 
-    // Time credits, weekly rollout countdown & onboarding skill state
+    // Time credits, Sunday rollout countdown & onboarding skill state
     var starterCredits by mutableStateOf(WEEKLY_CREDITS_ALLOWANCE)
-    var weeklyCycleStartMs by mutableLongStateOf(0L)
+    var weekStartSundayMs by mutableLongStateOf(0L)
+    var nextSundayRefillMs by mutableLongStateOf(0L)
+    var lastRefillSundayMs by mutableLongStateOf(0L)
     var clockNowMs by mutableLongStateOf(currentEpochMillis())
     private val creditSummary: TimeCreditSummary
         get() = calculateTimeCreditSummary(starterCredits, historyItems)
@@ -211,7 +214,7 @@ class SkillCircleStore {
     val earnedThisWeek: Int
         get() = maxOf(1, historyItems.count { isCreditEarnedStatus(it.statusLabel) })
     val weeklyRollout: WeeklyRolloutStatus
-        get() = calculateWeeklyRolloutStatus(weeklyCycleStartMs, clockNowMs)
+        get() = calculateWeeklyRolloutStatus(weekStartSundayMs, nextSundayRefillMs, clockNowMs)
 
     val freeDays = mutableStateListOf(0, 2, 4, 5) // Mon, Wed, Fri, Sat
     var preferredSwapMode by mutableStateOf("Both")
@@ -249,34 +252,38 @@ class SkillCircleStore {
         restoreSupabaseSession()
     }
 
-    private fun weeklyCycleKey(uid: String?): String =
-        "weekly_cycle_start_ms_${uid ?: "guest"}"
+    private fun sundayRefillKey(uid: String?): String =
+        "last_sunday_refill_ms_${uid ?: "guest"}"
 
     private fun initWeeklyRolloutState(uid: String?) {
         val now = currentEpochMillis()
+        val (sundayStart, nextSunday) = currentSundayWindowBoundsMs()
         clockNowMs = now
-        val saved = AppStorage.getString(weeklyCycleKey(uid), "").toLongOrNull()
+        weekStartSundayMs = sundayStart
+        nextSundayRefillMs = nextSunday
+        val saved = AppStorage.getString(sundayRefillKey(uid), "").toLongOrNull()
         if (saved == null || saved <= 0L) {
-            weeklyCycleStartMs = now
-            AppStorage.putString(weeklyCycleKey(uid), now.toString())
+            lastRefillSundayMs = sundayStart
+            AppStorage.putString(sundayRefillKey(uid), sundayStart.toString())
         } else {
-            weeklyCycleStartMs = saved
+            lastRefillSundayMs = saved
         }
     }
 
     fun checkWeeklyRolloutRefill(uid: String? = currentUserId) {
         val now = currentEpochMillis()
+        val (sundayStart, nextSunday) = currentSundayWindowBoundsMs()
         clockNowMs = now
-        if (weeklyCycleStartMs <= 0L) {
+        weekStartSundayMs = sundayStart
+        nextSundayRefillMs = nextSunday
+        if (lastRefillSundayMs <= 0L) {
             initWeeklyRolloutState(uid)
             return
         }
-        val elapsedWeeks = computeElapsedWeeks(weeklyCycleStartMs, now)
-        if (elapsedWeeks <= 0) return
+        if (!shouldTriggerSundayRefill(lastRefillSundayMs, sundayStart)) return
 
-        val nextStart = weeklyCycleStartMs + (elapsedWeeks.toLong() * WEEKLY_CYCLE_MILLIS)
-        weeklyCycleStartMs = nextStart
-        AppStorage.putString(weeklyCycleKey(uid), nextStart.toString())
+        lastRefillSundayMs = sundayStart
+        AppStorage.putString(sundayRefillKey(uid), sundayStart.toString())
 
         val neededRefill = maxOf(0, WEEKLY_CREDITS_ALLOWANCE - timeCredits)
         if (neededRefill > 0) {
@@ -284,9 +291,9 @@ class SkillCircleStore {
                 val itemId = if (uid != null) nextRemoteId("refill", uid) else "refill_${now}_$idx"
                 val item = HistoryItem(
                     id = itemId,
-                    title = "Weekly credits refill",
-                    subtitle = "Automatic weekly rollout",
-                    dateLabel = "Today",
+                    title = "Sunday credits refill",
+                    subtitle = "Weekly Sunday allowance",
+                    dateLabel = "Sunday",
                     statusLabel = "Earned"
                 )
                 historyItems.add(0, item)
@@ -301,8 +308,8 @@ class SkillCircleStore {
             notifications.add(
                 0,
                 UiNotification(
-                    id = "weekly_refill_$now",
-                    title = "Weekly credits renewed (+$neededRefill)",
+                    id = "sunday_refill_$now",
+                    title = "Sunday credits renewed (+$neededRefill)",
                     subtitle = "Your weekly allowance of $WEEKLY_CREDITS_ALLOWANCE time credits is ready.",
                     timeLabel = "Today",
                     isToday = true,

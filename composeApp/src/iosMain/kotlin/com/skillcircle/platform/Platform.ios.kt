@@ -8,6 +8,9 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import org.jetbrains.skia.Image as SkiaImage
+import platform.Foundation.NSCalendar
+import platform.Foundation.NSCalendarUnitDay
+import platform.Foundation.NSCalendarUnitWeekday
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
@@ -169,6 +172,28 @@ actual fun currentTimestampLabel(): String {
 }
 
 actual fun currentEpochMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
+
+actual fun currentSundayWindowBoundsMs(): Pair<Long, Long> {
+    val cal = NSCalendar.currentCalendar
+    val todayStart = cal.startOfDayForDate(NSDate())
+    val weekday = cal.component(NSCalendarUnitWeekday, fromDate = todayStart) // 1 = Sunday
+    val daysSinceSunday = ((weekday - 1L) + 7L) % 7L
+    val sundayStart = cal.dateByAddingUnit(
+        NSCalendarUnitDay,
+        value = -daysSinceSunday,
+        toDate = todayStart,
+        options = 0u
+    ) ?: todayStart
+    val nextSunday = cal.dateByAddingUnit(
+        NSCalendarUnitDay,
+        value = 7L,
+        toDate = sundayStart,
+        options = 0u
+    ) ?: sundayStart
+    val startMs = (sundayStart.timeIntervalSince1970 * 1000.0).toLong()
+    val endMs = (nextSunday.timeIntervalSince1970 * 1000.0).toLong()
+    return startMs to endMs
+}
 
 actual val usesNativeAppleChrome: Boolean
     get() = AppleChromeBridge.onStateChanged != null

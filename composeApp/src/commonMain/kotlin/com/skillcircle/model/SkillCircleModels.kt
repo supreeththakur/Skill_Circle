@@ -312,26 +312,32 @@ fun computeElapsedWeeks(cycleStartMs: Long, nowMs: Long): Int {
     return ((nowMs - cycleStartMs) / WEEKLY_CYCLE_MILLIS).toInt().coerceAtLeast(0)
 }
 
-fun calculateWeeklyRolloutStatus(cycleStartMs: Long, nowMs: Long): WeeklyRolloutStatus {
-    val safeStart = if (cycleStartMs > 0L) cycleStartMs else nowMs
-    val elapsedSinceCycle = (nowMs - safeStart).coerceAtLeast(0L)
-    val remainingMs = (WEEKLY_CYCLE_MILLIS - (elapsedSinceCycle % WEEKLY_CYCLE_MILLIS))
-        .let { if (elapsedSinceCycle > 0L && elapsedSinceCycle % WEEKLY_CYCLE_MILLIS == 0L) 0L else it }
+fun shouldTriggerSundayRefill(lastRefillSundayMs: Long, currentSundayStartMs: Long): Boolean =
+    lastRefillSundayMs > 0L && currentSundayStartMs > lastRefillSundayMs
+
+fun calculateWeeklyRolloutStatus(
+    weekStartSundayMs: Long,
+    nextSundayMs: Long,
+    nowMs: Long
+): WeeklyRolloutStatus {
+    val safeStart = if (weekStartSundayMs > 0L) weekStartSundayMs else nowMs
+    val safeNext = if (nextSundayMs > safeStart) nextSundayMs else safeStart + WEEKLY_CYCLE_MILLIS
+    val remainingMs = (safeNext - nowMs).coerceAtLeast(0L)
+    val spanMs = (safeNext - safeStart).coerceAtLeast(MILLIS_PER_DAY)
     val totalHours = ((remainingMs + MILLIS_PER_HOUR - 1L) / MILLIS_PER_HOUR).toInt().coerceAtLeast(0)
     val days = totalHours / 24
     val hours = totalHours % 24
     val label = when {
-        remainingMs <= 0L -> "Refilling today"
+        remainingMs <= 0L -> "today"
         days >= 2 -> if (hours > 0) "$days days ${hours}h" else "$days days"
         days == 1 -> if (hours > 0) "1 day ${hours}h" else "1 day"
         hours >= 1 -> "$hours hrs"
-        else -> "Under 1 hr"
+        else -> "under 1 hr"
     }
-    val progress = ((WEEKLY_CYCLE_MILLIS - remainingMs).toFloat() / WEEKLY_CYCLE_MILLIS.toFloat())
-        .coerceIn(0.05f, 1f)
+    val progress = ((spanMs - remainingMs).toFloat() / spanMs.toFloat()).coerceIn(0.05f, 1f)
     return WeeklyRolloutStatus(
         cycleStartMs = safeStart,
-        nextRefillMs = safeStart + WEEKLY_CYCLE_MILLIS,
+        nextRefillMs = safeNext,
         remainingDays = days,
         remainingHours = hours,
         countdownLabel = label,

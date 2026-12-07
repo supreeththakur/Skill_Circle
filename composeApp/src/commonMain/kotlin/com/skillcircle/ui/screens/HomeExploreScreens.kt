@@ -236,59 +236,65 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                Text(
-                                    text = "${store.timeCredits}",
-                                    fontSize = 48.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    letterSpacing = (-1.2).sp,
-                                    lineHeight = 50.sp
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "hours",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Normal,
-                                    color = Color.White.copy(alpha = 0.7f),
-                                    modifier = Modifier.padding(bottom = 7.dp)
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            val rollout = store.weeklyRollout
-                            val homeCreditSubtitle = if (store.timeCredits == 0) {
-                                "Credits exhausted · Refills in ${rollout.countdownLabel}"
-                            } else {
-                                "+${store.earnedThisWeek} earned · Refills in ${rollout.countdownLabel}"
-                            }
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
                             Text(
-                                text = homeCreditSubtitle,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFFFFB59C),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "${store.timeCredits}",
+                                fontSize = 48.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                letterSpacing = (-1.2).sp,
+                                lineHeight = 50.sp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "hours",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = Color.White.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(bottom = 7.dp)
                             )
                         }
+                        Spacer(Modifier.width(12.dp))
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(Color.White)
                                 .clickable { store.navigate(AppRoute.Wallet) }
-                                .padding(horizontal = 18.dp, vertical = 11.dp),
+                                .padding(horizontal = 20.dp, vertical = 11.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "View wallet",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = SkillCircleColors.Ink
+                                color = SkillCircleColors.Ink,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    val rollout = store.weeklyRollout
+                    Text(
+                        text = if (store.timeCredits == 0) "Credits exhausted" else "+${store.earnedThisWeek} earned this week",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (store.timeCredits == 0) Color(0xFFFFB59C) else Color(0xFF8BE2B6)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Refills every Sunday · Next in ${rollout.countdownLabel}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -1448,7 +1454,7 @@ fun RequestSwapScreen(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = if (store.timeCredits == 0) {
-                                "Credits exhausted · Refills in ${store.weeklyRollout.countdownLabel}"
+                                "Credits exhausted · Refills Sunday in ${store.weeklyRollout.countdownLabel}"
                             } else {
                                 "Your balance after: ${maxOf(0, store.timeCredits - 1)} credits"
                             },

@@ -84,6 +84,26 @@ private fun jsCurrentHHMM(): String = js("new Date().toTimeString().slice(0, 5)"
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun jsDateNowMs(): Double = js("Date.now()")
 
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsLastSundayMidnightMs(): Double = js(
+    """(() => {
+        const d = new Date();
+        d.setHours(0, 0, 0, 0);
+        d.setDate(d.getDate() - d.getDay());
+        return d.getTime();
+    })()"""
+)
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsNextSundayMidnightMs(): Double = js(
+    """(() => {
+        const d = new Date();
+        d.setHours(0, 0, 0, 0);
+        d.setDate(d.getDate() - d.getDay() + 7);
+        return d.getTime();
+    })()"""
+)
+
 @OptIn(ExperimentalEncodingApi::class)
 @Composable
 actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit {
@@ -101,6 +121,9 @@ actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String)
 actual fun currentTimestampLabel(): String = jsCurrentHHMM()
 
 actual fun currentEpochMillis(): Long = jsDateNowMs().toLong()
+
+actual fun currentSundayWindowBoundsMs(): Pair<Long, Long> =
+    jsLastSundayMidnightMs().toLong() to jsNextSundayMidnightMs().toLong()
 
 actual val usesNativeAppleChrome: Boolean = false
 
