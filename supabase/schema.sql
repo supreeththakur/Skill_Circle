@@ -31,6 +31,22 @@ create table if not exists public.profiles (
 
 alter table public.profiles add column if not exists username text not null default '';
 
+do $$
+begin
+    update public.profiles p
+    set username = lower(ltrim(btrim(coalesce(u.raw_user_meta_data->>'username', '')), '@'))
+    from auth.users u
+    where p.id = u.id
+      and btrim(p.username) = ''
+      and btrim(coalesce(u.raw_user_meta_data->>'username', '')) <> ''
+      and not exists (
+          select 1 from public.profiles p2
+          where lower(p2.username) = lower(ltrim(btrim(coalesce(u.raw_user_meta_data->>'username', '')), '@'))
+            and p2.id <> p.id
+      );
+exception when unique_violation then null;
+end $$;
+
 create unique index if not exists idx_profiles_username_unique
     on public.profiles (lower(username))
     where btrim(username) <> '';
