@@ -52,6 +52,7 @@ import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.sanitizePublicCopy
 import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentTimestampLabel
@@ -514,27 +515,42 @@ class SkillCircleStore {
                     phone = m.phone,
                     email = m.email,
                     linkedInUrl = m.linkedinUrl,
-                    description = m.description,
-                    achievements = m.achievements,
-                    categoryTags = m.categoryTags,
+                    description = sanitizePublicCopy(m.description),
+                    achievements = m.achievements.map { sanitizePublicCopy(it) },
+                    categoryTags = m.categoryTags.map { tag ->
+                        when (tag) {
+                            "Kotlin", "Android", "iOS" -> "Mobile"
+                            else -> sanitizePublicCopy(tag)
+                        }
+                    }.distinct(),
                     username = m.username.ifBlank { m.id }
                 )
             }
         )
+
+        val mentorIds = mentors.map { it.id }.toSet()
+        if (snapshot.members.isNotEmpty()) {
+            directoryUsers.clear()
+            directoryUsers.addAll(
+                snapshot.members
+                    .filter { it.id !in mentorIds && (it.username.isNotBlank() || it.firstName.isNotBlank()) }
+                    .map { memberRowToMentor(it) }
+            )
+        }
 
         courses.clear()
         courses.addAll(
             snapshot.courses.map { c ->
                 Course(
                     id = c.id,
-                    title = c.title,
+                    title = sanitizePublicCopy(c.title),
                     instructor = c.instructor,
                     studentsLabel = c.studentsLabel,
                     durationLabel = c.durationLabel,
                     thumbnail = drawableForKey(c.thumbnailKey),
                     category = c.category,
-                    summary = c.summary,
-                    lessons = c.lessons
+                    summary = sanitizePublicCopy(c.summary),
+                    lessons = c.lessons.map { sanitizePublicCopy(it) }
                 )
             }
         )
@@ -546,7 +562,7 @@ class SkillCircleStore {
                     id = g.id,
                     name = g.name,
                     category = g.category,
-                    description = g.description,
+                    description = sanitizePublicCopy(g.description),
                     memberCountLabel = g.memberCountLabel,
                     badgeCountLabel = g.badgeCountLabel,
                     memberAvatars = listOf(
@@ -996,11 +1012,11 @@ class SkillCircleStore {
     }
 
     private fun memberRowToMentor(m: MemberDirectoryRow): Mentor {
+        val handle = normalizeUsername(m.username)
         val fullName = listOf(m.firstName.trim(), m.lastName.trim())
             .filter { it.isNotEmpty() }
             .joinToString(" ")
-            .ifBlank { "@${m.username.ifBlank { m.id.take(8) }}" }
-        val handle = normalizeUsername(m.username.ifBlank { m.id.take(8) })
+            .ifBlank { if (handle.isNotBlank()) "@$handle" else "SkillCircle Member" }
         val skills = m.skillOwned.split(",")
             .map { it.substringBefore("(").trim() }
             .filter { it.isNotEmpty() }
@@ -1010,6 +1026,11 @@ class SkillCircleStore {
         val tags = (skills + wants).distinct().ifEmpty { listOf(m.occupation.ifBlank { "Skill Swap" }) }
         val presetKeys = listOf("avatar_robbie", "avatar_james", "avatar_neha", "avatar_elvin", "avatar_jessamine", "avatar_marcus")
         val avatarKey = presetKeys[(m.id.hashCode() and 0x7fffffff) % presetKeys.size]
+        val descFallback = if (handle.isNotBlank()) {
+            "Member @$handle ready to swap skills on SkillCircle."
+        } else {
+            "SkillCircle member ready to swap skills."
+        }
         return Mentor(
             id = m.id,
             name = fullName,
@@ -1023,7 +1044,7 @@ class SkillCircleStore {
             phone = "",
             email = "",
             linkedInUrl = m.workLink,
-            description = m.description.ifBlank { "Member @$handle ready to swap skills on SkillCircle." },
+            description = sanitizePublicCopy(m.description).ifBlank { descFallback },
             achievements = wants,
             categoryTags = tags,
             username = handle

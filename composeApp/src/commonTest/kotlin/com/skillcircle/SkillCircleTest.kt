@@ -13,6 +13,7 @@ import com.skillcircle.model.calculateWeeklyRolloutStatus
 import com.skillcircle.model.computeElapsedWeeks
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.sanitizePublicCopy
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
 import kotlinx.coroutines.runBlocking
@@ -158,5 +159,13 @@ class SkillCircleTest {
         assertEquals(0, computeElapsedWeeks(start, start + (6L * 24L * 60L * 60L * 1000L)))
         assertEquals(1, computeElapsedWeeks(start, start + WEEKLY_CYCLE_MILLIS))
         assertEquals(2, computeElapsedWeeks(start, start + 2L * WEEKLY_CYCLE_MILLIS + 10_000L))
+    }
+
+    @Test
+    fun publicCopySanitizerRemovesInternalTechTerms() {
+        val cleaned = sanitizePublicCopy("Kotlin Multiplatform & Swift using Compose Multiplatform and Supabase")
+        assertFalse(cleaned.contains("Kotlin", ignoreCase = true))
+        assertFalse(cleaned.contains("Compose", ignoreCase = true))
+        assertFalse(cleaned.contains("Supabase", ignoreCase = true))
     }
 }

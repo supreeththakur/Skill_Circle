@@ -939,8 +939,13 @@ private fun ExplorePersonGlassCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(1.dp))
+                val subtitleRole = if (mentor.effectiveUsername.isNotBlank()) {
+                    "@${mentor.effectiveUsername} · ${mentor.role} · ${levelForMentor(mentor)}"
+                } else {
+                    "${mentor.role} · ${levelForMentor(mentor)}"
+                }
                 Text(
-                    text = "@${mentor.effectiveUsername} · ${mentor.role} · ${levelForMentor(mentor)}",
+                    text = subtitleRole,
                     fontSize = 13.sp,
                     color = SkillCircleColors.Secondary,
                     maxLines = 1,
@@ -1069,8 +1074,13 @@ fun MentorProfileScreen(
                         color = SkillCircleColors.Ink
                     )
                     Spacer(Modifier.height(2.dp))
+                    val profileSubtitle = if (mentor.effectiveUsername.isNotBlank()) {
+                        "@${mentor.effectiveUsername} · ${mentor.role}"
+                    } else {
+                        "${mentor.role} · SkillCircle Local"
+                    }
                     Text(
-                        text = "@${mentor.effectiveUsername} · ${mentor.role}",
+                        text = profileSubtitle,
                         fontSize = 14.sp,
                         color = SkillCircleColors.Secondary
                     )

@@ -72,7 +72,7 @@ data class Mentor(
     val username: String = ""
 ) {
     val effectiveUsername: String
-        get() = normalizeUsername(username.ifBlank { id })
+        get() = normalizeUsername(username)
 }
 
 data class Course(
@@ -240,6 +240,20 @@ data class AdminReportItem(
 
 fun normalizeUsername(raw: String): String =
     raw.trim().removePrefix("@").lowercase()
+
+fun sanitizePublicCopy(raw: String): String =
+    raw.replace("Kotlin Multiplatform & Swift", "Mobile Software")
+        .replace("Kotlin Multiplatform", "Modern Mobile")
+        .replace("Compose Multiplatform", "Modern Mobile Frameworks")
+        .replace("Jetpack Compose", "Modern UI Systems")
+        .replace("Compose UI", "Modern UI")
+        .replace("Kotlin & Compose", "Modern Mobile UI")
+        .replace("Kotlin Mobile Development", "Mobile Development")
+        .replace("Android & iOS KMP apps", "mobile apps")
+        .replace("Android, iOS, and Web", "mobile and web")
+        .replace("iPhone, Android & Web", "mobile & web")
+        .replace("Supabase", "SkillCircle Cloud")
+        .trim()
 
 fun isValidUsername(raw: String): Boolean {
     val clean = normalizeUsername(raw)

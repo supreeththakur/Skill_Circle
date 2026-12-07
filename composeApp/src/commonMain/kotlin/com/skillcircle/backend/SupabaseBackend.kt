@@ -53,7 +53,8 @@ data class RemoteSnapshot(
     val messages: List<ChatMessageRow> = emptyList(),
     val scheduledClasses: List<ScheduledClassRow> = emptyList(),
     val bookmarks: List<BookmarkRow> = emptyList(),
-    val historyLogs: List<HistoryLogRow> = emptyList()
+    val historyLogs: List<HistoryLogRow> = emptyList(),
+    val members: List<MemberDirectoryRow> = emptyList()
 )
 
 private val backendJson = Json {
@@ -267,12 +268,14 @@ class SupabaseBackend {
         val mentors = c.postgrest["mentors"].select().decodeList<MentorRow>()
         val courses = c.postgrest["courses"].select().decodeList<CourseRow>()
         val communities = c.postgrest["communities"].select().decodeList<CommunityRow>()
+        val members = runCatching { searchMembers("") }.getOrDefault(emptyList())
 
         if (userId == null) {
             return@runCatching RemoteSnapshot(
                 mentors = mentors,
                 courses = courses,
-                communities = communities
+                communities = communities,
+                members = members
             )
         }
 
@@ -319,7 +322,8 @@ class SupabaseBackend {
             messages = messages,
             scheduledClasses = classes,
             bookmarks = bookmarks,
-            historyLogs = history
+            historyLogs = history,
+            members = members
         )
     }
 

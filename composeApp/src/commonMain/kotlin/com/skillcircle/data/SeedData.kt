@@ -111,7 +111,8 @@ object SeedData {
                 "Awarded \"Best Original Soundtrack\" at the XYZ Film Festival for my composition in the film \"Dreamscape\"",
                 "Collaborated with renowned artists and musicians, broadening my musical horizons."
             ),
-            categoryTags = listOf("Musician", "Producer", "Guitar", "Audio")
+            categoryTags = listOf("Musician", "Producer", "Guitar", "Audio"),
+            username = "james_smith"
         ),
         Mentor(
             id = "robbie_harrison",
@@ -132,7 +133,8 @@ object SeedData {
                 "Awarded \"Best Original Soundtrack\" at the XYZ Film Festival for my composition in the film \"Dreamscape\"",
                 "Collaborated with renowned artists and musicians, broadening my musical horizons."
             ),
-            categoryTags = listOf("Musician", "Acoustic", "Songwriting", "Vocals")
+            categoryTags = listOf("Musician", "Acoustic", "Songwriting", "Vocals"),
+            username = "robbie_harrison"
         ),
         Mentor(
             id = "elvin_bond",
@@ -153,7 +155,8 @@ object SeedData {
                 "Mentored 45+ beginner guitarists in chord progressions and rhythm timing",
                 "Published an open-source ear-training progression workbook"
             ),
-            categoryTags = listOf("Musician", "Guitar", "Mixing")
+            categoryTags = listOf("Musician", "Guitar", "Mixing"),
+            username = "elvin_bond"
         ),
         Mentor(
             id = "neha_mayumi",
@@ -174,7 +177,8 @@ object SeedData {
                 "Coached 80+ students in piano sight-reading and Ableton Live",
                 "Produced score for 4 award-nominated short documentaries"
             ),
-            categoryTags = listOf("Musician", "Piano", "Synth", "Composition")
+            categoryTags = listOf("Musician", "Piano", "Synth", "Composition"),
+            username = "neha_mayumi"
         ),
         Mentor(
             id = "jessamine_mumtaz",
@@ -195,7 +199,8 @@ object SeedData {
                 "Speaker at Community Design Jam on accessible color contrast",
                 "Published 15+ Figma UI kits used across SkillCircle design circles"
             ),
-            categoryTags = listOf("Graphic Designer", "Designer", "Figma", "UI/UX")
+            categoryTags = listOf("Graphic Designer", "Designer", "Figma", "UI/UX"),
+            username = "jessamine_mumtaz"
         ),
         Mentor(
             id = "marcus_vance",
@@ -216,7 +221,8 @@ object SeedData {
                 "Built algorithmic backtesting spreadsheets for beginner investors",
                 "Top-rated SkillCircle mentor for finance & analytical thinking"
             ),
-            categoryTags = listOf("Stock Trader", "Finance", "Coder")
+            categoryTags = listOf("Stock Trader", "Finance", "Coder"),
+            username = "marcus_vance"
         ),
         Mentor(
             id = "aria_lin",
@@ -237,7 +243,8 @@ object SeedData {
                 "Mentored 50+ developers in state management and testing",
                 "Author of weekly mobile architecture breakdowns"
             ),
-            categoryTags = listOf("Coder", "Mobile", "Architecture", "UI/UX")
+            categoryTags = listOf("Coder", "Mobile", "Architecture", "UI/UX"),
+            username = "aria_lin"
         ),
         Mentor(
             id = "devon_cross",
@@ -258,7 +265,8 @@ object SeedData {
                 "Designed desk-recovery mobility programs for 100+ tech workers",
                 "Completed 5 marathons and 2 half-Ironman events"
             ),
-            categoryTags = listOf("Fitness Coach", "Mobility", "Strength")
+            categoryTags = listOf("Fitness Coach", "Mobility", "Strength"),
+            username = "devon_cross"
         ),
         Mentor(
             id = "maya_santos",
@@ -279,7 +287,8 @@ object SeedData {
                 "Taught 200+ beginner-friendly live and virtual dance swaps",
                 "Finalist at National Contemporary Movement Showcase"
             ),
-            categoryTags = listOf("Dancer", "Choreography", "Rhythm")
+            categoryTags = listOf("Dancer", "Choreography", "Rhythm"),
+            username = "maya_santos"
         )
     )
 
