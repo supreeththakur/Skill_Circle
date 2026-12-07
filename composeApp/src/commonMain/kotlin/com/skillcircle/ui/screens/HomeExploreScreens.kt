@@ -111,6 +111,7 @@ fun HomeScreen(
     val nextWorkshop = store.workshops.firstOrNull()
 
     LazyColumn(
+        state = store.listStateFor("home"),
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),
@@ -165,7 +166,7 @@ fun HomeScreen(
             )
         }
 
-        // Live backend error banner when Supabase fails
+        // Live sync banner when connection drops
         if (store.backendStatus == BackendStatus.ERROR) {
             item {
                 GlassCard(
@@ -179,13 +180,13 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Supabase connection issue",
+                                text = "Sync paused",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SkillCircleColors.Accent
                             )
                             Text(
-                                text = store.lastBackendError ?: "Tap Retry to reconnect.",
+                                text = store.lastBackendError ?: "Tap Retry to sync.",
                                 fontSize = 12.sp,
                                 color = SkillCircleColors.Secondary,
                                 maxLines = 2,
@@ -257,11 +258,19 @@ fun HomeScreen(
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
+                            val rollout = store.weeklyRollout
+                            val homeCreditSubtitle = if (store.timeCredits == 0) {
+                                "Credits exhausted · Refills in ${rollout.countdownLabel}"
+                            } else {
+                                "+${store.earnedThisWeek} earned · Refills in ${rollout.countdownLabel}"
+                            }
                             Text(
-                                text = "+${store.earnedThisWeek} earned this week",
-                                fontSize = 14.sp,
+                                text = homeCreditSubtitle,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Color(0xFFFFB59C)
+                                color = Color(0xFFFFB59C),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Box(
@@ -661,7 +670,7 @@ fun SearchExploreScreen(
     }
 
     LaunchedEffect(query) {
-        kotlinx.coroutines.delay(220)
+        if (query.isNotBlank()) kotlinx.coroutines.delay(180)
         store.searchDirectoryByQuery(query)
     }
 
@@ -675,13 +684,10 @@ fun SearchExploreScreen(
     ) {
         val qRaw = query.trim()
         val qClean = qRaw.removePrefix("@")
-        val combined = if (qClean.isNotEmpty()) {
-            (store.directoryUsers.toList() + store.mentors.toList()).distinctBy { it.id }
-        } else {
-            store.mentors.toList()
-        }
+        val combined = (store.directoryUsers.toList() + store.mentors.toList()).distinctBy { it.id }
         combined.filter { m ->
-            val catOk = selectedCategory == "All" ||
+            val explicitHandleSearch = qRaw.startsWith("@")
+            val catOk = explicitHandleSearch || selectedCategory == "All" ||
                 m.role.contains(selectedCategory, ignoreCase = true) ||
                 m.description.contains(selectedCategory, ignoreCase = true) ||
                 m.categoryTags.any { it.contains(selectedCategory, ignoreCase = true) } ||
@@ -694,13 +700,14 @@ fun SearchExploreScreen(
                 m.role.contains(qClean, ignoreCase = true) ||
                 m.description.contains(qClean, ignoreCase = true) ||
                 m.categoryTags.any { it.contains(qClean, ignoreCase = true) }
-            val filterOk = m.experienceYears >= store.minExperienceFilter &&
-                m.rating >= store.minRatingFilter
+            val filterOk = explicitHandleSearch ||
+                (m.experienceYears >= store.minExperienceFilter && m.rating >= store.minRatingFilter)
             catOk && queryOk && filterOk
         }
     }
 
     LazyColumn(
+        state = store.listStateFor("explore"),
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),
@@ -1039,7 +1046,7 @@ fun MentorProfileScreen(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(store.scrollStateFor("mentor_profile_${mentor.id}"))
                 .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -1290,7 +1297,7 @@ fun RequestSwapScreen(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(store.scrollStateFor("request_swap_${mentor.id}"))
                 .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -1430,9 +1437,13 @@ fun RequestSwapScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "Your balance after: ${maxOf(0, store.timeCredits - 1)} credits",
+                            text = if (store.timeCredits == 0) {
+                                "Credits exhausted · Refills in ${store.weeklyRollout.countdownLabel}"
+                            } else {
+                                "Your balance after: ${maxOf(0, store.timeCredits - 1)} credits"
+                            },
                             fontSize = 13.sp,
-                            color = SkillCircleColors.Secondary
+                            color = if (store.timeCredits == 0) SkillCircleColors.Accent else SkillCircleColors.Secondary
                         )
                     }
                 }

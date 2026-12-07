@@ -98,6 +98,7 @@ fun MessagesInboxScreen(
     }
 
     LazyColumn(
+        state = store.listStateFor("chats"),
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),

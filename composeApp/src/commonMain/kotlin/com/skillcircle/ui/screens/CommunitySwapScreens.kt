@@ -78,6 +78,7 @@ fun CommunityScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
+        state = store.listStateFor("community"),
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),
@@ -437,6 +438,7 @@ fun SwapScreen(
         ?: store.userProfile.skillOwned.ifBlank { "Python Basics" }
 
     LazyColumn(
+        state = store.listStateFor("swaps"),
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),

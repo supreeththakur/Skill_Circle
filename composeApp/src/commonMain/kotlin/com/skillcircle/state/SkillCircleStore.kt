@@ -1,7 +1,10 @@
 package com.skillcircle.state
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -38,13 +41,19 @@ import com.skillcircle.model.TeachSkillEntry
 import com.skillcircle.model.TimeCreditSummary
 import com.skillcircle.model.UiNotification
 import com.skillcircle.model.UserProfile
+import com.skillcircle.model.WEEKLY_CREDITS_ALLOWANCE
+import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
+import com.skillcircle.model.WeeklyRolloutStatus
 import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.calculateTimeCreditSummary
+import com.skillcircle.model.calculateWeeklyRolloutStatus
+import com.skillcircle.model.computeElapsedWeeks
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.platform.AppStorage
+import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentTimestampLabel
 import com.skillcircle.platform.triggerSelectionHaptic
 import com.skillcircle.resources.Res
@@ -64,6 +73,7 @@ import com.skillcircle.resources.avatar_neha
 import com.skillcircle.resources.avatar_robbie
 import com.skillcircle.resources.avatar_teams_sc
 import com.skillcircle.resources.course_ux_designer
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -81,10 +91,24 @@ enum class NavTransitionKind {
 @Stable
 class SkillCircleStore {
 
-    private val backendScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val storeExceptionHandler = CoroutineExceptionHandler { _, err ->
+        lastBackendError = friendlyBackendError(err)
+        backendStatus = BackendStatus.ERROR
+        isAuthBusy = false
+    }
+    private val backendScope = CoroutineScope(SupervisorJob() + Dispatchers.Main + storeExceptionHandler)
     private val supabase = SupabaseBackend()
     private var realtimeJob: Job? = null
+    private var activeRealtimeUid: String? = null
     private var directorySearchJob: Job? = null
+    private val listStates = mutableMapOf<String, LazyListState>()
+    private val scrollStates = mutableMapOf<String, ScrollState>()
+
+    fun listStateFor(key: String): LazyListState =
+        listStates.getOrPut(key) { LazyListState() }
+
+    fun scrollStateFor(key: String): ScrollState =
+        scrollStates.getOrPut(key) { ScrollState(0) }
 
     private val initialLoginFlag = AppStorage.getBoolean("logged_in", false)
     private val initialCachedUid = if (initialLoginFlag) supabase.persistedUserId() else null
@@ -171,8 +195,10 @@ class SkillCircleStore {
     var minExperienceFilter by mutableStateOf(0)
     var minRatingFilter by mutableStateOf(0f)
 
-    // Time credits & onboarding skill state (UI-only helpers over Supabase profile/history)
-    var starterCredits by mutableStateOf(5)
+    // Time credits, weekly rollout countdown & onboarding skill state
+    var starterCredits by mutableStateOf(WEEKLY_CREDITS_ALLOWANCE)
+    var weeklyCycleStartMs by mutableLongStateOf(0L)
+    var clockNowMs by mutableLongStateOf(currentEpochMillis())
     private val creditSummary: TimeCreditSummary
         get() = calculateTimeCreditSummary(starterCredits, historyItems)
     val earnedCredits: Int
@@ -183,6 +209,8 @@ class SkillCircleStore {
         get() = creditSummary.balance
     val earnedThisWeek: Int
         get() = maxOf(1, historyItems.count { isCreditEarnedStatus(it.statusLabel) })
+    val weeklyRollout: WeeklyRolloutStatus
+        get() = calculateWeeklyRolloutStatus(weeklyCycleStartMs, clockNowMs)
 
     val freeDays = mutableStateListOf(0, 2, 4, 5) // Mon, Wed, Fri, Sat
     var preferredSwapMode by mutableStateOf("Both")
@@ -216,7 +244,72 @@ class SkillCircleStore {
                 userProfile = userProfile.copy(username = normalizeUsername(cachedHandle))
             }
         }
+        initWeeklyRolloutState(initialCachedUid)
         restoreSupabaseSession()
+    }
+
+    private fun weeklyCycleKey(uid: String?): String =
+        "weekly_cycle_start_ms_${uid ?: "guest"}"
+
+    private fun initWeeklyRolloutState(uid: String?) {
+        val now = currentEpochMillis()
+        clockNowMs = now
+        val saved = AppStorage.getString(weeklyCycleKey(uid), "").toLongOrNull()
+        if (saved == null || saved <= 0L) {
+            weeklyCycleStartMs = now
+            AppStorage.putString(weeklyCycleKey(uid), now.toString())
+        } else {
+            weeklyCycleStartMs = saved
+        }
+    }
+
+    fun checkWeeklyRolloutRefill(uid: String? = currentUserId) {
+        val now = currentEpochMillis()
+        clockNowMs = now
+        if (weeklyCycleStartMs <= 0L) {
+            initWeeklyRolloutState(uid)
+            return
+        }
+        val elapsedWeeks = computeElapsedWeeks(weeklyCycleStartMs, now)
+        if (elapsedWeeks <= 0) return
+
+        val nextStart = weeklyCycleStartMs + (elapsedWeeks.toLong() * WEEKLY_CYCLE_MILLIS)
+        weeklyCycleStartMs = nextStart
+        AppStorage.putString(weeklyCycleKey(uid), nextStart.toString())
+
+        val neededRefill = maxOf(0, WEEKLY_CREDITS_ALLOWANCE - timeCredits)
+        if (neededRefill > 0) {
+            repeat(neededRefill) { idx ->
+                val itemId = if (uid != null) nextRemoteId("refill", uid) else "refill_${now}_$idx"
+                val item = HistoryItem(
+                    id = itemId,
+                    title = "Weekly credits refill",
+                    subtitle = "Automatic weekly rollout",
+                    dateLabel = "Today",
+                    statusLabel = "Earned"
+                )
+                historyItems.add(0, item)
+                if (uid != null) {
+                    backendScope.launch {
+                        supabase.insertHistoryLog(
+                            HistoryLogRow(item.id, uid, item.title, item.subtitle, item.dateLabel, item.statusLabel)
+                        )
+                    }
+                }
+            }
+            notifications.add(
+                0,
+                UiNotification(
+                    id = "weekly_refill_$now",
+                    title = "Weekly credits renewed (+$neededRefill)",
+                    subtitle = "Your weekly allowance of $WEEKLY_CREDITS_ALLOWANCE time credits is ready.",
+                    timeLabel = "Today",
+                    isToday = true,
+                    unread = true,
+                    kind = "wallet"
+                )
+            )
+        }
     }
 
     private fun nextRemoteId(prefix: String, uid: String): String {
@@ -226,11 +319,19 @@ class SkillCircleStore {
     }
 
     private fun friendlyBackendError(err: Throwable): String {
-        val msg = err.message ?: err.toString()
-        return if (msg.contains("PGRST205") || msg.contains("schema cache")) {
-            "Supabase database tables missing — run supabase/schema.sql in Supabase SQL Editor."
-        } else {
-            msg
+        val msg = (err.message ?: err.toString()).trim()
+        return when {
+            msg.contains("PGRST", ignoreCase = true) ||
+                msg.contains("schema cache", ignoreCase = true) ||
+                msg.contains("supabase", ignoreCase = true) ->
+                "Unable to sync right now. Please try again shortly."
+            msg.contains("Invalid login credentials", ignoreCase = true) ->
+                "Incorrect email or password."
+            msg.contains("already registered", ignoreCase = true) ->
+                "An account with this email already exists."
+            msg.length > 140 ->
+                "Connection error. Please try again."
+            else -> msg.ifBlank { "Something went wrong. Please try again." }
         }
     }
 
@@ -238,12 +339,15 @@ class SkillCircleStore {
         val friendly = friendlyBackendError(err)
         lastBackendError = friendly
         backendStatus = BackendStatus.ERROR
-        showToast("$action failed: $friendly")
+        showToast("$action couldn't finish: $friendly")
     }
 
     private fun clearUserSessionData() {
         realtimeJob?.cancel()
+        activeRealtimeUid = null
         directorySearchJob?.cancel()
+        listStates.clear()
+        scrollStates.clear()
         currentUserId = null
         isLoggedIn = false
         isPremium = false
@@ -273,23 +377,26 @@ class SkillCircleStore {
             backendStatus = BackendStatus.CONNECTING
             lastBackendError = null
             val uid = runCatching { supabase.currentUserId() }.getOrNull()
+            val savedUid = supabase.persistedUserId()
             if (uid != null) {
                 currentUserId = uid
                 isLoggedIn = true
                 AppStorage.putBoolean("logged_in", true)
                 AppStorage.putString("cached_uid", uid)
+                initWeeklyRolloutState(uid)
                 hydrateUsernameFromLocalAndAuth(uid)
                 syncFromSupabase(uid, quietOnFailure = true)
-            } else if (AppStorage.getBoolean("logged_in", false) && supabase.persistedUserId() != null) {
+            } else if (AppStorage.getBoolean("logged_in", false) && savedUid != null) {
                 // Keep offline/returning session alive instead of dropping to Onboarding
-                val savedUid = supabase.persistedUserId()!!
                 currentUserId = savedUid
                 isLoggedIn = true
+                initWeeklyRolloutState(savedUid)
                 hydrateUsernameFromLocalAndAuth(savedUid)
                 syncFromSupabase(savedUid, quietOnFailure = true)
             } else {
                 clearUserSessionData()
                 AppStorage.putBoolean("logged_in", false)
+                initWeeklyRolloutState(null)
                 syncFromSupabase(null, quietOnFailure = true)
             }
             isSessionRestorePending = false
@@ -317,17 +424,11 @@ class SkillCircleStore {
         restoreSupabaseSession()
     }
 
-    fun configureSupabase(url: String, anonKey: String) {
-        if (url.isBlank() || anonKey.isBlank()) {
-            showToast("Both Supabase URL and Key are required")
-            return
-        }
-        SupabaseConfig.saveCredentials(url, anonKey)
-        supabase.resetClient()
+    fun refreshAccountSync() {
         backendStatus = BackendStatus.CONNECTING
         lastBackendError = null
         restoreSupabaseSession()
-        showToast("Connecting to Supabase...")
+        showToast("Syncing your SkillCircle account...")
     }
 
     private fun syncFromSupabase(userId: String?, quietOnFailure: Boolean = false) {
@@ -335,6 +436,7 @@ class SkillCircleStore {
             val res = supabase.fetchRemoteSnapshot(userId)
             res.onSuccess { snapshot ->
                 applySnapshot(snapshot, hasAuthenticatedUser = userId != null)
+                checkWeeklyRolloutRefill(userId)
                 lastBackendError = null
                 backendStatus = if (userId != null) BackendStatus.CONNECTED else BackendStatus.DISCONNECTED
                 if (userId != null) {
@@ -345,13 +447,17 @@ class SkillCircleStore {
                     lastBackendError = friendlyBackendError(err)
                     backendStatus = BackendStatus.ERROR
                 } else {
-                    reportBackendError("Supabase sync", err)
+                    reportBackendError("Account sync", err)
                 }
             }
         }
     }
 
     private fun startRealtimeSync(uid: String) {
+        if (activeRealtimeUid == uid && realtimeJob?.isActive == true) {
+            return
+        }
+        activeRealtimeUid = uid
         realtimeJob?.cancel()
         realtimeJob = backendScope.launch {
             supabase.subscribeToMessages {
@@ -695,7 +801,7 @@ class SkillCircleStore {
     fun completeLogin(identifier: String, password: String) {
         val cleaned = identifier.trim()
         if (!cleaned.contains("@") || password.isBlank()) {
-            showToast("Enter your Supabase account email and password")
+            showToast("Enter your account email and password")
             return
         }
         if (isAuthBusy) return
@@ -714,11 +820,12 @@ class SkillCircleStore {
                 val emailToSave = if (rememberPassword) cleaned else ""
                 rememberedEmail = emailToSave
                 AppStorage.putString("remembered_email", emailToSave)
+                initWeeklyRolloutState(uid)
                 hydrateUsernameFromLocalAndAuth(uid)
                 updateProfile { copy(email = cleaned) }
                 syncFromSupabase(uid)
                 replaceRoot(AppRoute.Home)
-                showToast("Signed in to Supabase!")
+                showToast("Signed in!")
             }.onFailure { err ->
                 reportBackendError("Login", err)
             }
@@ -760,7 +867,7 @@ class SkillCircleStore {
             return
         }
         if (password.length < 6) {
-            showToast("Password must be at least 6 characters for Supabase Auth")
+            showToast("Password must be at least 6 characters")
             return
         }
         if (isAuthBusy) return
@@ -794,6 +901,7 @@ class SkillCircleStore {
                     AppStorage.putString("cached_uid", outcome.userId)
                     AppStorage.putString("cached_username_${outcome.userId}", cleanedUsername)
                     AppStorage.putString("pending_signup_username", "")
+                    initWeeklyRolloutState(outcome.userId)
                     val row = currentProfileRow(outcome.userId)
                     supabase.cacheProfile(row)
                     supabase.upsertProfile(row)
@@ -804,7 +912,7 @@ class SkillCircleStore {
                     backendStatus = BackendStatus.DISCONNECTED
                     rememberedEmail = outcome.email
                     AppStorage.putString("remembered_email", outcome.email)
-                    showToast("Confirmation email sent to ${outcome.email}. Verify it (or disable Confirm Email in Supabase), then Login.")
+                    showToast("Confirmation email sent to ${outcome.email}. Verify your email, then log in.")
                     navigate(AppRoute.Login)
                 }
             }.onFailure { err ->
@@ -841,19 +949,46 @@ class SkillCircleStore {
     fun searchDirectoryByQuery(rawQuery: String) {
         val clean = rawQuery.trim().removePrefix("@")
         directorySearchJob?.cancel()
-        if (clean.length < 2) {
-            isSearchingDirectory = false
-            directoryUsers.clear()
-            return
-        }
         directorySearchJob = backendScope.launch {
             isSearchingDirectory = true
             val found = supabase.searchMembers(clean)
             val mentorIds = mentors.map { it.id }.toSet()
             val mapped = found
-                .filter { it.id != currentUserId && it.id !in mentorIds }
+                .filter { it.id !in mentorIds }
                 .filter { it.username.isNotBlank() || it.firstName.isNotBlank() }
                 .map { memberRowToMentor(it) }
+                .toMutableList()
+            // Include the signed-in user's own handle if it matches an explicit query and wasn't returned by RPC yet
+            val uid = currentUserId
+            val ownHandle = normalizeUsername(userProfile.username)
+            if (uid != null &&
+                ownHandle.isNotBlank() &&
+                clean.isNotEmpty() &&
+                (ownHandle.contains(clean, ignoreCase = true) || userProfile.fullName.contains(clean, ignoreCase = true)) &&
+                mapped.none { it.id == uid } &&
+                uid !in mentorIds
+            ) {
+                mapped.add(
+                    memberRowToMentor(
+                        MemberDirectoryRow(
+                            id = uid,
+                            username = ownHandle,
+                            firstName = userProfile.firstName,
+                            lastName = userProfile.lastName,
+                            occupation = userProfile.occupation,
+                            skillOwned = userProfile.skillOwned,
+                            experienceYears = userProfile.experienceYears,
+                            location = userProfile.location,
+                            workLink = userProfile.workLink,
+                            description = userProfile.description,
+                            achievements = userProfile.achievements,
+                            avatarUrl = remoteAvatarUrl,
+                            swapsCount = swapsCount,
+                            likesCount = likesCount
+                        )
+                    )
+                )
+            }
             directoryUsers.clear()
             directoryUsers.addAll(mapped)
             isSearchingDirectory = false
@@ -898,7 +1033,7 @@ class SkillCircleStore {
     fun completeOnboardingSetup() {
         val uid = currentUserId
         if (uid == null) {
-            showToast("Please sign in with Supabase to complete setup")
+            showToast("Please sign in to complete setup")
             replaceRoot(AppRoute.Login)
             return
         }
@@ -928,7 +1063,7 @@ class SkillCircleStore {
             }
             syncFromSupabase(uid)
             replaceRoot(AppRoute.Home)
-            showToast("Your SkillCircle profile is saved to Supabase!")
+            showToast("Your SkillCircle profile is saved!")
         }
     }
 
@@ -941,7 +1076,10 @@ class SkillCircleStore {
         AppStorage.putString("pending_signup_username", "")
         prevUid?.let { AppStorage.putString("cached_username_$it", "") }
         backendStatus = BackendStatus.DISCONNECTED
-        backendScope.launch { supabase.signOut() }
+        backendScope.launch {
+            supabase.disconnectRealtime()
+            supabase.signOut()
+        }
         replaceRoot(AppRoute.Onboarding)
         showToast("Logged out")
     }
@@ -1009,7 +1147,7 @@ class SkillCircleStore {
     private fun requireSignedInUser(): String? {
         val uid = currentUserId
         if (uid == null) {
-            showToast("Please sign in with Supabase first")
+            showToast("Please sign in first")
         }
         return uid
     }

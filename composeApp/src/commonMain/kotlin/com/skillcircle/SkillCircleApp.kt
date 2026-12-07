@@ -57,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,7 +72,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.backend.BackendStatus
-import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
@@ -87,7 +87,6 @@ import com.skillcircle.theme.BackgroundVariant
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.theme.SkillCircleTheme
 import com.skillcircle.ui.components.FloatingTabBar
-import com.skillcircle.ui.components.GlassTextField
 import com.skillcircle.ui.components.LocalHazeState
 import com.skillcircle.ui.components.PrimaryButton
 import com.skillcircle.ui.icons.CheckIcon
@@ -217,6 +216,13 @@ fun SkillCircleApp() {
         if (store.toastMessage != null) {
             delay(2400)
             store.dismissToast()
+        }
+    }
+
+    LaunchedEffect(store) {
+        while (true) {
+            store.checkWeeklyRolloutRefill()
+            delay(60_000L)
         }
     }
 
@@ -352,8 +358,13 @@ fun SkillCircleApp() {
                                 dragOffsetPx = value
                             }
                             triggerSelectionHaptic()
-                            suppressPopFromRoute = swipedRoute
-                            store.navigateBack()
+                            Snapshot.withMutableSnapshot {
+                                suppressPopFromRoute = swipedRoute
+                                activeSwipeRoute = null
+                                dragOffsetPx = 0f
+                                isSettling = false
+                                store.navigateBack()
+                            }
                         } else {
                             animate(
                                 initialValue = startOffset,
@@ -411,11 +422,15 @@ fun SkillCircleApp() {
                                 translationX = -containerWidthPx * 0.22f * (1f - swipeProgress)
                             }
                     ) {
+                        AppBackground(
+                            variant = backgroundVariantFor(peekRoute),
+                            modifier = Modifier.fillMaxSize()
+                        )
                         ScreenContent(store = store, route = peekRoute)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.14f * (1f - swipeProgress)))
+                                .background(Color.Black.copy(alpha = 0.08f * (1f - swipeProgress)))
                         )
                     }
                 }
@@ -509,7 +524,16 @@ fun SkillCircleApp() {
                         },
                         label = "liquidGlassRouteTransition"
                     ) { r ->
-                        ScreenContent(store = store, route = r)
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (usesNativeAppleChrome && previousRoute != null && !isPrimaryTabRoute(r)) {
+                                // Solid canvas inside pushed routes prevents translucent card bleed during slide/swipe
+                                AppBackground(
+                                    variant = backgroundVariantFor(r),
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            ScreenContent(store = store, route = r)
+                        }
                     }
 
                     // Soft iOS edge-drag shadow divider when swiping back
@@ -656,8 +680,6 @@ fun SkillCircleApp() {
         if (store.showSettingsDialog) {
             var pushNotifs by remember { mutableStateOf(true) }
             var emailAlerts by remember { mutableStateOf(true) }
-            var sbUrl by remember { mutableStateOf(SupabaseConfig.url) }
-            var sbKey by remember { mutableStateOf(SupabaseConfig.anonKey) }
             AlertDialog(
                 onDismissRequest = { store.showSettingsDialog = false },
                 containerColor = SkillCircleColors.Base,
@@ -689,51 +711,40 @@ fun SkillCircleApp() {
                                 colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
                             )
                         }
-                        Text(
-                            text = "Supabase: ${store.backendStatus.label}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = when (store.backendStatus) {
-                                BackendStatus.CONNECTED -> SkillCircleColors.Success
-                                BackendStatus.ERROR -> SkillCircleColors.Accent
-                                else -> SkillCircleColors.Ink
-                            }
-                        )
-                        store.lastBackendError?.let { err ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Account sync", fontSize = 14.sp, color = SkillCircleColors.Ink)
                             Text(
-                                text = err,
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = SkillCircleColors.Accent
+                                text = store.backendStatus.label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when (store.backendStatus) {
+                                    BackendStatus.CONNECTED -> SkillCircleColors.Success
+                                    BackendStatus.ERROR -> SkillCircleColors.Accent
+                                    else -> SkillCircleColors.Secondary
+                                }
                             )
                         }
-                        GlassTextField(
-                            value = sbUrl,
-                            onValueChange = { sbUrl = it },
-                            placeholder = "https://YOUR_ID.supabase.co"
-                        )
-                        GlassTextField(
-                            value = sbKey,
-                            onValueChange = { sbKey = it },
-                            placeholder = "Supabase Publishable Key"
-                        )
                     }
                 },
                 confirmButton = {
                     PrimaryButton(
-                        text = "Save & sync",
+                        text = "Done",
                         height = 42.dp,
                         fontSize = 14,
                         onClick = {
-                            store.configureSupabase(sbUrl, sbKey)
+                            store.refreshAccountSync()
                             store.showSettingsDialog = false
                         },
-                        modifier = Modifier.width(134.dp)
+                        modifier = Modifier.width(116.dp)
                     )
                 },
                 dismissButton = {
                     TextButton(onClick = { store.showSettingsDialog = false }) {
-                        Text("Cancel", color = SkillCircleColors.Secondary)
+                        Text("Close", color = SkillCircleColors.Secondary)
                     }
                 }
             )
@@ -781,7 +792,7 @@ fun SkillCircleApp() {
                 title = { Text("Privacy and safety", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
                 text = {
                     Text(
-                        text = "SkillCircle is built around fair time-credit exchanges with zero monetary transactions. Your profile, swaps, and class schedules sync securely with Supabase and are visible only to peers you connect with.",
+                        text = "SkillCircle is built around fair time-credit exchanges with zero monetary transactions. Your profile, swaps, and class schedules sync securely with your SkillCircle account and are visible only to peers you connect with.",
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                         color = SkillCircleColors.Secondary
@@ -799,8 +810,8 @@ fun SkillCircleApp() {
             )
         }
 
-        if (store.activeCallThreadName != null) {
-            val callee = store.activeCallThreadName!!
+        val activeCallTarget = store.activeCallThreadName
+        if (activeCallTarget != null) {
             AlertDialog(
                 onDismissRequest = { store.activeCallThreadName = null },
                 containerColor = SkillCircleColors.DarkGlassTop,
@@ -818,7 +829,7 @@ fun SkillCircleApp() {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Connecting to $callee...",
+                            text = "Connecting to $activeCallTarget...",
                             color = Color.White,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold

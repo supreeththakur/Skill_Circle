@@ -13,6 +13,7 @@ import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.getBytes
+import platform.Foundation.timeIntervalSince1970
 import platform.UIKit.UIApplication
 import platform.UIKit.UIImage
 import platform.UIKit.UIImageJPEGRepresentation
@@ -24,6 +25,7 @@ import platform.UIKit.UINavigationControllerDelegateProtocol
 import platform.UIKit.UIImpactFeedbackGenerator
 import platform.UIKit.UIImpactFeedbackStyle
 import platform.UIKit.UIViewController
+import platform.UIKit.UIWindow
 import platform.darwin.NSObject
 
 data class AppleChromeState(
@@ -131,8 +133,13 @@ private var activePickerDelegate: IosPhotoPickerDelegate? = null
 actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit {
     return remember {
         {
-            val rootController: UIViewController? =
-                UIApplication.sharedApplication.keyWindow?.rootViewController
+            var rootController: UIViewController? =
+                (UIApplication.sharedApplication.windows.firstOrNull { (it as? UIWindow)?.isKeyWindow() == true } as? UIWindow)
+                    ?.rootViewController
+                    ?: (UIApplication.sharedApplication.windows.firstOrNull() as? UIWindow)?.rootViewController
+            while (rootController?.presentedViewController != null) {
+                rootController = rootController.presentedViewController
+            }
             if (rootController != null &&
                 UIImagePickerController.isSourceTypeAvailable(
                     UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary
@@ -160,6 +167,8 @@ actual fun currentTimestampLabel(): String {
     }
     return formatter.stringFromDate(NSDate())
 }
+
+actual fun currentEpochMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
 
 actual val usesNativeAppleChrome: Boolean
     get() = AppleChromeBridge.onStateChanged != null

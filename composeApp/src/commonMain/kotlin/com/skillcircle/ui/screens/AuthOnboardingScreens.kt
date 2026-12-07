@@ -456,13 +456,13 @@ fun LoginScreen(store: SkillCircleStore) {
         ) {
             SecondaryButton(
                 text = "Google",
-                onClick = { store.showToast("Use Email login or enable Google OAuth in Supabase Auth") },
+                onClick = { store.showToast("Google sign-in coming soon — use email login") },
                 modifier = Modifier.weight(1f),
                 height = 50.dp
             )
             SecondaryButton(
                 text = "Apple",
-                onClick = { store.showToast("Use Email login or enable Apple OAuth in Supabase Auth") },
+                onClick = { store.showToast("Apple sign-in coming soon — use email login") },
                 modifier = Modifier.weight(1f),
                 height = 50.dp
             )
@@ -912,7 +912,7 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             onClick = {
                 if (fromAccount) {
                     store.navigateBack()
-                    store.showToast("Skills saved to Supabase")
+                    store.showToast("Skills saved")
                 } else {
                     store.navigate(AppRoute.PersonalBio(fromAccount = false))
                 }

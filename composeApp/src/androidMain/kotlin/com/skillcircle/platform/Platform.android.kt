@@ -99,6 +99,8 @@ actual fun currentTimestampLabel(): String {
     return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
 }
 
+actual fun currentEpochMillis(): Long = System.currentTimeMillis()
+
 actual val usesNativeAppleChrome: Boolean = false
 
 actual fun syncAppleChrome(

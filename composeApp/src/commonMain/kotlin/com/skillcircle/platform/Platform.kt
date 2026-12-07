@@ -21,6 +21,8 @@ expect fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String)
 
 expect fun currentTimestampLabel(): String
 
+expect fun currentEpochMillis(): Long
+
 expect val usesNativeAppleChrome: Boolean
 
 expect fun syncAppleChrome(

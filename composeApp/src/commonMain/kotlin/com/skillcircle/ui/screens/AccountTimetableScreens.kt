@@ -60,6 +60,7 @@ import com.skillcircle.model.AppRoute
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.UiNotification
+import com.skillcircle.model.WEEKLY_CREDITS_ALLOWANCE
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
 import com.skillcircle.model.isValidUsername
@@ -132,6 +133,7 @@ fun TimeTableScreen(
     }
 
     LazyColumn(
+        state = store.listStateFor("timetable"),
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),
@@ -534,6 +536,7 @@ fun WalletScreen(
         GlassTopBar(title = "Wallet", onBack = { store.navigateBack() })
 
         LazyColumn(
+            state = store.listStateFor("wallet"),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -578,10 +581,15 @@ fun WalletScreen(
                             )
                         }
                         Spacer(Modifier.height(10.dp))
+                        val rollout = store.weeklyRollout
                         Text(
-                            text = "1 credit = 1 hour of learning. No money involved.",
+                            text = if (store.timeCredits == 0) {
+                                "Credits exhausted — renews in ${rollout.countdownLabel}"
+                            } else {
+                                "Weekly rollout active · Refills in ${rollout.countdownLabel}"
+                            },
                             fontSize = 13.sp,
-                            color = Color.White.copy(alpha = 0.62f)
+                            color = if (store.timeCredits == 0) Color(0xFFFFB59C) else Color.White.copy(alpha = 0.62f)
                         )
                     }
                 }
@@ -624,6 +632,62 @@ fun WalletScreen(
                                 color = SkillCircleColors.Accent
                             )
                         }
+                    }
+                }
+            }
+
+            // Weekly Credits Rollout Countdown Card
+            item(key = "weekly_rollout") {
+                val rollout = store.weeklyRollout
+                val isExhausted = store.timeCredits <= 0
+                GlassCard(
+                    cornerRadius = 22.dp,
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Weekly credits rollout",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkillCircleColors.Ink
+                            )
+                            Text(
+                                text = "Refills in ${rollout.countdownLabel}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isExhausted) SkillCircleColors.Accent else SkillCircleColors.Success
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.72f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(rollout.progressFraction)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(if (isExhausted) SkillCircleColors.Accent else SkillCircleColors.Ink)
+                            )
+                        }
+                        Text(
+                            text = if (isExhausted) {
+                                "Credits exhausted — your weekly allowance renews in ${rollout.countdownLabel}, or complete a teaching session for +1 credit now."
+                            } else {
+                                "Up to $WEEKLY_CREDITS_ALLOWANCE weekly time credits refill every 7 days. Earn bonus credits anytime by teaching."
+                            },
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = if (isExhausted) SkillCircleColors.Accent else SkillCircleColors.Secondary
+                        )
                     }
                 }
             }
@@ -801,6 +865,7 @@ fun NotificationsScreen(
         GlassTopBar(title = "Notifications", onBack = { store.navigateBack() })
 
         LazyColumn(
+            state = store.listStateFor("notifications"),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -960,6 +1025,7 @@ fun AccountScreen(
         .ifBlank { store.userProfile.skillOwned.ifBlank { "Add your skills" } }
 
     LazyColumn(
+        state = store.listStateFor("account"),
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),

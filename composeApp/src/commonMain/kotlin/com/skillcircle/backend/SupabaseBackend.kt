@@ -19,6 +19,7 @@ import io.github.jan.supabase.realtime.postgresChangeFlow
 import io.github.jan.supabase.realtime.realtime
 import io.github.jan.supabase.storage.Storage
 import io.github.jan.supabase.storage.storage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -29,10 +30,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 enum class BackendStatus(val label: String) {
-    DISCONNECTED("Supabase Not Connected"),
-    CONNECTING("Connecting to Supabase..."),
-    CONNECTED("Connected to Supabase"),
-    ERROR("Supabase Error")
+    DISCONNECTED("Offline"),
+    CONNECTING("Syncing..."),
+    CONNECTED("Synced"),
+    ERROR("Sync paused")
 }
 
 data class SignUpOutcome(
@@ -115,12 +116,13 @@ class SupabaseBackend {
 
     fun ensureClient(): SupabaseClient {
         if (!SupabaseConfig.isConfigured) {
-            error("Supabase URL and publishable key are required.")
+            error("Account sync is unavailable.")
         }
         val url = SupabaseConfig.url
         val key = SupabaseConfig.anonKey
-        if (client != null && activeUrl == url && activeKey == key) {
-            return client!!
+        val cached = client
+        if (cached != null && activeUrl == url && activeKey == key) {
+            return cached
         }
         val created = createSupabaseClient(
             supabaseUrl = url,
@@ -463,14 +465,30 @@ class SupabaseBackend {
     }
 
     suspend fun subscribeToMessages(onChange: suspend (PostgresAction) -> Unit) {
-        val c = ensureClient()
-        val channel = c.realtime.channel("skillcircle-messages")
-        val flow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
-            table = "chat_messages"
-        }
-        runCatching {
+        try {
+            val c = ensureClient()
+            val channelId = "skillcircle-messages"
+            runCatching {
+                c.realtime.subscriptions[channelId]?.let { existing ->
+                    c.realtime.removeChannel(existing)
+                }
+            }
+            val channel = c.realtime.channel(channelId)
+            val flow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "chat_messages"
+            }
             channel.subscribe()
-            flow.collect { action -> onChange(action) }
+            flow.collect { action ->
+                runCatching { onChange(action) }
+            }
+        } catch (err: Throwable) {
+            if (err is CancellationException) throw err
+        }
+    }
+
+    suspend fun disconnectRealtime() {
+        runCatching {
+            client?.realtime?.removeAllChannels()
         }
     }
 }

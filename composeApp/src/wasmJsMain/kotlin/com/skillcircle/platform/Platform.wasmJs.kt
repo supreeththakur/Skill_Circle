@@ -81,6 +81,9 @@ private fun jsTriggerPhotoPicker(onBase64: (String) -> Unit): Unit = js(
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun jsCurrentHHMM(): String = js("new Date().toTimeString().slice(0, 5)")
 
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsDateNowMs(): Double = js("Date.now()")
+
 @OptIn(ExperimentalEncodingApi::class)
 @Composable
 actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit {
@@ -96,6 +99,8 @@ actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String)
 }
 
 actual fun currentTimestampLabel(): String = jsCurrentHHMM()
+
+actual fun currentEpochMillis(): Long = jsDateNowMs().toLong()
 
 actual val usesNativeAppleChrome: Boolean = false
 

@@ -231,13 +231,13 @@ object SeedData {
             phone = "044-77123-88201",
             email = "aria.lin@skillcircle.app",
             linkedInUrl = "https://www.linkedin.com/feed/",
-            description = "Kotlin Multiplatform & Swift mobile architect passionate about teaching clean app architecture, Jetpack Compose, and cross-platform UI polish.",
+            description = "Mobile software architect passionate about teaching clean app design, modern UI craftsmanship, and responsive user experiences.",
             achievements = listOf(
-                "Shipped 6 Android & iOS apps using Kotlin Multiplatform",
+                "Shipped 6 consumer mobile apps from concept to launch",
                 "Mentored 50+ developers in state management and testing",
                 "Author of weekly mobile architecture breakdowns"
             ),
-            categoryTags = listOf("Coder", "Kotlin", "Android", "iOS")
+            categoryTags = listOf("Coder", "Mobile", "Architecture", "UI/UX")
         ),
         Mentor(
             id = "devon_cross",
@@ -317,17 +317,17 @@ object SeedData {
         ),
         Course(
             id = "kmp_mobile_craft",
-            title = "Cross-Platform Mobile UI with Kotlin & Compose",
+            title = "Modern Mobile UI Architecture & Craft",
             instructor = "Aria Lin",
             studentsLabel = "11,540 students",
             durationLabel = "8 h 15m",
             thumbnail = Res.drawable.article_internships,
             category = "Coding",
-            summary = "Share one clean Kotlin codebase across Android and iOS using Compose Multiplatform, state holders, and native platform integrations.",
+            summary = "Design responsive mobile interfaces, clean state management flows, and intuitive gesture interactions step by step.",
             lessons = listOf(
-                "1. Kotlin Multiplatform Shared Architecture",
-                "2. Adaptive Material & iOS Gestures",
-                "3. Packaging and Running on iPhone & Android"
+                "1. Scalable Mobile App Architecture",
+                "2. Adaptive Layouts & Touch Gestures",
+                "3. Packaging, Polishing & Shipping"
             )
         )
     )
@@ -337,7 +337,7 @@ object SeedData {
             id = "top_10_courses",
             title = "Top 10 Best course for 2023",
             excerpt = "Finding a good job can be a real hassle. Especially with the competition around, it gets comparatively difficult to choose the right job for you...",
-            fullBody = "Finding a good job or meaningful creative path can feel overwhelming, especially with fast-changing industries. SkillCircle helps you accelerate your career by trading real hands-on mentorship directly with peers.\n\nOur curated top 10 learning tracks cover UI/UX Prototyping, Kotlin Mobile Development, Music Production, Brand Identity, Financial Literacy, and Strength Coaching.\n\nPick any mentor in Explore, tap Swap to propose an exchange, and schedule your first 1-on-1 session directly from Messaging.",
+            fullBody = "Finding a good job or meaningful creative path can feel overwhelming, especially with fast-changing industries. SkillCircle helps you accelerate your career by trading real hands-on mentorship directly with peers.\n\nOur curated top 10 learning tracks cover UI/UX Prototyping, Mobile Development, Music Production, Brand Identity, Financial Literacy, and Strength Coaching.\n\nPick any mentor in Explore, tap Swap to propose an exchange, and schedule your first 1-on-1 session directly from Messaging.",
             authorName = "Olivia",
             authorAvatar = Res.drawable.avatar_olivia,
             coverImage = Res.drawable.article_books,
@@ -423,7 +423,7 @@ object SeedData {
             id = "kotlin_guild",
             name = "CodeCraft Guild",
             category = "CODER",
-            description = "Trade Kotlin Multiplatform, Compose UI, backend APIs, and code review sessions with fellow builders",
+            description = "Trade mobile UI craft, backend APIs, system design, and code review sessions with fellow builders",
             memberCountLabel = "210+",
             badgeCountLabel = "99+",
             memberAvatars = listOf(Res.drawable.avatar_designer_7, Res.drawable.avatar_marcus, Res.drawable.avatar_designer_1)

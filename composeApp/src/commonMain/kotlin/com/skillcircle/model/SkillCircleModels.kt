@@ -278,3 +278,49 @@ fun calculateTimeCreditSummary(
         balance = maxOf(0, earned - spent)
     )
 }
+
+const val WEEKLY_CREDITS_ALLOWANCE = 5
+const val MILLIS_PER_HOUR = 60L * 60L * 1000L
+const val MILLIS_PER_DAY = 24L * MILLIS_PER_HOUR
+const val WEEKLY_CYCLE_MILLIS = 7L * MILLIS_PER_DAY
+
+data class WeeklyRolloutStatus(
+    val cycleStartMs: Long,
+    val nextRefillMs: Long,
+    val remainingDays: Int,
+    val remainingHours: Int,
+    val countdownLabel: String,
+    val progressFraction: Float
+)
+
+fun computeElapsedWeeks(cycleStartMs: Long, nowMs: Long): Int {
+    if (cycleStartMs <= 0L || nowMs <= cycleStartMs) return 0
+    return ((nowMs - cycleStartMs) / WEEKLY_CYCLE_MILLIS).toInt().coerceAtLeast(0)
+}
+
+fun calculateWeeklyRolloutStatus(cycleStartMs: Long, nowMs: Long): WeeklyRolloutStatus {
+    val safeStart = if (cycleStartMs > 0L) cycleStartMs else nowMs
+    val elapsedSinceCycle = (nowMs - safeStart).coerceAtLeast(0L)
+    val remainingMs = (WEEKLY_CYCLE_MILLIS - (elapsedSinceCycle % WEEKLY_CYCLE_MILLIS))
+        .let { if (elapsedSinceCycle > 0L && elapsedSinceCycle % WEEKLY_CYCLE_MILLIS == 0L) 0L else it }
+    val totalHours = ((remainingMs + MILLIS_PER_HOUR - 1L) / MILLIS_PER_HOUR).toInt().coerceAtLeast(0)
+    val days = totalHours / 24
+    val hours = totalHours % 24
+    val label = when {
+        remainingMs <= 0L -> "Refilling today"
+        days >= 2 -> if (hours > 0) "$days days ${hours}h" else "$days days"
+        days == 1 -> if (hours > 0) "1 day ${hours}h" else "1 day"
+        hours >= 1 -> "$hours hrs"
+        else -> "Under 1 hr"
+    }
+    val progress = ((WEEKLY_CYCLE_MILLIS - remainingMs).toFloat() / WEEKLY_CYCLE_MILLIS.toFloat())
+        .coerceIn(0.05f, 1f)
+    return WeeklyRolloutStatus(
+        cycleStartMs = safeStart,
+        nextRefillMs = safeStart + WEEKLY_CYCLE_MILLIS,
+        remainingDays = days,
+        remainingHours = hours,
+        countdownLabel = label,
+        progressFraction = progress
+    )
+}
