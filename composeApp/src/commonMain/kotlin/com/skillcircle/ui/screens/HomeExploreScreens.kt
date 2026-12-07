@@ -421,7 +421,7 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    itemsIndexed(store.mentors.take(6)) { index, mentor ->
+                    itemsIndexed(store.mentors.take(6), key = { _, mentor -> mentor.id }) { index, mentor ->
                         BestMatchGlassCard(
                             mentor = mentor,
                             matchPct = matchPercent(index),
@@ -660,26 +660,40 @@ fun SearchExploreScreen(
         if (initialQuery.isNotBlank()) query = initialQuery
     }
 
+    LaunchedEffect(query) {
+        kotlinx.coroutines.delay(220)
+        store.searchDirectoryByQuery(query)
+    }
+
     val filteredMentors = remember(
         query,
         selectedCategory,
         store.mentors.toList(),
+        store.directoryUsers.toList(),
         store.minExperienceFilter,
         store.minRatingFilter
     ) {
-        store.mentors.filter { m ->
+        val qRaw = query.trim()
+        val qClean = qRaw.removePrefix("@")
+        val combined = if (qClean.isNotEmpty()) {
+            (store.directoryUsers.toList() + store.mentors.toList()).distinctBy { it.id }
+        } else {
+            store.mentors.toList()
+        }
+        combined.filter { m ->
             val catOk = selectedCategory == "All" ||
                 m.role.contains(selectedCategory, ignoreCase = true) ||
                 m.description.contains(selectedCategory, ignoreCase = true) ||
                 m.categoryTags.any { it.contains(selectedCategory, ignoreCase = true) } ||
                 (selectedCategory == "Music" && m.role.contains("Musician", ignoreCase = true)) ||
                 (selectedCategory == "Coding" && (m.role.contains("Code", ignoreCase = true) || m.role.contains("Engineer", ignoreCase = true) || m.role.contains("Developer", ignoreCase = true)))
-            val q = query.trim()
-            val queryOk = q.isEmpty() ||
-                m.name.contains(q, ignoreCase = true) ||
-                m.role.contains(q, ignoreCase = true) ||
-                m.description.contains(q, ignoreCase = true) ||
-                m.categoryTags.any { it.contains(q, ignoreCase = true) }
+            val queryOk = qClean.isEmpty() ||
+                m.effectiveUsername.contains(qClean, ignoreCase = true) ||
+                m.name.contains(qRaw, ignoreCase = true) ||
+                m.name.contains(qClean, ignoreCase = true) ||
+                m.role.contains(qClean, ignoreCase = true) ||
+                m.description.contains(qClean, ignoreCase = true) ||
+                m.categoryTags.any { it.contains(qClean, ignoreCase = true) }
             val filterOk = m.experienceYears >= store.minExperienceFilter &&
                 m.rating >= store.minRatingFilter
             catOk && queryOk && filterOk
@@ -719,7 +733,7 @@ fun SearchExploreScreen(
             GlassTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "Search a skill or a person",
+                placeholder = "Search @username, name, or skill",
                 shape = CircleShape,
                 height = 50.dp,
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -749,7 +763,7 @@ fun SearchExploreScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(SeedData.exploreCategories) { _, category ->
+                itemsIndexed(SeedData.exploreCategories, key = { _, cat -> cat }) { _, category ->
                     GlassChip(
                         label = category,
                         selected = selectedCategory == category,
@@ -800,7 +814,7 @@ fun SearchExploreScreen(
                 }
             }
         } else {
-            itemsIndexed(filteredMentors) { index, mentor ->
+            itemsIndexed(filteredMentors, key = { _, mentor -> mentor.id }) { index, mentor ->
                 ExplorePersonGlassCard(
                     mentor = mentor,
                     distance = distanceLabel(index),
@@ -829,7 +843,7 @@ fun SearchExploreScreen(
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(store.courses) { _, course ->
+                        itemsIndexed(store.courses, key = { _, course -> course.id }) { _, course ->
                             GlassCard(
                                 modifier = Modifier.width(230.dp),
                                 cornerRadius = 22.dp,
@@ -917,10 +931,10 @@ private fun ExplorePersonGlassCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(1.dp))
                 Text(
-                    text = "${mentor.role} · ${levelForMentor(mentor)}",
-                    fontSize = 14.sp,
+                    text = "@${mentor.effectiveUsername} · ${mentor.role} · ${levelForMentor(mentor)}",
+                    fontSize = 13.sp,
                     color = SkillCircleColors.Secondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1047,9 +1061,9 @@ fun MentorProfileScreen(
                         fontWeight = FontWeight.Bold,
                         color = SkillCircleColors.Ink
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "${mentor.role} · SkillCircle Local",
+                        text = "@${mentor.effectiveUsername} · ${mentor.role}",
                         fontSize = 14.sp,
                         color = SkillCircleColors.Secondary
                     )

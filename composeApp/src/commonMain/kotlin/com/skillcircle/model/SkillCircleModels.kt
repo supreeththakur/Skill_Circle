@@ -68,8 +68,12 @@ data class Mentor(
     val linkedInUrl: String,
     val description: String,
     val achievements: List<String>,
-    val categoryTags: List<String>
-)
+    val categoryTags: List<String>,
+    val username: String = ""
+) {
+    val effectiveUsername: String
+        get() = normalizeUsername(username.ifBlank { id })
+}
 
 data class Course(
     val id: String,
@@ -164,6 +168,7 @@ data class HistoryItem(
 data class UserProfile(
     val firstName: String = "",
     val lastName: String = "",
+    val username: String = "",
     val phone: String = "",
     val email: String = "",
     val password: String = "",
@@ -232,3 +237,44 @@ data class AdminReportItem(
     val reason: String,
     val resolved: Boolean = false
 )
+
+fun normalizeUsername(raw: String): String =
+    raw.trim().removePrefix("@").lowercase()
+
+fun isValidUsername(raw: String): Boolean {
+    val clean = normalizeUsername(raw)
+    if (clean.length !in 3..24) return false
+    return clean.all { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '.' }
+}
+
+data class TimeCreditSummary(
+    val earned: Int,
+    val spent: Int,
+    val balance: Int
+)
+
+fun isCreditEarnedStatus(statusLabel: String): Boolean =
+    statusLabel.equals("Earned", ignoreCase = true) ||
+        statusLabel.equals("Completed", ignoreCase = true) ||
+        statusLabel.equals("Taught", ignoreCase = true)
+
+fun isCreditSpentStatus(statusLabel: String): Boolean =
+    statusLabel.equals("Spent", ignoreCase = true) ||
+        statusLabel.equals("Learned", ignoreCase = true)
+
+/**
+ * Only completed/taught classes add credits and completed learning sessions/workshops spend credits.
+ * Pending or accepted swap proposals never deduct credits on their own.
+ */
+fun calculateTimeCreditSummary(
+    starterCredits: Int,
+    historyItems: List<HistoryItem>
+): TimeCreditSummary {
+    val earned = starterCredits + historyItems.count { isCreditEarnedStatus(it.statusLabel) }
+    val spent = historyItems.count { isCreditSpentStatus(it.statusLabel) }
+    return TimeCreditSummary(
+        earned = earned,
+        spent = spent,
+        balance = maxOf(0, earned - spent)
+    )
+}

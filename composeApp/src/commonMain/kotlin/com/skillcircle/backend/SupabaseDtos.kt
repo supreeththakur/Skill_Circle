@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ProfileRow(
     val id: String,
+    @SerialName("username") val username: String = "",
     @SerialName("first_name") val firstName: String = "",
     @SerialName("last_name") val lastName: String = "",
     val phone: String = "",
@@ -30,6 +31,24 @@ data class ProfileRow(
 )
 
 @Serializable
+data class MemberDirectoryRow(
+    val id: String,
+    val username: String = "",
+    @SerialName("first_name") val firstName: String = "",
+    @SerialName("last_name") val lastName: String = "",
+    val occupation: String = "",
+    @SerialName("skill_owned") val skillOwned: String = "",
+    @SerialName("experience_years") val experienceYears: Int = 0,
+    val location: String = "",
+    @SerialName("work_link") val workLink: String = "",
+    val description: String = "",
+    val achievements: String = "",
+    @SerialName("avatar_url") val avatarUrl: String = "",
+    @SerialName("swaps_count") val swapsCount: Int = 0,
+    @SerialName("likes_count") val likesCount: Int = 0
+)
+
+@Serializable
 data class MentorRow(
     val id: String,
     val name: String,
@@ -45,7 +64,8 @@ data class MentorRow(
     @SerialName("linkedin_url") val linkedinUrl: String = "",
     val description: String = "",
     val achievements: List<String> = emptyList(),
-    @SerialName("category_tags") val categoryTags: List<String> = emptyList()
+    @SerialName("category_tags") val categoryTags: List<String> = emptyList(),
+    val username: String = ""
 )
 
 @Serializable

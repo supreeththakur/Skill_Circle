@@ -3,6 +3,7 @@
 -- 1. PROFILES
 create table if not exists public.profiles (
     id uuid primary key references auth.users(id) on delete cascade,
+    username text not null default '',
     first_name text not null default '',
     last_name text not null default '',
     phone text not null default '',
@@ -28,6 +29,15 @@ create table if not exists public.profiles (
     updated_at timestamptz not null default now()
 );
 
+alter table public.profiles add column if not exists username text not null default '';
+
+create unique index if not exists idx_profiles_username_unique
+    on public.profiles (lower(username))
+    where btrim(username) <> '';
+
+create index if not exists idx_profiles_username_search
+    on public.profiles (lower(username) text_pattern_ops);
+
 alter table public.profiles enable row level security;
 
 drop policy if exists "Profiles are viewable by authenticated users" on public.profiles;
@@ -50,6 +60,61 @@ create policy "Users can update own profile"
     using ((select auth.uid()) = id)
     with check ((select auth.uid()) = id);
 
+-- Public member search by username/name without exposing private email/phone columns
+create or replace function public.search_members(search_query text default '')
+returns table (
+    id uuid,
+    username text,
+    first_name text,
+    last_name text,
+    occupation text,
+    skill_owned text,
+    experience_years int,
+    location text,
+    work_link text,
+    description text,
+    achievements text,
+    avatar_url text,
+    swaps_count int,
+    likes_count int
+)
+language sql
+security definer
+set search_path = ''
+as $$
+    select
+        p.id,
+        p.username,
+        p.first_name,
+        p.last_name,
+        p.occupation,
+        p.skill_owned,
+        p.experience_years,
+        p.location,
+        p.work_link,
+        p.description,
+        p.achievements,
+        p.avatar_url,
+        p.swaps_count,
+        p.likes_count
+    from public.profiles p
+    where (
+        btrim(coalesce(search_query, '')) = ''
+        or lower(p.username) like '%' || lower(ltrim(btrim(search_query), '@')) || '%'
+        or lower(trim(p.first_name || ' ' || p.last_name)) like '%' || lower(btrim(search_query)) || '%'
+        or lower(p.occupation) like '%' || lower(btrim(search_query)) || '%'
+        or lower(p.skill_owned) like '%' || lower(btrim(search_query)) || '%'
+    )
+    and (btrim(p.username) <> '' or btrim(p.first_name) <> '')
+    order by
+        case when lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@')) then 0 else 1 end,
+        p.updated_at desc
+    limit 25;
+$$;
+
+revoke execute on function public.search_members(text) from public;
+grant execute on function public.search_members(text) to authenticated;
+
 -- Auto-create profile row on auth.users signup
 create or replace function public.handle_new_user()
 returns trigger
@@ -58,14 +123,19 @@ security definer
 set search_path = ''
 as $$
 begin
-    insert into public.profiles (id, email, first_name, last_name)
+    insert into public.profiles (id, username, email, first_name, last_name)
     values (
         new.id,
+        lower(ltrim(btrim(coalesce(new.raw_user_meta_data->>'username', '')), '@')),
         coalesce(new.email, ''),
         coalesce(new.raw_user_meta_data->>'first_name', ''),
         coalesce(new.raw_user_meta_data->>'last_name', '')
     )
-    on conflict (id) do nothing;
+    on conflict (id) do update
+        set username = case
+            when btrim(public.profiles.username) = '' then excluded.username
+            else public.profiles.username
+        end;
     return new;
 end;
 $$;

@@ -11,6 +11,7 @@ import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
 import com.skillcircle.backend.CommunityRow
 import com.skillcircle.backend.HistoryLogRow
+import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.RemoteSnapshot
 import com.skillcircle.backend.ScheduledClassRow
@@ -34,9 +35,15 @@ import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.TeachSkillEntry
+import com.skillcircle.model.TimeCreditSummary
 import com.skillcircle.model.UiNotification
 import com.skillcircle.model.UserProfile
 import com.skillcircle.model.WorkshopItem
+import com.skillcircle.model.calculateTimeCreditSummary
+import com.skillcircle.model.isCreditEarnedStatus
+import com.skillcircle.model.isCreditSpentStatus
+import com.skillcircle.model.isValidUsername
+import com.skillcircle.model.normalizeUsername
 import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.currentTimestampLabel
 import com.skillcircle.platform.triggerSelectionHaptic
@@ -77,11 +84,17 @@ class SkillCircleStore {
     private val backendScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val supabase = SupabaseBackend()
     private var realtimeJob: Job? = null
+    private var directorySearchJob: Job? = null
+
+    private val initialLoginFlag = AppStorage.getBoolean("logged_in", false)
+    private val initialCachedUid = if (initialLoginFlag) supabase.persistedUserId() else null
 
     var backendStatus by mutableStateOf(BackendStatus.CONNECTING)
     var lastBackendError by mutableStateOf<String?>(null)
     var isAuthBusy by mutableStateOf(false)
-    var currentUserId by mutableStateOf<String?>(null)
+    var currentUserId by mutableStateOf<String?>(initialCachedUid)
+    var isSessionRestorePending by mutableStateOf(true)
+    private var splashMinDelayElapsed = false
     var primaryPhotoBytes by mutableStateOf<ByteArray?>(null)
     var secondaryPhotoBytes by mutableStateOf<ByteArray?>(null)
     var remoteAvatarUrl by mutableStateOf("")
@@ -105,7 +118,7 @@ class SkillCircleStore {
     var isDrawerOpen by mutableStateOf(false)
     var toastMessage by mutableStateOf<String?>(null)
 
-    var isLoggedIn by mutableStateOf(false)
+    var isLoggedIn by mutableStateOf(initialLoginFlag && initialCachedUid != null)
     var rememberPassword by mutableStateOf(AppStorage.getBoolean("remember_pw", true))
     var rememberedEmail by mutableStateOf(AppStorage.getString("remembered_email", ""))
     var isPremium by mutableStateOf(false)
@@ -118,6 +131,8 @@ class SkillCircleStore {
     var userProfile by mutableStateOf(UserProfile())
 
     val mentors = mutableStateListOf<Mentor>()
+    val directoryUsers = mutableStateListOf<Mentor>()
+    var isSearchingDirectory by mutableStateOf(false)
     val courses = mutableStateListOf<Course>()
     val articles: List<ExploreArticle> = SeedData.articles
 
@@ -158,21 +173,16 @@ class SkillCircleStore {
 
     // Time credits & onboarding skill state (UI-only helpers over Supabase profile/history)
     var starterCredits by mutableStateOf(5)
+    private val creditSummary: TimeCreditSummary
+        get() = calculateTimeCreditSummary(starterCredits, historyItems)
     val earnedCredits: Int
-        get() = starterCredits + historyItems.count {
-            it.statusLabel.equals("Earned", ignoreCase = true) ||
-                it.statusLabel.equals("Completed", ignoreCase = true)
-        }
+        get() = creditSummary.earned
     val spentCredits: Int
-        get() = historyItems.count {
-            it.statusLabel.equals("Sent", ignoreCase = true) ||
-                it.statusLabel.equals("Spent", ignoreCase = true) ||
-                it.statusLabel.equals("Accepted", ignoreCase = true)
-        }
+        get() = creditSummary.spent
     val timeCredits: Int
-        get() = maxOf(0, earnedCredits - spentCredits)
+        get() = creditSummary.balance
     val earnedThisWeek: Int
-        get() = maxOf(1, historyItems.count { it.statusLabel.equals("Completed", ignoreCase = true) || it.statusLabel.equals("Earned", ignoreCase = true) })
+        get() = maxOf(1, historyItems.count { isCreditEarnedStatus(it.statusLabel) })
 
     val freeDays = mutableStateListOf(0, 2, 4, 5) // Mon, Wed, Fri, Sat
     var preferredSwapMode by mutableStateOf("Both")
@@ -199,6 +209,13 @@ class SkillCircleStore {
         get() = scheduledClasses.isNotEmpty()
 
     init {
+        initialCachedUid?.let { uid ->
+            supabase.loadCachedProfile(uid)?.let { applyCachedProfile(it) }
+            val cachedHandle = AppStorage.getString("cached_username_$uid", "")
+            if (userProfile.username.isBlank() && cachedHandle.isNotBlank()) {
+                userProfile = userProfile.copy(username = normalizeUsername(cachedHandle))
+            }
+        }
         restoreSupabaseSession()
     }
 
@@ -226,6 +243,7 @@ class SkillCircleStore {
 
     private fun clearUserSessionData() {
         realtimeJob?.cancel()
+        directorySearchJob?.cancel()
         currentUserId = null
         isLoggedIn = false
         isPremium = false
@@ -246,6 +264,7 @@ class SkillCircleStore {
         bookmarkedCourseIds.clear()
         selectedRecipientThreadIds.clear()
         notifications.clear()
+        directoryUsers.clear()
         rateSheetClass = null
     }
 
@@ -258,12 +277,37 @@ class SkillCircleStore {
                 currentUserId = uid
                 isLoggedIn = true
                 AppStorage.putBoolean("logged_in", true)
-                syncFromSupabase(uid)
+                AppStorage.putString("cached_uid", uid)
+                hydrateUsernameFromLocalAndAuth(uid)
+                syncFromSupabase(uid, quietOnFailure = true)
+            } else if (AppStorage.getBoolean("logged_in", false) && supabase.persistedUserId() != null) {
+                // Keep offline/returning session alive instead of dropping to Onboarding
+                val savedUid = supabase.persistedUserId()!!
+                currentUserId = savedUid
+                isLoggedIn = true
+                hydrateUsernameFromLocalAndAuth(savedUid)
+                syncFromSupabase(savedUid, quietOnFailure = true)
             } else {
                 clearUserSessionData()
                 AppStorage.putBoolean("logged_in", false)
-                syncFromSupabase(null)
+                syncFromSupabase(null, quietOnFailure = true)
             }
+            isSessionRestorePending = false
+            maybeAdvanceFromSplash()
+        }
+    }
+
+    private fun hydrateUsernameFromLocalAndAuth(uid: String) {
+        val authHandle = normalizeUsername(supabase.currentAuthMetadataUsername())
+        val cachedHandle = normalizeUsername(AppStorage.getString("cached_username_$uid", ""))
+        val pendingHandle = normalizeUsername(AppStorage.getString("pending_signup_username", ""))
+        val resolved = listOf(userProfile.username, authHandle, cachedHandle, pendingHandle)
+            .map { normalizeUsername(it) }
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+        if (resolved.isNotBlank() && userProfile.username != resolved) {
+            userProfile = userProfile.copy(username = resolved)
+            AppStorage.putString("cached_username_$uid", resolved)
         }
     }
 
@@ -286,7 +330,7 @@ class SkillCircleStore {
         showToast("Connecting to Supabase...")
     }
 
-    private fun syncFromSupabase(userId: String?) {
+    private fun syncFromSupabase(userId: String?, quietOnFailure: Boolean = false) {
         backendScope.launch {
             val res = supabase.fetchRemoteSnapshot(userId)
             res.onSuccess { snapshot ->
@@ -297,7 +341,12 @@ class SkillCircleStore {
                     startRealtimeSync(userId)
                 }
             }.onFailure { err ->
-                reportBackendError("Supabase sync", err)
+                if (quietOnFailure) {
+                    lastBackendError = friendlyBackendError(err)
+                    backendStatus = BackendStatus.ERROR
+                } else {
+                    reportBackendError("Supabase sync", err)
+                }
             }
         }
     }
@@ -311,6 +360,35 @@ class SkillCircleStore {
                 }
             }
         }
+    }
+
+    private fun applyCachedProfile(remoteProfile: ProfileRow) {
+        val resolvedHandle = normalizeUsername(remoteProfile.username)
+            .ifBlank { normalizeUsername(userProfile.username) }
+        userProfile = userProfile.copy(
+            firstName = remoteProfile.firstName,
+            lastName = remoteProfile.lastName,
+            username = resolvedHandle,
+            phone = remoteProfile.phone,
+            email = remoteProfile.email,
+            dobDay = remoteProfile.dobDay,
+            dobMonthIndex = remoteProfile.dobMonth,
+            dobYear = remoteProfile.dobYear,
+            occupation = remoteProfile.occupation,
+            skillOwned = remoteProfile.skillOwned,
+            experienceYears = remoteProfile.experienceYears,
+            location = remoteProfile.location,
+            workLink = remoteProfile.workLink,
+            description = remoteProfile.description,
+            achievements = remoteProfile.achievements
+        )
+        remoteAvatarUrl = remoteProfile.avatarUrl
+        remoteSecondaryAvatarUrl = remoteProfile.secondaryAvatarUrl
+        isPremium = remoteProfile.isPremium
+        selectedPlanId = remoteProfile.selectedPlanId
+        swapsCount = remoteProfile.swapsCount
+        likesCount = remoteProfile.likesCount
+        selectedLanguage = remoteProfile.language
     }
 
     private fun applySnapshot(snapshot: RemoteSnapshot, hasAuthenticatedUser: Boolean) {
@@ -332,7 +410,8 @@ class SkillCircleStore {
                     linkedInUrl = m.linkedinUrl,
                     description = m.description,
                     achievements = m.achievements,
-                    categoryTags = m.categoryTags
+                    categoryTags = m.categoryTags,
+                    username = m.username.ifBlank { m.id }
                 )
             }
         )
@@ -378,29 +457,16 @@ class SkillCircleStore {
 
         val remoteProfile = snapshot.profile
         if (remoteProfile != null) {
-            userProfile = userProfile.copy(
-                firstName = remoteProfile.firstName,
-                lastName = remoteProfile.lastName,
-                phone = remoteProfile.phone,
-                email = remoteProfile.email,
-                dobDay = remoteProfile.dobDay,
-                dobMonthIndex = remoteProfile.dobMonth,
-                dobYear = remoteProfile.dobYear,
-                occupation = remoteProfile.occupation,
-                skillOwned = remoteProfile.skillOwned,
-                experienceYears = remoteProfile.experienceYears,
-                location = remoteProfile.location,
-                workLink = remoteProfile.workLink,
-                description = remoteProfile.description,
-                achievements = remoteProfile.achievements
-            )
-            remoteAvatarUrl = remoteProfile.avatarUrl
-            remoteSecondaryAvatarUrl = remoteProfile.secondaryAvatarUrl
-            isPremium = remoteProfile.isPremium
-            selectedPlanId = remoteProfile.selectedPlanId
-            swapsCount = remoteProfile.swapsCount
-            likesCount = remoteProfile.likesCount
-            selectedLanguage = remoteProfile.language
+            applyCachedProfile(remoteProfile)
+            val uid = currentUserId ?: remoteProfile.id
+            hydrateUsernameFromLocalAndAuth(uid)
+            val effectiveUsername = normalizeUsername(userProfile.username)
+            if (effectiveUsername.isNotBlank() && remoteProfile.username.isBlank()) {
+                syncProfileToBackend()
+            }
+            supabase.cacheProfile(remoteProfile.copy(username = effectiveUsername))
+        } else {
+            currentUserId?.let { hydrateUsernameFromLocalAndAuth(it) }
         }
 
         swaps.clear()
@@ -517,6 +583,7 @@ class SkillCircleStore {
         val p = userProfile
         return ProfileRow(
             id = uid,
+            username = normalizeUsername(p.username),
             firstName = p.firstName,
             lastName = p.lastName,
             phone = p.phone,
@@ -543,8 +610,10 @@ class SkillCircleStore {
 
     private fun syncProfileToBackend() {
         val uid = currentUserId ?: return
+        val row = currentProfileRow(uid)
+        supabase.cacheProfile(row)
         backendScope.launch {
-            supabase.upsertProfile(currentProfileRow(uid))
+            supabase.upsertProfile(row)
                 .onFailure { reportBackendError("Profile sync", it) }
         }
     }
@@ -608,9 +677,18 @@ class SkillCircleStore {
         }
     }
 
-    fun finishSplash() {
-        if (currentRoute == AppRoute.Splash) {
+    private fun maybeAdvanceFromSplash() {
+        if (currentRoute == AppRoute.Splash && splashMinDelayElapsed && !isSessionRestorePending) {
             replaceRoot(if (isLoggedIn && currentUserId != null) AppRoute.Home else AppRoute.Onboarding)
+        }
+    }
+
+    fun finishSplash(fromTap: Boolean = false) {
+        splashMinDelayElapsed = true
+        if (!isSessionRestorePending || (fromTap && isLoggedIn && currentUserId != null)) {
+            if (currentRoute == AppRoute.Splash) {
+                replaceRoot(if (isLoggedIn && currentUserId != null) AppRoute.Home else AppRoute.Onboarding)
+            }
         }
     }
 
@@ -631,10 +709,12 @@ class SkillCircleStore {
                 isLoggedIn = true
                 lastBackendError = null
                 AppStorage.putBoolean("logged_in", true)
+                AppStorage.putString("cached_uid", uid)
                 AppStorage.putBoolean("remember_pw", rememberPassword)
                 val emailToSave = if (rememberPassword) cleaned else ""
                 rememberedEmail = emailToSave
                 AppStorage.putString("remembered_email", emailToSave)
+                hydrateUsernameFromLocalAndAuth(uid)
                 updateProfile { copy(email = cleaned) }
                 syncFromSupabase(uid)
                 replaceRoot(AppRoute.Home)
@@ -661,6 +741,7 @@ class SkillCircleStore {
     fun beginRegistration(
         firstName: String,
         lastName: String,
+        username: String,
         phone: String,
         email: String,
         password: String
@@ -668,9 +749,14 @@ class SkillCircleStore {
         val cleanedEmail = email.trim()
         val cleanedFirst = firstName.trim()
         val cleanedLast = lastName.trim()
+        val cleanedUsername = normalizeUsername(username)
         val cleanedPhone = phone.trim()
         if (cleanedFirst.isBlank() || !cleanedEmail.contains("@")) {
             showToast("Enter your first name and valid email")
+            return
+        }
+        if (!isValidUsername(cleanedUsername)) {
+            showToast("Choose a valid username (3-24 chars: a-z, 0-9, _ or .)")
             return
         }
         if (password.length < 6) {
@@ -680,9 +766,11 @@ class SkillCircleStore {
         if (isAuthBusy) return
         isAuthBusy = true
         backendStatus = BackendStatus.CONNECTING
+        AppStorage.putString("pending_signup_username", cleanedUsername)
         userProfile = userProfile.copy(
             firstName = cleanedFirst,
             lastName = cleanedLast,
+            username = cleanedUsername,
             phone = cleanedPhone,
             email = cleanedEmail,
             password = password
@@ -692,15 +780,23 @@ class SkillCircleStore {
                 emailInput = cleanedEmail,
                 passwordInput = password,
                 firstName = cleanedFirst,
-                lastName = cleanedLast
+                lastName = cleanedLast,
+                username = cleanedUsername
             )
             isAuthBusy = false
             res.onSuccess { outcome ->
                 lastBackendError = null
                 if (outcome.hasActiveSession && outcome.userId != null) {
                     currentUserId = outcome.userId
+                    isLoggedIn = true
                     backendStatus = BackendStatus.CONNECTED
-                    supabase.upsertProfile(currentProfileRow(outcome.userId))
+                    AppStorage.putBoolean("logged_in", true)
+                    AppStorage.putString("cached_uid", outcome.userId)
+                    AppStorage.putString("cached_username_${outcome.userId}", cleanedUsername)
+                    AppStorage.putString("pending_signup_username", "")
+                    val row = currentProfileRow(outcome.userId)
+                    supabase.cacheProfile(row)
+                    supabase.upsertProfile(row)
                         .onFailure { reportBackendError("Profile setup", it) }
                     syncFromSupabase(outcome.userId)
                     navigate(AppRoute.PersonalDob(fromAccount = false))
@@ -715,6 +811,88 @@ class SkillCircleStore {
                 reportBackendError("Signup", err)
             }
         }
+    }
+
+    fun updateUsername(rawUsername: String): Boolean {
+        val clean = normalizeUsername(rawUsername)
+        if (!isValidUsername(clean)) {
+            showToast("Username must be 3-24 chars (a-z, 0-9, _ or .)")
+            return false
+        }
+        val uid = currentUserId
+        userProfile = userProfile.copy(username = clean)
+        if (uid != null) {
+            AppStorage.putString("cached_username_$uid", clean)
+            AppStorage.putString("pending_signup_username", "")
+            val row = currentProfileRow(uid)
+            supabase.cacheProfile(row)
+            backendScope.launch {
+                supabase.updateAuthUserMetadata(username = clean)
+                supabase.upsertProfile(row)
+                    .onFailure { reportBackendError("Username save", it) }
+            }
+        } else {
+            AppStorage.putString("pending_signup_username", clean)
+        }
+        showToast("Username @$clean saved!")
+        return true
+    }
+
+    fun searchDirectoryByQuery(rawQuery: String) {
+        val clean = rawQuery.trim().removePrefix("@")
+        directorySearchJob?.cancel()
+        if (clean.length < 2) {
+            isSearchingDirectory = false
+            directoryUsers.clear()
+            return
+        }
+        directorySearchJob = backendScope.launch {
+            isSearchingDirectory = true
+            val found = supabase.searchMembers(clean)
+            val mentorIds = mentors.map { it.id }.toSet()
+            val mapped = found
+                .filter { it.id != currentUserId && it.id !in mentorIds }
+                .filter { it.username.isNotBlank() || it.firstName.isNotBlank() }
+                .map { memberRowToMentor(it) }
+            directoryUsers.clear()
+            directoryUsers.addAll(mapped)
+            isSearchingDirectory = false
+        }
+    }
+
+    private fun memberRowToMentor(m: MemberDirectoryRow): Mentor {
+        val fullName = listOf(m.firstName.trim(), m.lastName.trim())
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .ifBlank { "@${m.username.ifBlank { m.id.take(8) }}" }
+        val handle = normalizeUsername(m.username.ifBlank { m.id.take(8) })
+        val skills = m.skillOwned.split(",")
+            .map { it.substringBefore("(").trim() }
+            .filter { it.isNotEmpty() }
+        val wants = m.achievements.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val tags = (skills + wants).distinct().ifEmpty { listOf(m.occupation.ifBlank { "Skill Swap" }) }
+        val presetKeys = listOf("avatar_robbie", "avatar_james", "avatar_neha", "avatar_elvin", "avatar_jessamine", "avatar_marcus")
+        val avatarKey = presetKeys[(m.id.hashCode() and 0x7fffffff) % presetKeys.size]
+        return Mentor(
+            id = m.id,
+            name = fullName,
+            role = m.occupation.ifBlank { skills.firstOrNull() ?: "SkillCircle Member" },
+            rating = 4.9f,
+            experienceYears = m.experienceYears.coerceAtLeast(1),
+            likesLabel = m.likesCount.toString(),
+            swapsLabel = "${m.swapsCount}",
+            reviewsCount = maxOf(1, m.swapsCount),
+            avatar = drawableForKey(avatarKey),
+            phone = "",
+            email = "",
+            linkedInUrl = m.workLink,
+            description = m.description.ifBlank { "Member @$handle ready to swap skills on SkillCircle." },
+            achievements = wants,
+            categoryTags = tags,
+            username = handle
+        )
     }
 
     fun completeOnboardingSetup() {
@@ -737,11 +915,17 @@ class SkillCircleStore {
                     .onSuccess { url -> remoteSecondaryAvatarUrl = url }
                     .onFailure { reportBackendError("Avatar upload", it) }
             }
-            supabase.upsertProfile(currentProfileRow(uid))
+            val row = currentProfileRow(uid)
+            supabase.cacheProfile(row)
+            supabase.upsertProfile(row)
                 .onFailure { reportBackendError("Profile save", it) }
             isAuthBusy = false
             isLoggedIn = true
             AppStorage.putBoolean("logged_in", true)
+            AppStorage.putString("cached_uid", uid)
+            if (row.username.isNotBlank()) {
+                AppStorage.putString("cached_username_$uid", row.username)
+            }
             syncFromSupabase(uid)
             replaceRoot(AppRoute.Home)
             showToast("Your SkillCircle profile is saved to Supabase!")
@@ -749,9 +933,13 @@ class SkillCircleStore {
     }
 
     fun logout() {
+        val prevUid = currentUserId
         isDrawerOpen = false
         clearUserSessionData()
         AppStorage.putBoolean("logged_in", false)
+        AppStorage.putString("cached_uid", "")
+        AppStorage.putString("pending_signup_username", "")
+        prevUid?.let { AppStorage.putString("cached_username_$it", "") }
         backendStatus = BackendStatus.DISCONNECTED
         backendScope.launch { supabase.signOut() }
         replaceRoot(AppRoute.Onboarding)
@@ -759,8 +947,20 @@ class SkillCircleStore {
     }
 
     fun updateProfile(transform: UserProfile.() -> UserProfile) {
-        val updated = userProfile.transform()
+        val updatedRaw = userProfile.transform()
+        val cleanedHandle = normalizeUsername(updatedRaw.username)
+        val updated = if (updatedRaw.username != cleanedHandle) updatedRaw.copy(username = cleanedHandle) else updatedRaw
+        val usernameChanged = cleanedHandle != userProfile.username && cleanedHandle.isNotBlank()
         userProfile = updated
+        currentUserId?.let { uid ->
+            if (cleanedHandle.isNotBlank()) {
+                AppStorage.putString("cached_username_$uid", cleanedHandle)
+                AppStorage.putString("pending_signup_username", "")
+            }
+        }
+        if (usernameChanged && currentUserId != null) {
+            backendScope.launch { supabase.updateAuthUserMetadata(username = cleanedHandle) }
+        }
         syncProfileToBackend()
     }
 
@@ -814,7 +1014,8 @@ class SkillCircleStore {
         return uid
     }
 
-    fun getMentor(id: String): Mentor? = mentors.find { it.id == id }
+    fun getMentor(id: String): Mentor? =
+        mentors.find { it.id == id } ?: directoryUsers.find { it.id == id }
 
     fun isMentorBookmarked(id: String): Boolean = id in bookmarkedMentorIds
 
@@ -1422,7 +1623,7 @@ class SkillCircleStore {
             ).onFailure { reportBackendError("History sync", it) }
             syncProfileToBackend()
         }
-        showToast("Swap request sent! (-1 credit reserved on completion)")
+        showToast("Swap request sent! Credits update only when a class completes.")
         replaceRoot(AppRoute.Home)
         navigate(AppRoute.Swap(SwapTab.SEND))
     }
@@ -1488,6 +1689,17 @@ class SkillCircleStore {
                 supabase.insertHistoryLog(
                     HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
                 )
+            }
+        } else {
+            val targetTitle = "Workshop: ${w.title}"
+            val removed = historyItems.firstOrNull {
+                it.title == targetTitle && isCreditSpentStatus(it.statusLabel)
+            }
+            if (removed != null) {
+                historyItems.remove(removed)
+                backendScope.launch {
+                    supabase.deleteHistoryLog(removed.id)
+                }
             }
         }
         showToast(if (nextJoined) "Joined workshop: ${w.title}" else "Left ${w.title}")

@@ -110,10 +110,35 @@ fun Modifier.glassPressScale(
         ),
         label = "pressScale"
     )
-    return this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    } to interactionSource
+    val scaleMod = if (scale < 0.999f) {
+        this.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+    } else {
+        this
+    }
+    return scaleMod to interactionSource
+}
+
+private fun Modifier.glassElevation(
+    elevation: Dp,
+    shape: Shape,
+    ambientAlpha: Float = 0.12f,
+    spotAlpha: Float = 0.14f,
+    isHeroFloating: Boolean = false
+): Modifier {
+    if (!usesNativeAppleChrome && !isHeroFloating) {
+        // Skip dynamic HWUI shadow buffers on scrolling list cards for 60fps on low-end Android
+        return this.border(0.75.dp, SkillCircleColors.ShadowTint.copy(alpha = 0.06f), shape)
+    }
+    val effectiveElevation = if (usesNativeAppleChrome) elevation else minOf(elevation, 5.dp)
+    return this.shadow(
+        elevation = effectiveElevation,
+        shape = shape,
+        ambientColor = SkillCircleColors.ShadowTint.copy(alpha = ambientAlpha),
+        spotColor = SkillCircleColors.ShadowTint.copy(alpha = spotAlpha)
+    )
 }
 
 @Composable
@@ -156,12 +181,7 @@ fun GlassCard(
     Box(
         modifier = modifier
             .then(pressMod)
-            .shadow(
-                elevation = 8.dp,
-                shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
-            )
+            .glassElevation(elevation = 8.dp, shape = shape)
             .clip(shape)
             .background(fillBrush, shape)
             .border(1.dp, SkillCircleColors.GlassRim, shape)
@@ -209,11 +229,12 @@ fun DarkGlassCard(
     Box(
         modifier = modifier
             .then(pressMod)
-            .shadow(
+            .glassElevation(
                 elevation = 12.dp,
                 shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.22f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.24f)
+                ambientAlpha = 0.22f,
+                spotAlpha = 0.24f,
+                isHeroFloating = true
             )
             .clip(shape)
             .background(fillBrush, shape)
@@ -266,11 +287,18 @@ fun PrimaryButton(
         modifier = modifier
             .height(height)
             .then(pressMod)
-            .shadow(
-                elevation = if (enabled) 8.dp else 0.dp,
-                shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.22f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.24f)
+            .then(
+                if (enabled) {
+                    Modifier.glassElevation(
+                        elevation = 8.dp,
+                        shape = shape,
+                        ambientAlpha = 0.22f,
+                        spotAlpha = 0.24f,
+                        isHeroFloating = true
+                    )
+                } else {
+                    Modifier
+                }
             )
             .clip(shape)
             .background(fillBrush, shape)
@@ -327,12 +355,7 @@ fun SecondaryButton(
         modifier = modifier
             .height(height)
             .then(pressMod)
-            .shadow(
-                elevation = 5.dp,
-                shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.10f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f)
-            )
+            .glassElevation(elevation = 5.dp, shape = shape, ambientAlpha = 0.10f, spotAlpha = 0.12f)
             .clip(shape)
             .background(fillBrush, shape)
             .border(1.dp, SkillCircleColors.GlassRim, shape)
@@ -386,12 +409,7 @@ fun GlassIconButton(
             modifier = Modifier
                 .fillMaxSize()
                 .then(pressMod)
-                .shadow(
-                    elevation = 6.dp,
-                    shape = CircleShape,
-                    ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f),
-                    spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.14f)
-                )
+                .glassElevation(elevation = 6.dp, shape = CircleShape)
                 .clip(CircleShape)
                 .background(fillBrush, CircleShape)
                 .border(1.dp, SkillCircleColors.GlassRim, CircleShape)
@@ -691,12 +709,7 @@ fun GlassSegmentedControl(
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
-            .shadow(
-                elevation = 6.dp,
-                shape = shape,
-                ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.10f),
-                spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.12f)
-            )
+            .glassElevation(elevation = 6.dp, shape = shape, ambientAlpha = 0.10f, spotAlpha = 0.12f)
             .clip(shape)
             .background(fillBrush, shape)
             .border(1.dp, SkillCircleColors.GlassRim, shape)
@@ -793,11 +806,12 @@ fun FloatingTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
-                .shadow(
+                .glassElevation(
                     elevation = 16.dp,
                     shape = barShape,
-                    ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.16f),
-                    spotColor = SkillCircleColors.ShadowTint.copy(alpha = 0.18f)
+                    ambientAlpha = 0.16f,
+                    spotAlpha = 0.18f,
+                    isHeroFloating = true
                 )
                 .clip(barShape)
                 .applyFloatingBarBlur(radiusDp = 22.dp)
@@ -917,7 +931,13 @@ fun FloatingAdminTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
-                .shadow(16.dp, barShape, ambientColor = SkillCircleColors.ShadowTint.copy(alpha = 0.16f))
+                .glassElevation(
+                    elevation = 16.dp,
+                    shape = barShape,
+                    ambientAlpha = 0.16f,
+                    spotAlpha = 0.16f,
+                    isHeroFloating = true
+                )
                 .clip(barShape)
                 .applyFloatingBarBlur(radiusDp = 22.dp)
                 .background(fillBrush, barShape)

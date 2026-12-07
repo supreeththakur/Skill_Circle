@@ -121,8 +121,8 @@ import com.skillcircle.ui.screens.SwapScreen
 import com.skillcircle.ui.screens.TimeTableScreen
 import com.skillcircle.ui.screens.UploadPicturesScreen
 import com.skillcircle.ui.screens.WalletScreen
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -166,11 +166,30 @@ fun SkillCircleApp() {
     val previousRoute = store.previousRoute
     val scope = rememberCoroutineScope()
 
-    PlatformBackHandler(enabled = store.canNavigateBack || store.rateSheetClass != null) {
-        if (store.rateSheetClass != null) {
-            store.rateSheetClass = null
-        } else {
-            store.navigateBack()
+    PlatformBackHandler(
+        enabled = !usesNativeAppleChrome && (
+            store.isDrawerOpen ||
+                store.selectedCourseModal != null ||
+                store.selectedArticleModal != null ||
+                store.showLanguageDialog ||
+                store.showSettingsDialog ||
+                store.showHelpDialog ||
+                store.showPolicyDialog ||
+                store.activeCallThreadName != null ||
+                store.rateSheetClass != null ||
+                store.canNavigateBack
+            )
+    ) {
+        when {
+            store.rateSheetClass != null -> store.rateSheetClass = null
+            store.selectedCourseModal != null -> store.selectedCourseModal = null
+            store.selectedArticleModal != null -> store.selectedArticleModal = null
+            store.activeCallThreadName != null -> store.activeCallThreadName = null
+            store.showLanguageDialog -> store.showLanguageDialog = false
+            store.showSettingsDialog -> store.showSettingsDialog = false
+            store.showHelpDialog -> store.showHelpDialog = false
+            store.showPolicyDialog -> store.showPolicyDialog = false
+            else -> store.navigateBack()
         }
     }
 
@@ -229,7 +248,8 @@ fun SkillCircleApp() {
         val imeBottomPx = WindowInsets.ime.getBottom(density)
         val imeBottomDp = with(density) { imeBottomPx.toDp() }
         val isKeyboardOpen = imeBottomPx > with(density) { 48.dp.roundToPx() }
-        val composeHazeState = if (!usesNativeAppleChrome) rememberHazeState() else null
+        // Avoid full-screen Haze offscreen capture on Android so low-end GPUs stay smooth at 60fps
+        val composeHazeState: HazeState? = null
 
         val showAnyNativeBar = (showUserTabBar || isAdminRoute) && !isKeyboardOpen && store.rateSheetClass == null
         val activeTabIdx = when {
@@ -253,7 +273,9 @@ fun SkillCircleApp() {
             )
         }
 
-        val canEdgeSwipeBack = previousRoute != null &&
+        // Edge-swipe back is strictly iOS-only; Android relies exclusively on system back navigation
+        val canEdgeSwipeBack = usesNativeAppleChrome &&
+            previousRoute != null &&
             !isPrimaryTabRoute(route) &&
             store.rateSheetClass == null
 
@@ -277,82 +299,88 @@ fun SkillCircleApp() {
         val edgeSlopPx = with(density) { 40.dp.toPx() }
         val minFlickVelocityPx = with(density) { 450.dp.toPx() }
 
+        val rootSwipeModifier = if (usesNativeAppleChrome) {
+            Modifier.pointerInput(route) {
+                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (isSettling || !currentCanSwipe || down.position.x > edgeSlopPx) {
+                        return@awaitEachGesture
+                    }
+
+                    var detectedRightSwipe = false
+                    val dragChange = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                        if (over > 0f) {
+                            detectedRightSwipe = true
+                            change.consume()
+                        }
+                    }
+                    if (dragChange == null || !detectedRightSwipe) return@awaitEachGesture
+
+                    val swipedRoute = route
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
+                    activeSwipeRoute = swipedRoute
+                    dragOffsetPx = dragChange.positionChange().x.coerceIn(0f, widthPx)
+
+                    val completedDrag = horizontalDrag(dragChange.id) { change ->
+                        val delta = change.positionChange().x
+                        change.consume()
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        dragOffsetPx = (dragOffsetPx + delta).coerceIn(0f, widthPx)
+                    }
+
+                    val velocityX = velocityTracker.calculateVelocity().x
+                    val startOffset = dragOffsetPx
+                    val shouldPop = completedDrag && (
+                        startOffset > widthPx * 0.25f ||
+                            (velocityX > minFlickVelocityPx && startOffset > edgeSlopPx)
+                        )
+
+                    isSettling = true
+                    scope.launch {
+                        if (shouldPop) {
+                            animate(
+                                initialValue = startOffset,
+                                targetValue = widthPx,
+                                initialVelocity = velocityX.coerceAtLeast(0f),
+                                animationSpec = tween(
+                                    durationMillis = 155,
+                                    easing = FastOutSlowInEasing
+                                )
+                            ) { value, _ ->
+                                dragOffsetPx = value
+                            }
+                            triggerSelectionHaptic()
+                            suppressPopFromRoute = swipedRoute
+                            store.navigateBack()
+                        } else {
+                            animate(
+                                initialValue = startOffset,
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ) { value, _ ->
+                                dragOffsetPx = value
+                            }
+                            activeSwipeRoute = null
+                            dragOffsetPx = 0f
+                            isSettling = false
+                        }
+                    }
+                }
+            }
+        } else {
+            Modifier
+        }
+
         CompositionLocalProvider(LocalHazeState provides composeHazeState) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(route) {
-                        val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            if (isSettling || !currentCanSwipe || down.position.x > edgeSlopPx) {
-                                return@awaitEachGesture
-                            }
-
-                            var detectedRightSwipe = false
-                            val dragChange = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                                if (over > 0f) {
-                                    detectedRightSwipe = true
-                                    change.consume()
-                                }
-                            }
-                            if (dragChange == null || !detectedRightSwipe) return@awaitEachGesture
-
-                            val swipedRoute = route
-                            val velocityTracker = VelocityTracker()
-                            velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
-                            activeSwipeRoute = swipedRoute
-                            dragOffsetPx = dragChange.positionChange().x.coerceIn(0f, widthPx)
-
-                            val completedDrag = horizontalDrag(dragChange.id) { change ->
-                                val delta = change.positionChange().x
-                                change.consume()
-                                velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                dragOffsetPx = (dragOffsetPx + delta).coerceIn(0f, widthPx)
-                            }
-
-                            val velocityX = velocityTracker.calculateVelocity().x
-                            val startOffset = dragOffsetPx
-                            val shouldPop = completedDrag && (
-                                startOffset > widthPx * 0.25f ||
-                                    (velocityX > minFlickVelocityPx && startOffset > edgeSlopPx)
-                                )
-
-                            isSettling = true
-                            scope.launch {
-                                if (shouldPop) {
-                                    animate(
-                                        initialValue = startOffset,
-                                        targetValue = widthPx,
-                                        initialVelocity = velocityX.coerceAtLeast(0f),
-                                        animationSpec = tween(
-                                            durationMillis = 155,
-                                            easing = FastOutSlowInEasing
-                                        )
-                                    ) { value, _ ->
-                                        dragOffsetPx = value
-                                    }
-                                    triggerSelectionHaptic()
-                                    suppressPopFromRoute = swipedRoute
-                                    store.navigateBack()
-                                } else {
-                                    animate(
-                                        initialValue = startOffset,
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        )
-                                    ) { value, _ ->
-                                        dragOffsetPx = value
-                                    }
-                                    activeSwipeRoute = null
-                                    dragOffsetPx = 0f
-                                    isSettling = false
-                                }
-                            }
-                        }
-                    }
+                    .then(rootSwipeModifier)
             ) {
                 val containerWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
                 val isSwipingThisRoute = activeSwipeRoute == route && previousRoute != null && dragOffsetPx > 0.5f
@@ -413,6 +441,23 @@ fun SkillCircleApp() {
                         transitionSpec = {
                             if (suppressPopFromRoute != null && initialState == suppressPopFromRoute) {
                                 EnterTransition.None togetherWith ExitTransition.None
+                            } else if (!usesNativeAppleChrome) {
+                                // Lightweight single-pass transitions for smooth low-end Android performance
+                                when (store.navTransitionKind) {
+                                    NavTransitionKind.TAB, NavTransitionKind.REPLACE ->
+                                        fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                                    NavTransitionKind.PUSH ->
+                                        (slideInHorizontally(
+                                            animationSpec = tween(175, easing = FastOutSlowInEasing),
+                                            initialOffsetX = { full -> full / 5 }
+                                        ) + fadeIn(tween(130))) togetherWith fadeOut(tween(110))
+                                    NavTransitionKind.POP ->
+                                        fadeIn(tween(130)) togetherWith
+                                            (slideOutHorizontally(
+                                                animationSpec = tween(175, easing = FastOutSlowInEasing),
+                                                targetOffsetX = { full -> full / 4 }
+                                            ) + fadeOut(tween(120)))
+                                }
                             } else when (store.navTransitionKind) {
                                 NavTransitionKind.TAB -> {
                                     val dir = store.tabSlideDirection

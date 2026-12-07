@@ -1,9 +1,14 @@
 package com.skillcircle.backend
 
+import com.skillcircle.model.normalizeUsername
+import com.skillcircle.platform.AppStorage
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
+import io.github.jan.supabase.auth.SessionManager
 import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.auth.exception.NoSessionFoundException
 import io.github.jan.supabase.auth.providers.builtin.Email
+import io.github.jan.supabase.auth.user.UserSession
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.postgrest
@@ -14,7 +19,13 @@ import io.github.jan.supabase.realtime.postgresChangeFlow
 import io.github.jan.supabase.realtime.realtime
 import io.github.jan.supabase.storage.Storage
 import io.github.jan.supabase.storage.storage
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 enum class BackendStatus(val label: String) {
@@ -44,6 +55,59 @@ data class RemoteSnapshot(
     val historyLogs: List<HistoryLogRow> = emptyList()
 )
 
+private val backendJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+/**
+ * Persistent Supabase Auth session store backed by platform AppStorage
+ * (SharedPreferences / NSUserDefaults / localStorage) so users stay logged in across restarts.
+ */
+internal object AppStorageSessionManager : SessionManager {
+    private const val SESSION_STORAGE_KEY = "sb_auth_session_v1"
+
+    override suspend fun saveSession(session: UserSession) {
+        runCatching {
+            val encoded = backendJson.encodeToString(UserSession.serializer(), session)
+            AppStorage.putString(SESSION_STORAGE_KEY, encoded)
+            val uid = session.user?.id
+            if (!uid.isNullOrBlank()) {
+                AppStorage.putString("cached_uid", uid)
+            }
+        }
+    }
+
+    override suspend fun loadSession(): UserSession =
+        loadStoredSessionSync() ?: throw NoSessionFoundException()
+
+    override suspend fun loadSessionOrNull(): UserSession? = loadStoredSessionSync()
+
+    override suspend fun deleteSession() {
+        AppStorage.putString(SESSION_STORAGE_KEY, "")
+    }
+
+    fun loadStoredSessionSync(): UserSession? {
+        val raw = AppStorage.getString(SESSION_STORAGE_KEY, "")
+        if (raw.isBlank()) return null
+        return runCatching {
+            backendJson.decodeFromString(UserSession.serializer(), raw)
+        }.getOrNull()
+    }
+
+    fun persistedUserId(): String? {
+        val fromSession = loadStoredSessionSync()?.user?.id
+        if (!fromSession.isNullOrBlank()) return fromSession
+        return AppStorage.getString("cached_uid", "").ifBlank { null }
+    }
+
+    fun clearAllAuthCache() {
+        AppStorage.putString(SESSION_STORAGE_KEY, "")
+        AppStorage.putString("cached_uid", "")
+        AppStorage.putString("cached_profile_json", "")
+    }
+}
+
 class SupabaseBackend {
     private var client: SupabaseClient? = null
     private var activeUrl: String = ""
@@ -62,7 +126,12 @@ class SupabaseBackend {
             supabaseUrl = url,
             supabaseKey = key
         ) {
-            install(Auth)
+            install(Auth) {
+                sessionManager = AppStorageSessionManager
+                autoLoadFromStorage = true
+                autoSaveToStorage = true
+                alwaysAutoRefresh = true
+            }
             install(Postgrest)
             install(Realtime)
             install(Storage)
@@ -79,10 +148,61 @@ class SupabaseBackend {
         activeKey = ""
     }
 
+    fun hasPersistedSession(): Boolean =
+        AppStorage.getBoolean("logged_in", false) || AppStorageSessionManager.persistedUserId() != null
+
+    fun persistedUserId(): String? = AppStorageSessionManager.persistedUserId()
+
+    fun cacheProfile(row: ProfileRow) {
+        runCatching {
+            AppStorage.putString("cached_profile_json", backendJson.encodeToString(ProfileRow.serializer(), row))
+        }
+    }
+
+    fun loadCachedProfile(expectedUid: String? = null): ProfileRow? {
+        val raw = AppStorage.getString("cached_profile_json", "")
+        if (raw.isBlank()) return null
+        val row = runCatching { backendJson.decodeFromString(ProfileRow.serializer(), raw) }.getOrNull()
+        return if (row != null && (expectedUid == null || row.id == expectedUid)) row else null
+    }
+
     suspend fun currentUserId(): String? {
         val c = ensureClient()
-        c.auth.awaitInitialization()
-        return c.auth.currentUserOrNull()?.id
+        // Never block app launch forever waiting on an expired token network refresh
+        withTimeoutOrNull(4500L) {
+            runCatching { c.auth.awaitInitialization() }
+        }
+        val activeId = c.auth.currentUserOrNull()?.id ?: c.auth.currentSessionOrNull()?.user?.id
+        if (!activeId.isNullOrBlank()) {
+            AppStorage.putString("cached_uid", activeId)
+            return activeId
+        }
+        return if (AppStorage.getBoolean("logged_in", false)) {
+            AppStorageSessionManager.persistedUserId()
+        } else {
+            AppStorageSessionManager.loadStoredSessionSync()?.user?.id
+        }
+    }
+
+    fun currentAuthMetadataUsername(): String {
+        val meta = runCatching { ensureClient().auth.currentUserOrNull()?.userMetadata }.getOrNull()
+        val raw = meta?.get("username")?.jsonPrimitive?.contentOrNull.orEmpty()
+        return normalizeUsername(raw)
+    }
+
+    suspend fun updateAuthUserMetadata(
+        firstName: String? = null,
+        lastName: String? = null,
+        username: String? = null
+    ): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.auth.updateUser {
+            data {
+                if (firstName != null) put("first_name", firstName.trim())
+                if (lastName != null) put("last_name", lastName.trim())
+                if (username != null) put("username", normalizeUsername(username))
+            }
+        }
     }
 
     suspend fun signIn(emailInput: String, passwordInput: String): Result<String> = runCatching {
@@ -91,26 +211,37 @@ class SupabaseBackend {
             email = emailInput.trim()
             password = passwordInput
         }
-        c.auth.currentUserOrNull()?.id ?: error("Signed in, but user session ID is unavailable")
+        val uid = c.auth.currentUserOrNull()?.id ?: c.auth.currentSessionOrNull()?.user?.id
+            ?: error("Signed in, but user session ID is unavailable")
+        AppStorage.putString("cached_uid", uid)
+        uid
     }
 
     suspend fun signUp(
         emailInput: String,
         passwordInput: String,
         firstName: String,
-        lastName: String
+        lastName: String,
+        username: String
     ): Result<SignUpOutcome> = runCatching {
         val c = ensureClient()
         val cleanedEmail = emailInput.trim()
+        val cleanedUsername = normalizeUsername(username)
         val createdUser = c.auth.signUpWith(Email) {
             email = cleanedEmail
             password = passwordInput
             data = buildJsonObject {
                 put("first_name", firstName.trim())
                 put("last_name", lastName.trim())
+                if (cleanedUsername.isNotBlank()) {
+                    put("username", cleanedUsername)
+                }
             }
         }
-        val sessionUid = c.auth.currentUserOrNull()?.id
+        val sessionUid = c.auth.currentUserOrNull()?.id ?: c.auth.currentSessionOrNull()?.user?.id
+        if (!sessionUid.isNullOrBlank()) {
+            AppStorage.putString("cached_uid", sessionUid)
+        }
         SignUpOutcome(
             userId = sessionUid ?: createdUser?.id,
             hasActiveSession = sessionUid != null,
@@ -124,6 +255,7 @@ class SupabaseBackend {
     }
 
     suspend fun signOut(): Result<Unit> = runCatching {
+        AppStorageSessionManager.clearAllAuthCache()
         val c = ensureClient()
         c.auth.signOut()
     }
@@ -190,8 +322,47 @@ class SupabaseBackend {
     }
 
     suspend fun upsertProfile(row: ProfileRow): Result<Unit> = runCatching {
+        cacheProfile(row)
         val c = ensureClient()
-        c.postgrest["profiles"].upsert(row)
+        runCatching {
+            c.postgrest["profiles"].upsert(row)
+        }.recoverCatching { err ->
+            val msg = err.message.orEmpty()
+            if (msg.contains("username", ignoreCase = true) &&
+                (msg.contains("PGRST204") || msg.contains("column", ignoreCase = true) || msg.contains("42703"))
+            ) {
+                val legacyPayload: JsonObject = buildJsonObject {
+                    backendJson.encodeToJsonElement(ProfileRow.serializer(), row).jsonObject.forEach { (k, v) ->
+                        if (k != "username") put(k, v)
+                    }
+                }
+                c.postgrest["profiles"].upsert(legacyPayload)
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+    }
+
+    suspend fun searchMembers(query: String): List<MemberDirectoryRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        val cleaned = query.trim().removePrefix("@")
+        val viaRpc = runCatching {
+            c.postgrest.rpc(
+                "search_members",
+                buildJsonObject { put("search_query", cleaned) }
+            ).decodeList<MemberDirectoryRow>()
+        }.getOrNull()
+        if (viaRpc != null) return viaRpc
+
+        return runCatching {
+            c.postgrest["profiles"].select().decodeList<MemberDirectoryRow>().filter { member ->
+                cleaned.isEmpty() ||
+                    member.username.contains(cleaned, ignoreCase = true) ||
+                    "${member.firstName} ${member.lastName}".contains(cleaned, ignoreCase = true) ||
+                    member.occupation.contains(cleaned, ignoreCase = true) ||
+                    member.skillOwned.contains(cleaned, ignoreCase = true)
+            }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun uploadAvatar(userId: String, slot: Int, bytes: ByteArray): Result<String> = runCatching {
@@ -282,6 +453,13 @@ class SupabaseBackend {
     suspend fun insertHistoryLog(row: HistoryLogRow): Result<Unit> = runCatching {
         val c = ensureClient()
         c.postgrest["history_logs"].upsert(row)
+    }
+
+    suspend fun deleteHistoryLog(historyId: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["history_logs"].delete {
+            filter { eq("id", historyId) }
+        }
     }
 
     suspend fun subscribeToMessages(onChange: suspend (PostgresAction) -> Unit) {

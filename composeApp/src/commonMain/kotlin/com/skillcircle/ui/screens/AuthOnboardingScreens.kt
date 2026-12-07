@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.isValidUsername
+import com.skillcircle.model.normalizeUsername
 import com.skillcircle.platform.rememberPhotoPicker
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -87,7 +89,7 @@ import org.jetbrains.compose.resources.painterResource
 @Composable
 fun SplashScreen(store: SkillCircleStore) {
     LaunchedEffect(Unit) {
-        delay(1500)
+        delay(1100)
         store.finishSplash()
     }
 
@@ -105,7 +107,7 @@ fun SplashScreen(store: SkillCircleStore) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clickable { store.finishSplash() }
+            .clickable { store.finishSplash(fromTap = true) }
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -525,6 +527,7 @@ fun LoginScreen(store: SkillCircleStore) {
 fun CreateAccountScreen(store: SkillCircleStore) {
     var firstName by remember { mutableStateOf("") }
     var lastName by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -578,6 +581,30 @@ fun CreateAccountScreen(store: SkillCircleStore) {
             }
             Spacer(Modifier.height(12.dp))
             GlassTextField(
+                value = username,
+                onValueChange = { raw ->
+                    username = raw.replace(" ", "").removePrefix("@").lowercase()
+                },
+                placeholder = "Username * (e.g. aarav_dev)",
+                leading = {
+                    Text(
+                        text = "@",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Secondary
+                    )
+                }
+            )
+            if (username.isNotBlank() && !isValidUsername(username)) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Use 3-24 characters: a-z, 0-9, _ or .",
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Accent
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            GlassTextField(
                 value = phone,
                 onValueChange = { phone = it },
                 placeholder = "Phone (optional)"
@@ -609,10 +636,16 @@ fun CreateAccountScreen(store: SkillCircleStore) {
             PrimaryButton(
                 text = if (store.isAuthBusy) "Creating account..." else "Continue",
                 onClick = {
-                    if (firstName.isBlank() || email.isBlank() || password.length < 6) {
-                        store.showToast("Enter first name, valid email, and 6+ character password")
-                    } else {
-                        store.beginRegistration(firstName, lastName, phone, email, password)
+                    when {
+                        firstName.isBlank() || email.isBlank() || password.length < 6 -> {
+                            store.showToast("Enter first name, valid email, and 6+ character password")
+                        }
+                        !isValidUsername(username) -> {
+                            store.showToast("Choose a valid username (3-24 chars: a-z, 0-9, _ or .)")
+                        }
+                        else -> {
+                            store.beginRegistration(firstName, lastName, username, phone, email, password)
+                        }
                     }
                 },
                 enabled = !store.isAuthBusy,
@@ -962,6 +995,7 @@ fun PersonalBioScreen(store: SkillCircleStore, fromAccount: Boolean) {
     val profile = store.userProfile
     var firstName by remember { mutableStateOf(profile.firstName) }
     var lastName by remember { mutableStateOf(profile.lastName) }
+    var username by remember { mutableStateOf(profile.username) }
     var location by remember { mutableStateOf(profile.location) }
     var bio by remember { mutableStateOf(profile.description) }
 
@@ -989,6 +1023,30 @@ fun PersonalBioScreen(store: SkillCircleStore, fromAccount: Boolean) {
             Spacer(Modifier.height(12.dp))
             GlassTextField(value = lastName, onValueChange = { lastName = it }, placeholder = "Last name")
             Spacer(Modifier.height(12.dp))
+            GlassTextField(
+                value = username,
+                onValueChange = { raw ->
+                    username = raw.replace(" ", "").removePrefix("@").lowercase()
+                },
+                placeholder = if (profile.username.isBlank()) "Add a username * (e.g. aarav_dev)" else "Username",
+                leading = {
+                    Text(
+                        text = "@",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Secondary
+                    )
+                }
+            )
+            if (username.isNotBlank() && !isValidUsername(username)) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Use 3-24 characters: a-z, 0-9, _ or .",
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Accent
+                )
+            }
+            Spacer(Modifier.height(12.dp))
             GlassTextField(value = location, onValueChange = { location = it }, placeholder = "City / Neighborhood (e.g. Belagavi)")
             Spacer(Modifier.height(12.dp))
             GlassTextField(
@@ -1002,10 +1060,16 @@ fun PersonalBioScreen(store: SkillCircleStore, fromAccount: Boolean) {
             PrimaryButton(
                 text = if (fromAccount) "Save profile" else "Continue",
                 onClick = {
+                    val cleanUsername = normalizeUsername(username)
+                    if (cleanUsername.isNotBlank() && !isValidUsername(cleanUsername)) {
+                        store.showToast("Username must be 3-24 chars (a-z, 0-9, _ or .)")
+                        return@PrimaryButton
+                    }
                     store.updateProfile {
                         copy(
                             firstName = firstName.trim(),
                             lastName = lastName.trim(),
+                            username = cleanUsername.ifBlank { this.username },
                             location = location.trim(),
                             description = bio.trim()
                         )

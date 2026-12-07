@@ -59,6 +59,7 @@ actual object AppStorage {
 
     actual fun putString(key: String, value: String) {
         defaults.setObject(value, forKey = key)
+        defaults.synchronize()
     }
 
     actual fun getBoolean(key: String, default: Boolean): Boolean =
@@ -66,6 +67,7 @@ actual object AppStorage {
 
     actual fun putBoolean(key: String, value: Boolean) {
         defaults.setBool(value, forKey = key)
+        defaults.synchronize()
     }
 
     actual fun getInt(key: String, default: Int): Int =
@@ -73,6 +75,7 @@ actual object AppStorage {
 
     actual fun putInt(key: String, value: Int) {
         defaults.setInteger(value.toLong(), forKey = key)
+        defaults.synchronize()
     }
 
     actual fun clearAll() {

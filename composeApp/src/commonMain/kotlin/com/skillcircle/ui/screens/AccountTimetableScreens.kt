@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +60,9 @@ import com.skillcircle.model.AppRoute
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.UiNotification
+import com.skillcircle.model.isCreditEarnedStatus
+import com.skillcircle.model.isCreditSpentStatus
+import com.skillcircle.model.isValidUsername
 import com.skillcircle.platform.usesNativeAppleChrome
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -226,8 +230,7 @@ fun TimeTableScreen(
         }
 
         // Timeline Class Rows
-        items(dayClasses.size) { index ->
-            val cls = dayClasses[index]
+        itemsIndexed(dayClasses, key = { _, cls -> cls.id }) { index, cls ->
             val kind = when (index % 3) {
                 0 -> "Teaching"
                 1 -> "Learning"
@@ -521,12 +524,8 @@ fun WalletScreen(
     val filteredHistory = remember(filterTab, store.historyItems.toList()) {
         val base = store.historyItems.toList()
         when (filterTab) {
-            "Earned" -> base.filter {
-                it.statusLabel.equals("Earned", true) || it.statusLabel.equals("Completed", true)
-            }
-            "Spent" -> base.filter {
-                it.statusLabel.equals("Sent", true) || it.statusLabel.equals("Spent", true) || it.statusLabel.equals("Accepted", true)
-            }
+            "Earned" -> base.filter { isCreditEarnedStatus(it.statusLabel) }
+            "Spent" -> base.filter { isCreditSpentStatus(it.statusLabel) }
             else -> base
         }
     }
@@ -662,20 +661,25 @@ fun WalletScreen(
                 ) {
                     Column {
                         filteredHistory.forEachIndexed { idx, item ->
-                            val isEarned = item.statusLabel.equals("Earned", true) ||
-                                item.statusLabel.equals("Completed", true) ||
-                                item.statusLabel.equals("Active", true)
+                            val isEarned = isCreditEarnedStatus(item.statusLabel)
+                            val isSpent = isCreditSpentStatus(item.statusLabel)
                             WalletHistoryRow(
                                 isCredit = isEarned,
+                                isSpent = isSpent,
                                 title = item.title,
                                 subtitle = "${item.subtitle} · ${item.dateLabel}",
-                                amountText = if (isEarned) "+1" else "-1"
+                                amountText = when {
+                                    isEarned -> "+1"
+                                    isSpent -> "-1"
+                                    else -> item.statusLabel
+                                }
                             )
                             HorizontalDivider(color = SkillCircleColors.Hairline)
                         }
                         if (filterTab != "Spent") {
                             WalletHistoryRow(
                                 isCredit = true,
+                                isSpent = false,
                                 title = "Starter credits",
                                 subtitle = "Welcome to SkillCircle",
                                 amountText = "+${store.starterCredits}"
@@ -691,6 +695,7 @@ fun WalletScreen(
 @Composable
 private fun WalletHistoryRow(
     isCredit: Boolean,
+    isSpent: Boolean,
     title: String,
     subtitle: String,
     amountText: String
@@ -705,7 +710,13 @@ private fun WalletHistoryRow(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(if (isCredit) SkillCircleColors.TagMintBg else SkillCircleColors.TagPeachBg),
+                .background(
+                    when {
+                        isCredit -> SkillCircleColors.TagMintBg
+                        isSpent -> SkillCircleColors.TagPeachBg
+                        else -> SkillCircleColors.TagBlueBg
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             if (isCredit) {
@@ -736,9 +747,13 @@ private fun WalletHistoryRow(
         Spacer(Modifier.width(8.dp))
         Text(
             text = amountText,
-            fontSize = 16.sp,
+            fontSize = if (isCredit || isSpent) 16.sp else 12.sp,
             fontWeight = FontWeight.Bold,
-            color = if (isCredit) SkillCircleColors.Success else SkillCircleColors.Accent
+            color = when {
+                isCredit -> SkillCircleColors.Success
+                isSpent -> SkillCircleColors.Accent
+                else -> SkillCircleColors.Secondary
+            }
         )
     }
 }
@@ -993,6 +1008,17 @@ fun AccountScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (store.userProfile.username.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "@${store.userProfile.username}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Spacer(Modifier.height(3.dp))
                         Text(
                             text = skillsSummary,
@@ -1003,6 +1029,61 @@ fun AccountScreen(
                         )
                     }
                     ChevronRightIcon(tint = SkillCircleColors.Secondary, size = 18.dp)
+                }
+            }
+        }
+
+        // Prompt already-created accounts without a username to set one quickly
+        if (store.userProfile.username.isBlank()) {
+            item(key = "add_username_prompt") {
+                var usernameDraft by remember { mutableStateOf("") }
+                GlassCard(
+                    cornerRadius = 24.dp,
+                    strong = true,
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Add your username",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Text(
+                            text = "Pick a unique @username so people can find your profile quickly in Explore.",
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                        GlassTextField(
+                            value = usernameDraft,
+                            onValueChange = { raw ->
+                                usernameDraft = raw.replace(" ", "").removePrefix("@").lowercase()
+                            },
+                            placeholder = "Username (e.g. aarav_dev)",
+                            leading = {
+                                Text(
+                                    text = "@",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SkillCircleColors.Secondary
+                                )
+                            }
+                        )
+                        if (usernameDraft.isNotBlank() && !isValidUsername(usernameDraft)) {
+                            Text(
+                                text = "Use 3-24 characters: a-z, 0-9, _ or .",
+                                fontSize = 12.sp,
+                                color = SkillCircleColors.Accent
+                            )
+                        }
+                        PrimaryButton(
+                            text = "Save username",
+                            height = 44.dp,
+                            fontSize = 14,
+                            onClick = { store.updateUsername(usernameDraft) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
