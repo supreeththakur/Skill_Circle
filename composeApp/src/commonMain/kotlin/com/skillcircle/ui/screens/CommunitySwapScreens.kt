@@ -50,6 +50,9 @@ import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.WorkshopItem
+import com.skillcircle.model.resolveSwapDisplayTime
+import com.skillcircle.platform.currentTimezoneLabel
+import com.skillcircle.platform.epochMillisToLocalDateTime
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.ui.components.GlassAvatar
@@ -595,12 +598,25 @@ private fun parseSwapDetails(
     fallbackTeach: String,
     fallbackLearn: String
 ): Triple<String, String, String> {
-    if (entry.teachSkill.isNotBlank() || entry.learnSkill.isNotBlank() || entry.proposedTime.isNotBlank() || entry.mode.isNotBlank()) {
+    val viewerTimezone = currentTimezoneLabel()
+    val effectiveIso = entry.counterProposedStartAt
+        ?.takeIf { entry.status == SwapStatus.COUNTER_PROPOSED && it.isNotBlank() }
+        ?: entry.proposedStartAt
+    val effectiveFallbackLabel = entry.counterProposedTime
+        ?.takeIf { entry.status == SwapStatus.COUNTER_PROPOSED && it.isNotBlank() }
+        ?: entry.proposedTime
+    val localizedTime = resolveSwapDisplayTime(
+        proposedStartAt = effectiveIso,
+        fallbackProposedTime = effectiveFallbackLabel,
+        timezoneLabel = viewerTimezone,
+        toLocalDateTime = ::epochMillisToLocalDateTime
+    )
+    if (entry.teachSkill.isNotBlank() || entry.learnSkill.isNotBlank() || localizedTime.isNotBlank() || entry.mode.isNotBlank()) {
         val rawTeach = entry.teachSkill.ifBlank { fallbackTeach }
         val rawLearn = entry.learnSkill.ifBlank { fallbackLearn }
         val youTeach = if (entry.isSentByMe) rawTeach else rawLearn
         val youLearn = if (entry.isSentByMe) rawLearn else rawTeach
-        val timeText = listOf(entry.proposedTime.trim(), entry.mode.trim())
+        val timeText = listOf(localizedTime.trim(), entry.mode.trim())
             .filter { it.isNotEmpty() }
             .joinToString(" • ")
             .ifBlank { "Proposed time pending" }

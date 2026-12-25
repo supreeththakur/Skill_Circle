@@ -32,9 +32,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -67,7 +69,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.UserProfile
+import com.skillcircle.model.formatLocalSlotLabel
+import com.skillcircle.model.formatTime12
+import com.skillcircle.model.validateFutureDateTime
+import com.skillcircle.platform.currentLocalDate
+import com.skillcircle.platform.currentTimeMinutesOfDay
+import com.skillcircle.platform.currentTimezoneLabel
 import com.skillcircle.platform.triggerSelectionHaptic
 import com.skillcircle.platform.usesNativeAppleChrome
 import com.skillcircle.theme.SkillCircleColors
@@ -1055,6 +1064,7 @@ fun SkillCircleCalendarCard(
     highlightedDays: Set<Int> = emptySet(),
     showYearInTitle: Boolean = false,
     mondayFirst: Boolean = true,
+    minDate: CalendarDate? = null,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onDayClick: (Int) -> Unit,
@@ -1065,6 +1075,9 @@ fun SkillCircleCalendarCard(
         "July", "August", "September", "October", "November", "December"
     )
     val safeMonth = monthIndex.coerceIn(0, 11)
+    val canGoPrevious = minDate == null ||
+        year > minDate.year ||
+        (year == minDate.year && safeMonth > (minDate.month - 1))
     val daysInMonth = daysInMonth(year, safeMonth)
     val prevMonthIdx = if (safeMonth == 0) 11 else safeMonth - 1
     val prevYear = if (safeMonth == 0) year - 1 else year
@@ -1091,8 +1104,13 @@ fun SkillCircleCalendarCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GlassIconButton(onClick = onPreviousMonth, size = 34.dp) {
-                ChevronBackIcon(size = 18.dp)
+            Box(modifier = Modifier.graphicsLayer { alpha = if (canGoPrevious) 1f else 0.35f }) {
+                GlassIconButton(
+                    onClick = { if (canGoPrevious) onPreviousMonth() },
+                    size = 34.dp
+                ) {
+                    ChevronBackIcon(size = 18.dp)
+                }
             }
             Text(
                 text = if (showYearInTitle) "${monthNames[safeMonth]} $year" else monthNames[safeMonth],
@@ -1124,7 +1142,10 @@ fun SkillCircleCalendarCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 week.forEach { (dayNum, inCurrentMonth) ->
-                    val isSelected = inCurrentMonth && dayNum == selectedDay
+                    val isBeforeMin = inCurrentMonth && minDate != null &&
+                        CalendarDate(year, safeMonth + 1, dayNum) < minDate
+                    val isClickable = inCurrentMonth && !isBeforeMin
+                    val isSelected = isClickable && dayNum == selectedDay
                     val hasClass = inCurrentMonth && dayNum in highlightedDays
                     Box(
                         modifier = Modifier.weight(1f).height(38.dp),
@@ -1136,7 +1157,7 @@ fun SkillCircleCalendarCard(
                                     .size(32.dp)
                                     .clip(CircleShape)
                                     .background(if (isSelected) SkillCircleColors.Ink else Color.Transparent)
-                                    .clickable(enabled = inCurrentMonth) { onDayClick(dayNum) },
+                                    .clickable(enabled = isClickable) { onDayClick(dayNum) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -1145,7 +1166,7 @@ fun SkillCircleCalendarCard(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = when {
                                         isSelected -> Color.White
-                                        inCurrentMonth -> SkillCircleColors.Ink
+                                        isClickable -> SkillCircleColors.Ink
                                         else -> SkillCircleColors.Faint
                                     }
                                 )
@@ -1164,6 +1185,210 @@ fun SkillCircleCalendarCard(
             }
         }
     }
+}
+
+@Composable
+fun SkillCircleTimePickerControls(
+    hour24: Int,
+    minute: Int,
+    onTimeChange: (hour24: Int, minute: Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isPm = hour24 >= 12
+    val hour12 = when {
+        hour24 == 0 -> 12
+        hour24 > 12 -> hour24 - 12
+        else -> hour24
+    }
+    fun setHour12(newHour12: Int, pm: Boolean) {
+        val normalized = newHour12.coerceIn(1, 12)
+        val newHour24 = when {
+            pm && normalized == 12 -> 12
+            pm -> normalized + 12
+            normalized == 12 -> 0
+            else -> normalized
+        }
+        onTimeChange(newHour24, minute)
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GlassIconButton(
+                    onClick = { setHour12(if (hour12 <= 1) 12 else hour12 - 1, isPm) },
+                    size = 34.dp
+                ) {
+                    Text("−", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                }
+                Text(
+                    text = formatTime12(hour24, minute),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SkillCircleColors.Ink,
+                    modifier = Modifier.width(86.dp),
+                    textAlign = TextAlign.Center
+                )
+                GlassIconButton(
+                    onClick = { setHour12(if (hour12 >= 12) 1 else hour12 + 1, isPm) },
+                    size = 34.dp
+                ) {
+                    Text("+", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                GlassChip(
+                    label = "AM",
+                    selected = !isPm,
+                    onClick = { setHour12(hour12, pm = false) }
+                )
+                GlassChip(
+                    label = "PM",
+                    selected = isPm,
+                    onClick = { setHour12(hour12, pm = true) }
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0, 15, 30, 45).forEach { m ->
+                val label = if (m < 10) ":0$m" else ":$m"
+                GlassChip(
+                    label = label,
+                    selected = minute == m,
+                    onClick = { onTimeChange(hour24, m) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SkillCircleDateTimePickerDialog(
+    initialDate: CalendarDate,
+    initialHour24: Int,
+    initialMinute: Int,
+    title: String = "Choose date & time",
+    timezoneLabel: String = currentTimezoneLabel(),
+    onConfirm: (date: CalendarDate, hour24: Int, minute: Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val today = remember { currentLocalDate() }
+    val safeInitialDate = if (initialDate.isValid() && initialDate >= today) initialDate else today.plusDays(1)
+    var displayMonthIdx by remember { mutableStateOf(safeInitialDate.month - 1) }
+    var displayYear by remember { mutableStateOf(safeInitialDate.year) }
+    var selectedDate by remember { mutableStateOf(safeInitialDate) }
+    var selectedHour24 by remember { mutableStateOf(initialHour24.coerceIn(0, 23)) }
+    var selectedMinute by remember { mutableStateOf(initialMinute.coerceIn(0, 59)) }
+
+    val nowMinutes = currentTimeMinutesOfDay()
+    val validationError = validateFutureDateTime(
+        date = selectedDate,
+        hour24 = selectedHour24,
+        minute = selectedMinute,
+        today = today,
+        nowMinutesOfDay = nowMinutes
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = SkillCircleColors.Ink)
+                Text(
+                    text = formatLocalSlotLabel(selectedDate, selectedHour24, selectedMinute, timezoneLabel),
+                    fontSize = 13.sp,
+                    color = SkillCircleColors.Secondary
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SkillCircleCalendarCard(
+                    monthIndex = displayMonthIdx,
+                    year = displayYear,
+                    selectedDay = if (selectedDate.year == displayYear && selectedDate.month - 1 == displayMonthIdx) {
+                        selectedDate.dayOfMonth
+                    } else {
+                        -1
+                    },
+                    showYearInTitle = true,
+                    minDate = today,
+                    onPreviousMonth = {
+                        if (displayMonthIdx == 0) {
+                            displayMonthIdx = 11
+                            displayYear -= 1
+                        } else {
+                            displayMonthIdx -= 1
+                        }
+                    },
+                    onNextMonth = {
+                        if (displayMonthIdx == 11) {
+                            displayMonthIdx = 0
+                            displayYear += 1
+                        } else {
+                            displayMonthIdx += 1
+                        }
+                    },
+                    onDayClick = { day ->
+                        selectedDate = CalendarDate(displayYear, displayMonthIdx + 1, day)
+                    }
+                )
+                Text(
+                    text = "Time ($timezoneLabel)",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkillCircleColors.Secondary
+                )
+                SkillCircleTimePickerControls(
+                    hour24 = selectedHour24,
+                    minute = selectedMinute,
+                    onTimeChange = { h, m ->
+                        selectedHour24 = h
+                        selectedMinute = m
+                    }
+                )
+                if (validationError != null) {
+                    Text(
+                        text = validationError,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Accent
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = "Confirm",
+                height = 42.dp,
+                fontSize = 14,
+                enabled = validationError == null,
+                onClick = { onConfirm(selectedDate, selectedHour24, selectedMinute) },
+                modifier = Modifier.width(116.dp)
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SkillCircleColors.Secondary)
+            }
+        }
+    )
 }
 
 private fun isLeapYear(year: Int): Boolean =

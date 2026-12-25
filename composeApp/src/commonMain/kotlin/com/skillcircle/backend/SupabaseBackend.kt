@@ -763,33 +763,68 @@ class SupabaseBackend {
             c.postgrest["swap_requests"].upsert(payload)
         }.recoverCatching { err ->
             if (isMissingColumnError(err)) {
-                val intermediatePayload = encodeWithoutNulls(
+                val noTimestampPayload = encodeWithoutNulls(
                     fullJson,
-                    dropKeys = setOf("sender_id", "teach_skill", "learn_skill", "proposed_time", "mode", "message")
+                    dropKeys = setOf(
+                        "proposed_start_at",
+                        "expires_at",
+                        "counter_proposed_time",
+                        "counter_proposed_start_at",
+                        "counter_message"
+                    )
                 )
                 runCatching {
-                    c.postgrest["swap_requests"].upsert(intermediatePayload)
-                }.recoverCatching { legacyErr ->
-                    if (isMissingColumnError(legacyErr)) {
-                        val legacyPayload = encodeWithoutNulls(
+                    c.postgrest["swap_requests"].upsert(noTimestampPayload)
+                }.recoverCatching { missingMidErr ->
+                    if (isMissingColumnError(missingMidErr)) {
+                        val intermediatePayload = encodeWithoutNulls(
                             fullJson,
                             dropKeys = setOf(
                                 "sender_id",
-                                "recipient_id",
-                                "sender_name",
-                                "recipient_name",
                                 "teach_skill",
                                 "learn_skill",
                                 "proposed_time",
                                 "mode",
                                 "message",
-                                "created_at",
-                                "updated_at"
+                                "proposed_start_at",
+                                "expires_at",
+                                "counter_proposed_time",
+                                "counter_proposed_start_at",
+                                "counter_message"
                             )
                         )
-                        c.postgrest["swap_requests"].upsert(legacyPayload)
+                        runCatching {
+                            c.postgrest["swap_requests"].upsert(intermediatePayload)
+                        }.recoverCatching { legacyErr ->
+                            if (isMissingColumnError(legacyErr)) {
+                                val legacyPayload = encodeWithoutNulls(
+                                    fullJson,
+                                    dropKeys = setOf(
+                                        "sender_id",
+                                        "recipient_id",
+                                        "sender_name",
+                                        "recipient_name",
+                                        "teach_skill",
+                                        "learn_skill",
+                                        "proposed_time",
+                                        "mode",
+                                        "message",
+                                        "proposed_start_at",
+                                        "expires_at",
+                                        "counter_proposed_time",
+                                        "counter_proposed_start_at",
+                                        "counter_message",
+                                        "created_at",
+                                        "updated_at"
+                                    )
+                                )
+                                c.postgrest["swap_requests"].upsert(legacyPayload)
+                            } else {
+                                throw legacyErr
+                            }
+                        }.getOrThrow()
                     } else {
-                        throw legacyErr
+                        throw missingMidErr
                     }
                 }.getOrThrow()
             } else {

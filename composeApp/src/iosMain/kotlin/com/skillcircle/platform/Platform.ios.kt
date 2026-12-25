@@ -21,10 +21,12 @@ import platform.Foundation.NSCalendarUnitWeekday
 import platform.Foundation.NSCalendarUnitYear
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
+import platform.Foundation.NSDateComponents
 import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSTimeZone
 import platform.Foundation.NSURL
 import platform.Foundation.NSUserDefaults
+import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.Foundation.getBytes
 import platform.Foundation.localTimeZone
 import platform.Foundation.timeIntervalSince1970
@@ -549,6 +551,36 @@ actual fun currentTimeMinutesOfDay(): Int {
 }
 
 actual fun currentTimezoneLabel(): String = NSTimeZone.localTimeZone.name
+
+actual fun localDateTimeToEpochMillis(date: CalendarDate, hour: Int, minute: Int): Long {
+    val cal = NSCalendar.currentCalendar
+    val comps = NSDateComponents().apply {
+        year = date.year.toLong()
+        month = date.month.toLong()
+        day = date.dayOfMonth.toLong()
+        this.hour = hour.coerceIn(0, 23).toLong()
+        this.minute = minute.coerceIn(0, 59).toLong()
+        second = 0L
+    }
+    val nsDate = cal.dateFromComponents(comps) ?: NSDate()
+    return (nsDate.timeIntervalSince1970 * 1000.0).toLong()
+}
+
+actual fun epochMillisToLocalDateTime(epochMillis: Long): Pair<CalendarDate, Int> {
+    val cal = NSCalendar.currentCalendar
+    val nsDate = NSDate.dateWithTimeIntervalSince1970(epochMillis.toDouble() / 1000.0)
+    val comps = cal.components(
+        NSCalendarUnitYear or NSCalendarUnitMonth or NSCalendarUnitDay or NSCalendarUnitHour or NSCalendarUnitMinute,
+        fromDate = nsDate
+    )
+    val date = CalendarDate(
+        year = comps.year.toInt(),
+        month = comps.month.toInt(),
+        dayOfMonth = comps.day.toInt()
+    )
+    val minutesOfDay = comps.hour.toInt() * 60 + comps.minute.toInt()
+    return date to minutesOfDay
+}
 
 actual fun bindAuthDeepLinkCallback(onDeepLink: (String) -> Unit) {
     AppleAuthLinkBridge.onDeepLinkCallback = onDeepLink

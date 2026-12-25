@@ -750,6 +750,35 @@ actual fun currentTimeMinutesOfDay(): Int {
 actual fun currentTimezoneLabel(): String =
     runCatching { java.util.TimeZone.getDefault().id }.getOrDefault("UTC")
 
+actual fun localDateTimeToEpochMillis(date: CalendarDate, hour: Int, minute: Int): Long {
+    val cal = Calendar.getInstance().apply {
+        clear()
+        set(
+            date.year,
+            (date.month - 1).coerceIn(0, 11),
+            date.dayOfMonth,
+            hour.coerceIn(0, 23),
+            minute.coerceIn(0, 59),
+            0
+        )
+        set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+}
+
+actual fun epochMillisToLocalDateTime(epochMillis: Long): Pair<CalendarDate, Int> {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = epochMillis
+    }
+    val date = CalendarDate(
+        year = cal.get(Calendar.YEAR),
+        month = cal.get(Calendar.MONTH) + 1,
+        dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
+    )
+    val minutesOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+    return date to minutesOfDay
+}
+
 actual fun bindAuthDeepLinkCallback(onDeepLink: (String) -> Unit) {
     AndroidAuthLinkBridge.onDeepLinkCallback = onDeepLink
 }

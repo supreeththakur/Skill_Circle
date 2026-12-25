@@ -108,6 +108,7 @@ import com.skillcircle.model.evaluateScheduleInviteAcceptGuard
 import com.skillcircle.model.evaluateSwapRequestGuard
 import com.skillcircle.model.extractCreditedClassIds
 import com.skillcircle.model.filterActiveScheduledClasses
+import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
 import com.skillcircle.model.isCatalogSourceReadOnly
@@ -118,6 +119,8 @@ import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.offlineCatalogBannerMessage
 import com.skillcircle.model.offlineCatalogBannerTitle
+import com.skillcircle.model.parseIsoInstantToEpochMillis
+import com.skillcircle.model.validateFutureInstantTimestamp
 import com.skillcircle.model.resolveOfflineCatalogFallback
 import com.skillcircle.model.rollbackBookmarkIds
 import com.skillcircle.model.rollbackChatMessage
@@ -1140,6 +1143,11 @@ class SkillCircleStore {
             proposedTime = row.proposedTime,
             mode = row.mode,
             message = row.message,
+            proposedStartAt = row.proposedStartAt,
+            expiresAt = row.expiresAt,
+            counterProposedTime = row.counterProposedTime,
+            counterProposedStartAt = row.counterProposedStartAt,
+            counterMessage = row.counterMessage,
             createdAt = row.createdAt,
             updatedAt = row.updatedAt
         )
@@ -3888,10 +3896,28 @@ class SkillCircleStore {
             "July", "August", "September", "October", "November", "December"
         )
         val mName = monthNames[draftMonthIndex.coerceIn(0, 11)]
-        val proposal = ScheduleProposal(
-            monthName = mName,
-            dayOfMonth = draftDayOfMonth,
+        val resolvedDraftDate = resolveScheduledClassDateFromParts(
             year = draftYear,
+            monthName = mName,
+            dayOfMonth = draftDayOfMonth
+        )
+        if (resolvedDraftDate == null) {
+            showToast("Please choose a valid class date.")
+            return
+        }
+        validateFutureScheduleProposal(
+            date = resolvedDraftDate,
+            timingLabel = draftSelectedTiming,
+            today = currentLocalDate(),
+            nowMinutesOfDay = currentTimeMinutesOfDay()
+        )?.let {
+            showToast(it)
+            return
+        }
+        val proposal = ScheduleProposal(
+            monthName = resolvedDraftDate.monthName,
+            dayOfMonth = resolvedDraftDate.dayOfMonth,
+            year = resolvedDraftDate.year,
             timingLabel = draftSelectedTiming,
             totalDays = draftTotalDays,
             gapDays = draftGapDays,
@@ -4041,7 +4067,8 @@ class SkillCircleStore {
         teachSkill: String,
         proposedTime: String,
         mode: String,
-        message: String
+        message: String,
+        proposedStartAt: String? = null
     ) {
         val uid = requireSignedInUser() ?: return
         if (isCatalogReadOnly) {
@@ -4061,20 +4088,33 @@ class SkillCircleStore {
             swapRequestGuardMessage(guard, weeklyRollout.countdownLabel)?.let { showToast(it) }
             return
         }
-        val targetKey = mentorId.trim().lowercase()
-        inFlightSwapTargetIds.add(targetKey)
-        val mentor = getMentor(mentorId)
-        val myDisplayName = userProfile.fullName
-        val recipientDisplayName = mentor?.name.orEmpty()
         val cleanTeach = teachSkill.trim()
         val cleanLearn = learnSkill.trim()
         val cleanTime = proposedTime.trim()
         val cleanMode = mode.trim()
         val cleanMessage = message.trim()
+        if (cleanTime.isEmpty() && proposedStartAt.isNullOrBlank()) {
+            showToast("Please choose a future date and time.")
+            return
+        }
+        val normalizedStartAt = if (!proposedStartAt.isNullOrBlank()) {
+            validateFutureInstantTimestamp(proposedStartAt, currentEpochMillis())?.let {
+                showToast(it)
+                return
+            }
+            parseIsoInstantToEpochMillis(proposedStartAt)?.let { formatEpochMillisAsIsoUtc(it) }
+        } else {
+            null
+        }
         validateTextLength(cleanMessage, "Message", MAX_SWAP_NOTE_LENGTH, required = false)?.let {
             showToast(it)
             return
         }
+        val targetKey = mentorId.trim().lowercase()
+        inFlightSwapTargetIds.add(targetKey)
+        val mentor = getMentor(mentorId)
+        val myDisplayName = userProfile.fullName
+        val recipientDisplayName = mentor?.name.orEmpty()
         val noteText = formatSwapNote(cleanTeach, cleanLearn, cleanTime, cleanMode, cleanMessage)
         val newEntry = SwapEntry(
             id = nextRemoteId("swap", uid),
@@ -4090,7 +4130,8 @@ class SkillCircleStore {
             learnSkill = cleanLearn,
             proposedTime = cleanTime,
             mode = cleanMode,
-            message = cleanMessage
+            message = cleanMessage,
+            proposedStartAt = normalizedStartAt
         )
         knownSwapIds.add(newEntry.id)
         knownSwapStatuses[newEntry.id] = newEntry.status
@@ -4112,6 +4153,7 @@ class SkillCircleStore {
                         proposedTime = cleanTime,
                         mode = cleanMode,
                         message = cleanMessage,
+                        proposedStartAt = normalizedStartAt,
                         isSentByMe = true,
                         status = newEntry.status.name,
                         note = newEntry.note
@@ -4714,21 +4756,41 @@ class SkillCircleStore {
         }
     }
 
-    fun counterProposeSwap(swapId: String, newTimeLabel: String, message: String = "") {
+    fun counterProposeSwap(
+        swapId: String,
+        newTimeLabel: String,
+        message: String = "",
+        counterStartAtIso: String? = null
+    ) {
         val uid = requireSignedInUser() ?: return
         val cleanTime = newTimeLabel.trim()
-        if (cleanTime.isEmpty()) {
-            showToast("Please enter a proposed time.")
+        if (cleanTime.isEmpty() && counterStartAtIso.isNullOrBlank()) {
+            showToast("Please choose a future proposed time.")
             return
         }
+        val normalizedStartAt = if (!counterStartAtIso.isNullOrBlank()) {
+            validateFutureInstantTimestamp(counterStartAtIso, currentEpochMillis())?.let {
+                showToast(it)
+                return
+            }
+            parseIsoInstantToEpochMillis(counterStartAtIso)?.let { formatEpochMillisAsIsoUtc(it) }
+        } else {
+            null
+        }
         backendScope.launch {
-            supabase.counterProposeSwap(swapId, cleanTime, counterMessage = message)
+            supabase.counterProposeSwap(
+                swapId = swapId,
+                counterTime = cleanTime,
+                counterStartAtIso = normalizedStartAt,
+                counterMessage = message
+            )
                 .onSuccess {
                     val idx = swaps.indexOfFirst { it.id == swapId }
                     if (idx >= 0) {
                         swaps[idx] = swaps[idx].copy(
                             status = SwapStatus.COUNTER_PROPOSED,
                             counterProposedTime = cleanTime,
+                            counterProposedStartAt = normalizedStartAt,
                             counterMessage = message.trim()
                         )
                     }

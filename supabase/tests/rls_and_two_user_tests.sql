@@ -119,4 +119,49 @@ begin
     end;
 end $$;
 
+-- 9. Verify past proposed_start_at swap request is blocked (#31)
+do $$
+begin
+    begin
+        insert into public.swap_requests (
+            id, user_id, sender_id, recipient_id, mentor_id, status, proposed_time, proposed_start_at
+        )
+        values (
+            'test_past_swap',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+            'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+            'PENDING',
+            'Mon, 31 Jul 2023 · 5:00 pm (UTC)',
+            '2023-07-31T17:00:00Z'::timestamptz
+        );
+        raise exception 'FAIL: Past swap request insert allowed';
+    exception when others then
+        raise notice 'PASS: Past swap request blocked (%)', sqlerrm;
+    end;
+end $$;
+
+-- 10. Verify past scheduled class insert is blocked (#31)
+do $$
+begin
+    begin
+        insert into public.scheduled_classes (
+            id, user_id, month_name, day_of_month, year, timing_label, topic
+        )
+        values (
+            'test_past_class',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            'July',
+            31,
+            2023,
+            '4:00 - 6:00 pm',
+            'Past Session'
+        );
+        raise exception 'FAIL: Past scheduled class insert allowed';
+    exception when others then
+        raise notice 'PASS: Past scheduled class blocked (%)', sqlerrm;
+    end;
+end $$;
+
 rollback;

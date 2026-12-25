@@ -89,6 +89,10 @@ expect fun currentTimeMinutesOfDay(): Int
 
 expect fun currentTimezoneLabel(): String
 
+expect fun localDateTimeToEpochMillis(date: CalendarDate, hour: Int, minute: Int): Long
+
+expect fun epochMillisToLocalDateTime(epochMillis: Long): Pair<CalendarDate, Int>
+
 expect fun bindAuthDeepLinkCallback(onDeepLink: (String) -> Unit)
 
 expect fun consumePendingAuthDeepLink(): String?

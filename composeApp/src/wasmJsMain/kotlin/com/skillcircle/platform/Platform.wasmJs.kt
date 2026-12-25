@@ -290,9 +290,46 @@ actual fun removeSecureToken(key: String) {
     AppStorage.putString(key, "")
 }
 
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsLocalDateTimeToEpochMs(
+    year: Int,
+    month1Based: Int,
+    day: Int,
+    hour: Int,
+    minute: Int
+): Double = js("new Date(year, month1Based - 1, day, hour, minute, 0, 0).getTime()")
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsEpochMsToLocalParts(epochMs: Double): String = js(
+    """(() => {
+        const d = new Date(epochMs);
+        const y = String(d.getFullYear()).padStart(4, '0');
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        const mins = d.getHours() * 60 + d.getMinutes();
+        return y + '-' + m + '-' + day + '|' + mins;
+    })()"""
+)
+
 actual fun currentTimeMinutesOfDay(): Int = runCatching { jsCurrentMinutesOfDay() }.getOrDefault(0)
 
 actual fun currentTimezoneLabel(): String = runCatching { jsTimezoneName() }.getOrDefault("UTC")
+
+actual fun localDateTimeToEpochMillis(date: CalendarDate, hour: Int, minute: Int): Long =
+    jsLocalDateTimeToEpochMs(
+        year = date.year,
+        month1Based = date.month,
+        day = date.dayOfMonth,
+        hour = hour.coerceIn(0, 23),
+        minute = minute.coerceIn(0, 59)
+    ).toLong()
+
+actual fun epochMillisToLocalDateTime(epochMillis: Long): Pair<CalendarDate, Int> {
+    val parts = runCatching { jsEpochMsToLocalParts(epochMillis.toDouble()) }.getOrDefault("")
+    val date = parseIsoLocalDate(parts.substringBefore('|', "")) ?: currentLocalDate()
+    val minutes = parts.substringAfter('|', "0").toIntOrNull()?.coerceIn(0, 1439) ?: 0
+    return date to minutes
+}
 
 actual fun bindAuthDeepLinkCallback(onDeepLink: (String) -> Unit) = Unit
 

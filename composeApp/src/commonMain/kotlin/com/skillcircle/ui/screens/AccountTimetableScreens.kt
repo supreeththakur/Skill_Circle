@@ -40,6 +40,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.PastClassPolicy
 import com.skillcircle.model.ScheduledClass
@@ -67,14 +69,20 @@ import com.skillcircle.model.UiNotification
 import com.skillcircle.model.WEEKLY_CREDITS_ALLOWANCE
 import com.skillcircle.model.currentWeekDates
 import com.skillcircle.model.datesWithScheduledClassesInWeek
+import com.skillcircle.model.daysInGregorianMonth
 import com.skillcircle.model.filterScheduledClassesForDate
 import com.skillcircle.model.formatStartTimeDisplay
+import com.skillcircle.model.formatTimeRange12
 import com.skillcircle.model.formatWeekHeader
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
 import com.skillcircle.model.isPastScheduledClass
 import com.skillcircle.model.isValidUsername
+import com.skillcircle.model.parseStartTimeMinutes
+import com.skillcircle.model.validateFutureScheduleProposal
 import com.skillcircle.platform.currentLocalDate
+import com.skillcircle.platform.currentTimeMinutesOfDay
+import com.skillcircle.platform.currentTimezoneLabel
 import com.skillcircle.platform.usesNativeAppleChrome
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -90,6 +98,7 @@ import com.skillcircle.ui.components.GlassTopBar
 import com.skillcircle.ui.components.PrimaryButton
 import com.skillcircle.ui.components.SecondaryButton
 import com.skillcircle.ui.components.SkillCircleCalendarCard
+import com.skillcircle.ui.components.SkillCircleTimePickerControls
 import com.skillcircle.ui.components.UserAvatarImage
 import com.skillcircle.ui.components.initialsFromName
 import com.skillcircle.ui.icons.CalendarIcon
@@ -1779,9 +1788,44 @@ fun ScheduleClassScreen(
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December"
     )
+    val today = remember { currentLocalDate() }
+    val timezoneLabel = remember { currentTimezoneLabel() }
+
+    LaunchedEffect(Unit) {
+        val maxDay = daysInGregorianMonth(store.draftYear, store.draftMonthIndex.coerceIn(0, 11) + 1)
+        val currentDraft = CalendarDate(
+            year = store.draftYear,
+            month = store.draftMonthIndex.coerceIn(0, 11) + 1,
+            dayOfMonth = store.draftDayOfMonth.coerceIn(1, maxDay)
+        )
+        if (!currentDraft.isValid() || currentDraft < today) {
+            val tomorrow = today.plusDays(1)
+            store.draftYear = tomorrow.year
+            store.draftMonthIndex = tomorrow.month - 1
+            store.draftDayOfMonth = tomorrow.dayOfMonth
+        }
+    }
+
+    val initialMinutes = remember { parseStartTimeMinutes(store.draftSelectedTiming).takeIf { it in 0..1439 } ?: (16 * 60) }
+    var selectedHour24 by remember { mutableStateOf(initialMinutes / 60) }
+    var selectedMinute by remember { mutableStateOf((initialMinutes % 60 / 15) * 15) }
     var showAddMeetingDialog by remember { mutableStateOf(false) }
     var meetingTopic by remember { mutableStateOf("") }
-    var meetingTime by remember { mutableStateOf("5:00 - 6:00 pm") }
+    var meetingHour24 by remember { mutableStateOf(17) }
+    var meetingMinute by remember { mutableStateOf(0) }
+
+    val draftMaxDay = daysInGregorianMonth(store.draftYear, store.draftMonthIndex.coerceIn(0, 11) + 1)
+    val draftDate = CalendarDate(
+        year = store.draftYear,
+        month = store.draftMonthIndex.coerceIn(0, 11) + 1,
+        dayOfMonth = store.draftDayOfMonth.coerceIn(1, draftMaxDay)
+    )
+    val draftValidationError = validateFutureScheduleProposal(
+        date = draftDate,
+        timingLabel = store.draftSelectedTiming,
+        today = currentLocalDate(),
+        nowMinutesOfDay = currentTimeMinutesOfDay()
+    )
 
     Column(modifier = modifier.fillMaxSize()) {
         GlassTopBar(title = "Schedule class", onBack = { store.navigateBack() })
@@ -1811,19 +1855,43 @@ fun ScheduleClassScreen(
                         }
                     }
                     Text(
-                        text = "Preferred time",
+                        text = "Preferred time ($timezoneLabel)",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = SkillCircleColors.Secondary
                     )
+                    SkillCircleTimePickerControls(
+                        hour24 = selectedHour24,
+                        minute = selectedMinute,
+                        onTimeChange = { h, m ->
+                            selectedHour24 = h
+                            selectedMinute = m
+                            store.draftSelectedTiming = formatTimeRange12(h, m)
+                        }
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        listOf("4:00 - 6:00 pm", "6:00 - 8:00 pm").forEach { slot ->
+                        listOf(
+                            Triple(16, 0, "4:00 - 5:00 pm"),
+                            Triple(18, 0, "6:00 - 7:00 pm")
+                        ).forEach { (h, m, slot) ->
                             GlassChip(
                                 label = slot,
-                                selected = store.draftSelectedTiming == slot,
-                                onClick = { store.draftSelectedTiming = slot }
+                                selected = selectedHour24 == h && selectedMinute == m,
+                                onClick = {
+                                    selectedHour24 = h
+                                    selectedMinute = m
+                                    store.draftSelectedTiming = slot
+                                }
                             )
                         }
+                    }
+                    if (draftValidationError != null) {
+                        Text(
+                            text = draftValidationError,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Accent
+                        )
                     }
                 }
             }
@@ -1832,21 +1900,27 @@ fun ScheduleClassScreen(
                 monthIndex = store.draftMonthIndex,
                 year = store.draftYear,
                 selectedDay = store.draftDayOfMonth,
+                showYearInTitle = true,
+                minDate = today,
                 onPreviousMonth = {
-                    if (store.draftMonthIndex == 0) {
-                        store.draftMonthIndex = 11
-                        store.draftYear -= 1
-                    } else {
-                        store.draftMonthIndex -= 1
+                    val nextMonth = if (store.draftMonthIndex == 0) 11 else store.draftMonthIndex - 1
+                    val nextYear = if (store.draftMonthIndex == 0) store.draftYear - 1 else store.draftYear
+                    val maxDay = daysInGregorianMonth(nextYear, nextMonth + 1)
+                    store.draftMonthIndex = nextMonth
+                    store.draftYear = nextYear
+                    var clampedDay = store.draftDayOfMonth.coerceIn(1, maxDay)
+                    if (nextYear == today.year && nextMonth == today.month - 1 && clampedDay < today.dayOfMonth) {
+                        clampedDay = today.dayOfMonth
                     }
+                    store.draftDayOfMonth = clampedDay
                 },
                 onNextMonth = {
-                    if (store.draftMonthIndex == 11) {
-                        store.draftMonthIndex = 0
-                        store.draftYear += 1
-                    } else {
-                        store.draftMonthIndex += 1
-                    }
+                    val nextMonth = if (store.draftMonthIndex == 11) 0 else store.draftMonthIndex + 1
+                    val nextYear = if (store.draftMonthIndex == 11) store.draftYear + 1 else store.draftYear
+                    val maxDay = daysInGregorianMonth(nextYear, nextMonth + 1)
+                    store.draftMonthIndex = nextMonth
+                    store.draftYear = nextYear
+                    store.draftDayOfMonth = store.draftDayOfMonth.coerceIn(1, maxDay)
                 },
                 onDayClick = { day -> store.draftDayOfMonth = day }
             )
@@ -1863,12 +1937,29 @@ fun ScheduleClassScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SecondaryButton(
                     text = "Quick add",
-                    onClick = { showAddMeetingDialog = true },
+                    onClick = {
+                        meetingHour24 = selectedHour24
+                        meetingMinute = selectedMinute
+                        showAddMeetingDialog = true
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 PrimaryButton(
                     text = "Choose partner",
-                    onClick = { store.navigate(AppRoute.ScheduleRecipients) },
+                    enabled = draftValidationError == null,
+                    onClick = {
+                        val err = validateFutureScheduleProposal(
+                            date = draftDate,
+                            timingLabel = store.draftSelectedTiming,
+                            today = currentLocalDate(),
+                            nowMinutesOfDay = currentTimeMinutesOfDay()
+                        )
+                        if (err != null) {
+                            store.showToast(err)
+                            return@PrimaryButton
+                        }
+                        store.navigate(AppRoute.ScheduleRecipients)
+                    },
                     modifier = Modifier.weight(1.25f)
                 )
             }
@@ -1877,6 +1968,13 @@ fun ScheduleClassScreen(
     }
 
     if (showAddMeetingDialog) {
+        val meetingTiming = formatTimeRange12(meetingHour24, meetingMinute)
+        val meetingError = validateFutureScheduleProposal(
+            date = draftDate,
+            timingLabel = meetingTiming,
+            today = currentLocalDate(),
+            nowMinutesOfDay = currentTimeMinutesOfDay()
+        )
         AlertDialog(
             onDismissRequest = { showAddMeetingDialog = false },
             containerColor = SkillCircleColors.Base,
@@ -1884,8 +1982,28 @@ fun ScheduleClassScreen(
             title = { Text("Quick class", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${draftDate.shortDayName}, ${draftDate.dayOfMonth} ${draftDate.shortMonthName} ${draftDate.year} ($timezoneLabel)",
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary
+                    )
                     GlassTextField(value = meetingTopic, onValueChange = { meetingTopic = it }, placeholder = "Skill topic")
-                    GlassTextField(value = meetingTime, onValueChange = { meetingTime = it }, placeholder = "Time slot")
+                    SkillCircleTimePickerControls(
+                        hour24 = meetingHour24,
+                        minute = meetingMinute,
+                        onTimeChange = { h, m ->
+                            meetingHour24 = h
+                            meetingMinute = m
+                        }
+                    )
+                    if (meetingError != null) {
+                        Text(
+                            text = meetingError,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Accent
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -1893,12 +2011,13 @@ fun ScheduleClassScreen(
                     text = "Save",
                     height = 42.dp,
                     fontSize = 14,
+                    enabled = meetingError == null,
                     onClick = {
                         store.addCustomScheduledClass(
-                            monthName = monthNames[store.draftMonthIndex.coerceIn(0, 11)],
-                            dayOfMonth = store.draftDayOfMonth,
-                            year = store.draftYear,
-                            timingLabel = meetingTime,
+                            monthName = monthNames[draftDate.month - 1],
+                            dayOfMonth = draftDate.dayOfMonth,
+                            year = draftDate.year,
+                            timingLabel = meetingTiming,
                             topic = meetingTopic,
                             onSuccess = {
                                 showAddMeetingDialog = false

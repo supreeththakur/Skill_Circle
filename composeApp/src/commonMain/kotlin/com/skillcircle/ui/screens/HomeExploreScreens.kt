@@ -60,13 +60,20 @@ import com.skillcircle.model.ReciprocalMatchResult
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapRequestGuard
 import com.skillcircle.model.WEEKDAY_SHORT_NAMES_MON_FIRST
+import com.skillcircle.model.defaultFutureSwapDateTime
+import com.skillcircle.model.formatEpochMillisAsIsoUtc
+import com.skillcircle.model.formatLocalSlotLabel
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.resolveScheduledClassDate
 import com.skillcircle.model.selectNextUpcomingClass
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.swapRequestGuardMessage
+import com.skillcircle.model.validateFutureDateTime
+import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentLocalDate
+import com.skillcircle.platform.currentTimeMinutesOfDay
 import com.skillcircle.platform.currentTimezoneLabel
+import com.skillcircle.platform.localDateTimeToEpochMillis
 import com.skillcircle.backend.BackendStatus
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -81,6 +88,7 @@ import com.skillcircle.ui.components.GlassTextField
 import com.skillcircle.ui.components.GlassTopBar
 import com.skillcircle.ui.components.PrimaryButton
 import com.skillcircle.ui.components.SecondaryButton
+import com.skillcircle.ui.components.SkillCircleDateTimePickerDialog
 import com.skillcircle.ui.components.initialsFromName
 import com.skillcircle.ui.icons.BellIcon
 import com.skillcircle.ui.icons.BookmarkRibbonIcon
@@ -1519,31 +1527,44 @@ fun RequestSwapScreen(
         }
     }
     val timezoneLabel = remember { currentTimezoneLabel() }
-    val timeSlots = remember(mentor.id, mentor.freeDays) {
-        val today = currentLocalDate()
-        val futureDates = (1..14).map { today.plusDays(it) }
-        val preferred = if (mentor.freeDays.isNotEmpty()) {
-            futureDates.filter { it.dayOfWeekMonday0() in mentor.freeDays }
-        } else {
-            emptyList()
-        }
-        val chosenDates = (preferred.ifEmpty { futureDates }).take(5)
-        val hours = listOf("5:00 - 6:00 pm", "6:00 - 7:00 pm", "11:00 am - 12:00 pm")
-        chosenDates.mapIndexed { idx, d ->
-            "${d.shortDayName}, ${d.dayOfMonth} ${d.shortMonthName} ${d.year} · ${hours[idx % hours.size]} ($timezoneLabel)"
-        }
+    val today = remember { currentLocalDate() }
+    val initialSlot = remember(mentor.id, mentor.freeDays, today) {
+        defaultFutureSwapDateTime(today, mentor.freeDays)
     }
 
     var learnIdx by remember { mutableStateOf(0) }
     var teachIdx by remember { mutableStateOf(0) }
-    var timeIdx by remember { mutableStateOf(0) }
+    var selectedDate by remember(mentor.id) { mutableStateOf(initialSlot.first) }
+    var selectedHour24 by remember(mentor.id) { mutableStateOf(initialSlot.second) }
+    var selectedMinute by remember(mentor.id) { mutableStateOf(initialSlot.third) }
+    var showDateTimePicker by remember { mutableStateOf(false) }
     var mode by remember {
         mutableStateOf(if (store.preferredSwapMode == "In person") "In person" else "Online")
     }
     var message by remember {
         mutableStateOf(
-            "Hi ${mentor.name.substringBefore(" ")}, I can help you with ${teachOptions.first()} in return. Tuesday evening works for me."
+            "Hi ${mentor.name.substringBefore(" ")}, I can help you with ${teachOptions.first()} in return."
         )
+    }
+    val proposedTimeLabel = formatLocalSlotLabel(selectedDate, selectedHour24, selectedMinute, timezoneLabel)
+    val proposedStartEpochMs = localDateTimeToEpochMillis(selectedDate, selectedHour24, selectedMinute)
+    val timeValidationError = validateFutureDateTime(
+        date = selectedDate,
+        hour24 = selectedHour24,
+        minute = selectedMinute,
+        today = currentLocalDate(),
+        nowMinutesOfDay = currentTimeMinutesOfDay()
+    ) ?: if (proposedStartEpochMs <= currentEpochMillis()) {
+        "Proposed time must be in the future."
+    } else {
+        null
+    }
+    val mentorAvailabilityHint = remember(mentor.freeDays) {
+        mentor.freeDays
+            .filter { it in 0..6 }
+            .distinct()
+            .sorted()
+            .joinToString(", ") { WEEKDAY_SHORT_NAMES_MON_FIRST[it] }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -1628,18 +1649,40 @@ fun RequestSwapScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { timeIdx = (timeIdx + 1) % timeSlots.size },
+                            .clickable { showDateTimePicker = true },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Proposed time", fontSize = 13.sp, color = SkillCircleColors.Secondary)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = timeSlots[timeIdx],
+                                text = proposedTimeLabel,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = SkillCircleColors.Ink
+                                color = if (timeValidationError == null) SkillCircleColors.Ink else SkillCircleColors.Accent
                             )
+                            if (timeValidationError != null) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = timeValidationError,
+                                    fontSize = 12.sp,
+                                    color = SkillCircleColors.Accent
+                                )
+                            } else if (mentorAvailabilityHint.isNotEmpty()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Tap to pick date & time · Usually free: $mentorAvailabilityHint",
+                                    fontSize = 12.sp,
+                                    color = SkillCircleColors.Secondary
+                                )
+                            } else {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Tap to pick date & time",
+                                    fontSize = 12.sp,
+                                    color = SkillCircleColors.Secondary
+                                )
+                            }
                         }
                         CalendarIcon(tint = SkillCircleColors.Secondary, size = 20.dp)
                     }
@@ -1712,7 +1755,7 @@ fun RequestSwapScreen(
 
         val swapGuard = store.swapRequestGuardFor(mentor.id)
         val swapBlockReason = swapRequestGuardMessage(swapGuard, store.weeklyRollout.countdownLabel)
-        val canSendSwap = swapGuard == SwapRequestGuard.ALLOW
+        val canSendSwap = swapGuard == SwapRequestGuard.ALLOW && timeValidationError == null
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1720,38 +1763,69 @@ fun RequestSwapScreen(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (!swapBlockReason.isNullOrBlank() && swapGuard != SwapRequestGuard.INSUFFICIENT_CREDITS) {
+            val shownBlockReason = when {
+                !swapBlockReason.isNullOrBlank() && swapGuard != SwapRequestGuard.INSUFFICIENT_CREDITS -> swapBlockReason
+                timeValidationError != null -> timeValidationError
+                else -> null
+            }
+            if (!shownBlockReason.isNullOrBlank()) {
                 Text(
-                    text = swapBlockReason,
+                    text = shownBlockReason,
                     fontSize = 13.sp,
                     color = SkillCircleColors.Accent,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
             PrimaryButton(
-                text = when (swapGuard) {
-                    SwapRequestGuard.SELF_REQUEST -> "Cannot swap with yourself"
-                    SwapRequestGuard.ALREADY_PENDING -> "Request pending"
-                    SwapRequestGuard.INCOMING_PENDING -> "Respond in Received"
-                    SwapRequestGuard.ALREADY_ACCEPTED -> "Already accepted"
-                    SwapRequestGuard.INSUFFICIENT_CREDITS -> "No time credits left"
-                    SwapRequestGuard.IN_FLIGHT -> "Sending request..."
-                    SwapRequestGuard.ALLOW -> "Send request"
+                text = when {
+                    swapGuard == SwapRequestGuard.SELF_REQUEST -> "Cannot swap with yourself"
+                    swapGuard == SwapRequestGuard.ALREADY_PENDING -> "Request pending"
+                    swapGuard == SwapRequestGuard.INCOMING_PENDING -> "Respond in Received"
+                    swapGuard == SwapRequestGuard.ALREADY_ACCEPTED -> "Already accepted"
+                    swapGuard == SwapRequestGuard.INSUFFICIENT_CREDITS -> "No time credits left"
+                    swapGuard == SwapRequestGuard.IN_FLIGHT -> "Sending request..."
+                    timeValidationError != null -> "Choose a future time"
+                    else -> "Send request"
                 },
                 enabled = canSendSwap,
                 leading = { SendPlaneIcon(tint = Color.White, size = 18.dp) },
                 onClick = {
+                    val freshNowMs = currentEpochMillis()
+                    val freshEpochMs = localDateTimeToEpochMillis(selectedDate, selectedHour24, selectedMinute)
+                    if (freshEpochMs <= freshNowMs) {
+                        store.showToast("Proposed time must be in the future.")
+                        showDateTimePicker = true
+                        return@PrimaryButton
+                    }
                     store.sendSwapProposal(
                         mentorId = mentor.id,
                         learnSkill = learnOptions[learnIdx],
                         teachSkill = teachOptions[teachIdx],
-                        proposedTime = timeSlots[timeIdx],
+                        proposedTime = formatLocalSlotLabel(selectedDate, selectedHour24, selectedMinute, timezoneLabel),
                         mode = mode,
-                        message = message
+                        message = message,
+                        proposedStartAt = formatEpochMillisAsIsoUtc(freshEpochMs)
                     )
                 }
             )
         }
+    }
+
+    if (showDateTimePicker) {
+        SkillCircleDateTimePickerDialog(
+            initialDate = selectedDate,
+            initialHour24 = selectedHour24,
+            initialMinute = selectedMinute,
+            title = "Proposed swap time",
+            timezoneLabel = timezoneLabel,
+            onConfirm = { date, hour24, minute ->
+                selectedDate = date
+                selectedHour24 = hour24
+                selectedMinute = minute
+                showDateTimePicker = false
+            },
+            onDismiss = { showDateTimePicker = false }
+        )
     }
 }
 

@@ -180,6 +180,191 @@ fun validateFutureScheduleProposal(
     return null
 }
 
+private fun pad2(value: Int): String = if (value < 10) "0$value" else "$value"
+private fun pad4(value: Int): String = when {
+    value < 10 -> "000$value"
+    value < 100 -> "00$value"
+    value < 1000 -> "0$value"
+    else -> "$value"
+}
+
+private fun floorDivLong(a: Long, b: Long): Long {
+    val q = a / b
+    val r = a % b
+    return if (r != 0L && (a xor b) < 0L) q - 1L else q
+}
+
+private fun floorModLong(a: Long, b: Long): Long {
+    val r = a % b
+    return if (r < 0L) r + b else r
+}
+
+private const val MILLIS_PER_SECOND = 1_000L
+private const val MILLIS_PER_MINUTE = 60_000L
+private const val MILLIS_PER_HOUR = 3_600_000L
+private const val MILLIS_PER_DAY = 86_400_000L
+
+private val ISO_INSTANT_REGEX = Regex(
+    """^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|z|([+-])(\d{2})(?::?(\d{2}))?)$"""
+)
+
+/**
+ * Formats an epoch millisecond instant as an unambiguous UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+ */
+fun formatEpochMillisAsIsoUtc(epochMillis: Long): String {
+    val epochDay = floorDivLong(epochMillis, MILLIS_PER_DAY)
+    val msOfDay = floorModLong(epochMillis, MILLIS_PER_DAY)
+    val date = CalendarDate.fromEpochDay(epochDay)
+    val hour = (msOfDay / MILLIS_PER_HOUR).toInt()
+    val minute = ((msOfDay % MILLIS_PER_HOUR) / MILLIS_PER_MINUTE).toInt()
+    val second = ((msOfDay % MILLIS_PER_MINUTE) / MILLIS_PER_SECOND).toInt()
+    return "${pad4(date.year)}-${pad2(date.month)}-${pad2(date.dayOfMonth)}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}Z"
+}
+
+/**
+ * Parses an ISO-8601 / PostgreSQL timestamptz string with explicit timezone (`Z`, `+HH:MM`, `-HH`, `+HHMM`)
+ * into UTC epoch milliseconds. Returns null if malformed or missing timezone info.
+ */
+fun parseIsoInstantToEpochMillis(raw: String?): Long? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val match = ISO_INSTANT_REGEX.matchEntire(clean) ?: return null
+    val g = match.groupValues
+    val year = g[1].toIntOrNull() ?: return null
+    val month = g[2].toIntOrNull() ?: return null
+    val day = g[3].toIntOrNull() ?: return null
+    val date = CalendarDate(year, month, day)
+    if (!date.isValid()) return null
+    val hour = g[4].toIntOrNull() ?: return null
+    val minute = g[5].toIntOrNull() ?: return null
+    val second = g[6].toIntOrNull() ?: 0
+    if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+    val fractionDigits = g[7]
+    val millis = if (fractionDigits.isNotEmpty()) {
+        fractionDigits.take(3).padEnd(3, '0').toIntOrNull() ?: 0
+    } else {
+        0
+    }
+    val tzToken = g[8]
+    val offsetSeconds = if (tzToken.equals("Z", ignoreCase = true)) {
+        0L
+    } else {
+        val sign = if (g[9] == "-") -1L else 1L
+        val offH = g[10].toIntOrNull() ?: return null
+        val offM = g[11].toIntOrNull() ?: 0
+        if (offH !in 0..18 || offM !in 0..59) return null
+        sign * (offH * 3600L + offM * 60L)
+    }
+    val localEpochMs = date.toEpochDay() * MILLIS_PER_DAY +
+        hour * MILLIS_PER_HOUR +
+        minute * MILLIS_PER_MINUTE +
+        second * MILLIS_PER_SECOND +
+        millis
+    return localEpochMs - offsetSeconds * MILLIS_PER_SECOND
+}
+
+fun formatTime12(hour24: Int, minute: Int): String {
+    val h = ((hour24 % 24) + 24) % 24
+    val m = minute.coerceIn(0, 59)
+    val suffix = if (h < 12) "am" else "pm"
+    val h12 = when {
+        h == 0 -> 12
+        h > 12 -> h - 12
+        else -> h
+    }
+    return "$h12:${pad2(m)} $suffix"
+}
+
+fun formatTimeRange12(startHour24: Int, startMinute: Int, durationMinutes: Int = 60): String {
+    val totalStart = ((startHour24 * 60 + startMinute) % 1440 + 1440) % 1440
+    val totalEnd = (totalStart + durationMinutes.coerceAtLeast(15)) % 1440
+    val endH = totalEnd / 60
+    val endM = totalEnd % 60
+    return "${formatTime12(totalStart / 60, totalStart % 60)} - ${formatTime12(endH, endM)}"
+}
+
+fun formatLocalSlotLabel(
+    date: CalendarDate,
+    hour24: Int,
+    minute: Int,
+    timezoneLabel: String
+): String {
+    val base = "${date.shortDayName}, ${date.dayOfMonth} ${date.shortMonthName} ${date.year} · ${formatTime12(hour24, minute)}"
+    val tz = timezoneLabel.trim()
+    return if (tz.isNotEmpty()) "$base ($tz)" else base
+}
+
+/**
+ * Formats an ISO-8601 timestamp in the viewer's local timezone using [toLocalDateTime].
+ */
+fun formatInstantInLocalTimezone(
+    isoTimestamp: String?,
+    timezoneLabel: String,
+    toLocalDateTime: (Long) -> Pair<CalendarDate, Int>
+): String? {
+    val epochMs = parseIsoInstantToEpochMillis(isoTimestamp) ?: return null
+    val (localDate, minutesOfDay) = toLocalDateTime(epochMs)
+    val hour = (minutesOfDay / 60).coerceIn(0, 23)
+    val minute = (minutesOfDay % 60).coerceIn(0, 59)
+    return formatLocalSlotLabel(localDate, hour, minute, timezoneLabel)
+}
+
+/**
+ * Prefers rendering the timestamped [proposedStartAt] in the recipient's local timezone;
+ * falls back to [fallbackProposedTime] only for legacy rows without a timestamp.
+ */
+fun resolveSwapDisplayTime(
+    proposedStartAt: String?,
+    fallbackProposedTime: String,
+    timezoneLabel: String,
+    toLocalDateTime: (Long) -> Pair<CalendarDate, Int>
+): String =
+    formatInstantInLocalTimezone(proposedStartAt, timezoneLabel, toLocalDateTime)
+        ?: fallbackProposedTime.trim()
+
+fun validateFutureDateTime(
+    date: CalendarDate,
+    hour24: Int,
+    minute: Int,
+    today: CalendarDate,
+    nowMinutesOfDay: Int
+): String? {
+    if (!date.isValid()) return "Please choose a valid date."
+    if (hour24 !in 0..23 || minute !in 0..59) return "Please choose a valid time."
+    if (date < today) return "Please choose today or a future date."
+    if (date == today && (hour24 * 60 + minute) <= nowMinutesOfDay) {
+        return "Please choose a future time."
+    }
+    return null
+}
+
+fun validateFutureInstantTimestamp(
+    isoTimestamp: String?,
+    nowEpochMillis: Long
+): String? {
+    val clean = isoTimestamp?.trim().orEmpty()
+    if (clean.isEmpty()) return "Please pick a valid future date and time."
+    val epochMs = parseIsoInstantToEpochMillis(clean)
+        ?: return "Please pick a valid date and time with timezone."
+    if (epochMs <= nowEpochMillis) {
+        return "Proposed time must be in the future."
+    }
+    return null
+}
+
+fun defaultFutureSwapDateTime(
+    today: CalendarDate,
+    preferredFreeDays: List<Int> = emptyList()
+): Triple<CalendarDate, Int, Int> {
+    val futureDates = (1..14).map { today.plusDays(it) }
+    val chosenDate = if (preferredFreeDays.isNotEmpty()) {
+        futureDates.firstOrNull { it.dayOfWeekMonday0() in preferredFreeDays } ?: futureDates.first()
+    } else {
+        futureDates.first()
+    }
+    return Triple(chosenDate, 17, 0)
+}
+
 // ==================== ONBOARDING COMPLETENESS (#64) ====================
 
 data class ProfileCompleteness(

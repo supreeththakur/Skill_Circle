@@ -1525,6 +1525,12 @@ begin
             new.month_name := to_char(new.class_date, 'FMMonth');
         end if;
         if current_user in ('anon', 'authenticated') then
+            if new.class_date is null then
+                raise exception 'Scheduled class date is required and must be valid';
+            end if;
+            if new.class_date < current_date then
+                raise exception 'Scheduled class date cannot be in the past';
+            end if;
             new.status := 'scheduled';
             new.completed_at := null;
         end if;
@@ -1549,6 +1555,9 @@ begin
            or new.status is distinct from old.status
            or new.completed_at is distinct from old.completed_at then
             raise exception 'Scheduled class ownership and status cannot be modified directly';
+        end if;
+        if new.class_date is distinct from old.class_date and (new.class_date is null or new.class_date < current_date) then
+            raise exception 'Scheduled class date cannot be in the past';
         end if;
     end if;
     return new;
@@ -3353,6 +3362,70 @@ alter table public.swap_requests add column if not exists counter_proposed_time 
 alter table public.swap_requests add column if not exists counter_proposed_start_at timestamptz;
 alter table public.swap_requests add column if not exists counter_message text not null default '';
 
+-- Enforce future proposed_start_at and protect timestamp/counter-proposal columns (#31)
+create or replace function public.enforce_swap_request_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' then
+        if new.sender_id is null then
+            new.sender_id := new.user_id;
+        end if;
+        if new.user_id is null then
+            new.user_id := new.sender_id;
+        end if;
+        if new.sender_id is distinct from new.user_id then
+            raise exception 'sender_id must match user_id';
+        end if;
+        if (new.recipient_id is not null and (new.recipient_id = new.user_id or new.recipient_id = new.sender_id))
+           or lower(btrim(new.mentor_id)) = lower(new.user_id::text) then
+            raise exception 'You cannot send a swap request to yourself';
+        end if;
+        if new.proposed_start_at is not null and new.proposed_start_at <= now() then
+            raise exception 'Proposed swap time must be in the future';
+        end if;
+        if new.expires_at is null then
+            new.expires_at := now() + interval '72 hours';
+        end if;
+        new.updated_at := now();
+        return new;
+    end if;
+
+    -- On direct UPDATE, authenticated/anon callers may only transition status (and updated_at).
+    -- Security definer RPCs (counter_propose_swap, expire_stale_swap_requests) execute as owner.
+    if current_user in ('anon', 'authenticated') then
+        if new.id is distinct from old.id
+           or new.user_id is distinct from old.user_id
+           or new.sender_id is distinct from old.sender_id
+           or new.recipient_id is distinct from old.recipient_id
+           or new.mentor_id is distinct from old.mentor_id
+           or new.sender_name is distinct from old.sender_name
+           or new.recipient_name is distinct from old.recipient_name
+           or new.teach_skill is distinct from old.teach_skill
+           or new.learn_skill is distinct from old.learn_skill
+           or new.proposed_time is distinct from old.proposed_time
+           or new.proposed_start_at is distinct from old.proposed_start_at
+           or new.expires_at is distinct from old.expires_at
+           or new.counter_proposed_time is distinct from old.counter_proposed_time
+           or new.counter_proposed_start_at is distinct from old.counter_proposed_start_at
+           or new.counter_message is distinct from old.counter_message
+           or new.mode is distinct from old.mode
+           or new.message is distinct from old.message
+           or new.is_sent_by_me is distinct from old.is_sent_by_me
+           or new.note is distinct from old.note
+           or new.created_at is distinct from old.created_at then
+            raise exception 'Only swap status can be updated';
+        end if;
+    end if;
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_swap_request_invariants() from public, anon, authenticated;
+
 do $$
 begin
     alter table public.swap_requests drop constraint if exists swap_requests_status_check;
@@ -3401,6 +3474,9 @@ declare
 begin
     if v_uid is null then
         raise exception 'Authentication required';
+    end if;
+    if coalesce(btrim(p_counter_time), '') = '' and p_counter_start_at is null then
+        raise exception 'Counter-proposed time is required';
     end if;
     if p_counter_start_at is not null and p_counter_start_at <= now() then
         raise exception 'Counter-proposed time must be in the future';
@@ -3463,9 +3539,17 @@ declare
     v_uid uuid := (select auth.uid());
     v_cls public.scheduled_classes%rowtype;
     v_other uuid;
+    v_target_date date;
 begin
     if v_uid is null then
         raise exception 'Authentication required';
+    end if;
+    v_target_date := public.parse_scheduled_class_date(p_year, p_month_name, p_day_of_month);
+    if v_target_date is null then
+        raise exception 'Please choose a valid class date';
+    end if;
+    if v_target_date < current_date then
+        raise exception 'Class date cannot be in the past';
     end if;
     select * into v_cls from public.scheduled_classes where id = p_class_id for update;
     if not found then
@@ -3483,7 +3567,7 @@ begin
         day_of_month = p_day_of_month,
         year = p_year,
         timing_label = p_timing_label,
-        class_date = public.parse_scheduled_class_date(p_year, p_month_name, p_day_of_month),
+        class_date = v_target_date,
         status = 'rescheduled',
         reschedule_reason = left(btrim(coalesce(p_reason, '')), 300),
         rescheduled_by = v_uid

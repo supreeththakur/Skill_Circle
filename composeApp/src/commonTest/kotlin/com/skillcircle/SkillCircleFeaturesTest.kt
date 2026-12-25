@@ -11,15 +11,23 @@ import com.skillcircle.model.WorkshopJoinGuard
 import com.skillcircle.model.calculateProfileCompleteness
 import com.skillcircle.model.computeAverageRating
 import com.skillcircle.model.computeReciprocalMatch
+import com.skillcircle.model.defaultFutureSwapDateTime
 import com.skillcircle.model.escapeSqlLikePattern
 import com.skillcircle.model.evaluateWorkshopJoinGuard
+import com.skillcircle.model.formatEpochMillisAsIsoUtc
+import com.skillcircle.model.formatTime12
+import com.skillcircle.model.formatTimeRange12
 import com.skillcircle.model.hasScheduleConflict
 import com.skillcircle.model.isFutureScheduledSlot
 import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.parseAuthDeepLink
+import com.skillcircle.model.parseIsoInstantToEpochMillis
+import com.skillcircle.model.resolveSwapDisplayTime
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateDobAgeRange
 import com.skillcircle.model.validateEmail
+import com.skillcircle.model.validateFutureDateTime
+import com.skillcircle.model.validateFutureInstantTimestamp
 import com.skillcircle.model.validateFutureScheduleProposal
 import com.skillcircle.model.validateOnboardingCompleteness
 import com.skillcircle.model.validatePasswordStrength
@@ -199,5 +207,100 @@ class SkillCircleFeaturesTest {
         assertEquals(ContactVisibility.ACCEPTED_SWAPS, ContactVisibility.fromWire("unknown"))
         assertEquals(ContactVisibility.NOBODY, ContactVisibility.fromWire("nobody"))
         assertEquals(ContactVisibility.EVERYONE, ContactVisibility.fromWire("everyone"))
+    }
+
+    @Test
+    fun isoInstantParsingFormattingAndTimezoneConversionWork() {
+        val utcMs = parseIsoInstantToEpochMillis("2026-12-26T11:30:00Z")
+        assertNotNull(utcMs)
+        assertEquals("2026-12-26T11:30:00Z", formatEpochMillisAsIsoUtc(utcMs))
+
+        // Equivalent offsets resolve to the exact same instant
+        assertEquals(utcMs, parseIsoInstantToEpochMillis("2026-12-26T17:00:00+05:30"))
+        assertEquals(utcMs, parseIsoInstantToEpochMillis("2026-12-26T06:30:00-05:00"))
+        assertEquals(utcMs, parseIsoInstantToEpochMillis("2026-12-26 11:30:00+00"))
+        assertEquals(utcMs, parseIsoInstantToEpochMillis("2026-12-26T17:00:00+0530"))
+        assertEquals(utcMs + 450L, parseIsoInstantToEpochMillis("2026-12-26T11:30:00.45Z"))
+
+        // Missing timezone, invalid calendar date, or legacy label are rejected
+        assertNull(parseIsoInstantToEpochMillis("2026-12-26T17:00:00"))
+        assertNull(parseIsoInstantToEpochMillis("2026-02-30T10:00:00Z"))
+        assertNull(parseIsoInstantToEpochMillis("Sat, 28 Nov · 11:00 am"))
+        assertNull(parseIsoInstantToEpochMillis(""))
+
+        // Recipient timezone conversion uses fixed offset converter (pure KMP math)
+        fun fixedOffsetConverter(offsetMinutes: Int): (Long) -> Pair<CalendarDate, Int> = { ms ->
+            val shifted = ms + offsetMinutes * 60_000L
+            val daySize = 86_400_000L
+            val rawQ = shifted / daySize
+            val rawR = shifted % daySize
+            val day = if (rawR != 0L && (shifted xor daySize) < 0L) rawQ - 1L else rawQ
+            val mod = if (rawR < 0L) rawR + daySize else rawR
+            val mins = (mod / 60_000L).toInt()
+            CalendarDate.fromEpochDay(day) to mins
+        }
+
+        val istLabel = resolveSwapDisplayTime(
+            proposedStartAt = "2026-12-26T11:30:00Z",
+            fallbackProposedTime = "legacy",
+            timezoneLabel = "Asia/Kolkata",
+            toLocalDateTime = fixedOffsetConverter(330)
+        )
+        val estLabel = resolveSwapDisplayTime(
+            proposedStartAt = "2026-12-26T11:30:00Z",
+            fallbackProposedTime = "legacy",
+            timezoneLabel = "America/New_York",
+            toLocalDateTime = fixedOffsetConverter(-300)
+        )
+        assertEquals("Sat, 26 Dec 2026 · 5:00 pm (Asia/Kolkata)", istLabel)
+        assertEquals("Sat, 26 Dec 2026 · 6:30 am (America/New_York)", estLabel)
+
+        // Crossing midnight back to previous day in recipient timezone
+        val prevDayEst = resolveSwapDisplayTime(
+            proposedStartAt = "2026-12-26T01:00:00Z",
+            fallbackProposedTime = "legacy",
+            timezoneLabel = "America/New_York",
+            toLocalDateTime = fixedOffsetConverter(-300)
+        )
+        assertEquals("Fri, 25 Dec 2026 · 8:00 pm (America/New_York)", prevDayEst)
+
+        // Legacy row without timestamp falls back gracefully
+        assertEquals(
+            "Sat, 28 Nov · 11:00 am",
+            resolveSwapDisplayTime(null, "Sat, 28 Nov · 11:00 am", "UTC", fixedOffsetConverter(0))
+        )
+    }
+
+    @Test
+    fun futureDateTimeAndTimestampValidationBlockPastTimes() {
+        val today = CalendarDate(2026, 12, 25)
+        val yesterday = CalendarDate(2026, 12, 24)
+        val tomorrow = CalendarDate(2026, 12, 26)
+        val nowMins = 14 * 60 + 30 // 2:30 pm
+
+        assertNotNull(validateFutureDateTime(yesterday, 18, 0, today, nowMins))
+        assertNotNull(validateFutureDateTime(today, 14, 30, today, nowMins))
+        assertNotNull(validateFutureDateTime(today, 10, 0, today, nowMins))
+        assertNull(validateFutureDateTime(today, 14, 45, today, nowMins))
+        assertNull(validateFutureDateTime(tomorrow, 9, 0, today, nowMins))
+
+        val nowMs = parseIsoInstantToEpochMillis("2026-12-25T18:24:00Z")!!
+        assertNotNull(validateFutureInstantTimestamp("2023-07-31T17:00:00Z", nowMs))
+        assertNotNull(validateFutureInstantTimestamp("2026-12-25T18:24:00Z", nowMs))
+        assertNotNull(validateFutureInstantTimestamp("2026-12-25T19:00:00", nowMs))
+        assertNotNull(validateFutureInstantTimestamp("", nowMs))
+        assertNull(validateFutureInstantTimestamp("2026-12-26T11:30:00Z", nowMs))
+
+        val (defaultDate, defaultH, defaultM) = defaultFutureSwapDateTime(today, preferredFreeDays = listOf(0)) // Monday
+        assertTrue(defaultDate > today)
+        assertEquals(0, defaultDate.dayOfWeekMonday0())
+        assertEquals(17, defaultH)
+        assertEquals(0, defaultM)
+
+        assertEquals("12:00 am", formatTime12(0, 0))
+        assertEquals("12:15 pm", formatTime12(12, 15))
+        assertEquals("5:30 pm", formatTime12(17, 30))
+        assertEquals("11:30 am - 12:30 pm", formatTimeRange12(11, 30))
+        assertEquals("5:00 pm - 6:00 pm", formatTimeRange12(17, 0))
     }
 }
