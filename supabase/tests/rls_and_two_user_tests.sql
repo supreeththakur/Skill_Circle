@@ -38,18 +38,131 @@ begin
     raise notice 'PASS: Cross-user private profile read blocked';
 end $$;
 
--- 3. Verify search_members escapes SQL wildcards (%) and returns no private email/phone
+-- 3. Verify search_members escapes SQL wildcards (%, _, \), supports pagination, and returns no private email/phone (#39)
+reset role;
+insert into auth.users (id, email) values
+    ('dddddddd-0000-0000-0000-000000000001', 'search1.test@example.com'),
+    ('dddddddd-0000-0000-0000-000000000002', 'search2.test@example.com'),
+    ('dddddddd-0000-0000-0000-000000000003', 'search3.test@example.com'),
+    ('dddddddd-0000-0000-0000-000000000004', 'search4.test@example.com'),
+    ('dddddddd-0000-0000-0000-000000000005', 'search5.test@example.com')
+on conflict (id) do nothing;
+
+update public.profiles
+set username = 'search_plain', first_name = 'Plain', last_name = 'User',
+    occupation = 'Teacher', skill_owned = 'Piano', email = 'private.plain@example.com', phone = '+15550001111'
+where id = 'dddddddd-0000-0000-0000-000000000001';
+update public.profiles
+set username = 'axbuser', first_name = 'Axb', last_name = 'User',
+    occupation = 'Mentor', skill_owned = 'Chess', email = 'private.axb@example.com', phone = '+15550002222'
+where id = 'dddddddd-0000-0000-0000-000000000002';
+update public.profiles
+set username = 'a_b_user', first_name = 'Underscore', last_name = 'User',
+    occupation = 'Coder', skill_owned = 'Rust', email = 'private.under@example.com', phone = '+15550003333'
+where id = 'dddddddd-0000-0000-0000-000000000003';
+update public.profiles
+set username = 'pctuser', first_name = 'Percent', last_name = 'User',
+    occupation = 'Coach', skill_owned = '100% Acoustic', email = 'private.pct@example.com', phone = '+15550004444'
+where id = 'dddddddd-0000-0000-0000-000000000004';
+update public.profiles
+set username = 'escuser', first_name = 'Escape', last_name = 'User',
+    occupation = 'Design\Art', skill_owned = 'C\_Test', email = 'private.esc@example.com', phone = '+15550005555'
+where id = 'dddddddd-0000-0000-0000-000000000005';
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+
 do $$
 declare
     v_count int;
+    v_matches text[];
+    v_ids_p0 uuid[];
+    v_ids_p1 uuid[];
+    v_sig text;
 begin
-    select count(*) into v_count from public.search_members('%', 25, 0);
-    if v_count <> 0 then
-        raise notice 'NOTE: Wildcard %% matched % rows (verify none only matched literal %%)', v_count;
-    else
-        raise notice 'PASS: Wildcard %% did not match arbitrary profiles';
+    -- Literal % matches only pctuser among synthetic fixtures
+    select coalesce(array_agg(username order by username), array[]::text[]) into v_matches
+    from public.search_members('%', 50, 0)
+    where id::text like 'dddddddd-0000-0000-0000-00000000000%';
+    if v_matches <> array['pctuser'] then
+        raise exception 'FAIL: Literal %% matched % (expected {pctuser})', v_matches;
     end if;
+
+    -- Literal a_b matches only a_b_user, not axbuser
+    select coalesce(array_agg(username order by username), array[]::text[]) into v_matches
+    from public.search_members('a_b', 50, 0)
+    where id::text like 'dddddddd-0000-0000-0000-00000000000%';
+    if v_matches <> array['a_b_user'] then
+        raise exception 'FAIL: Literal a_b matched % (expected {a_b_user})', v_matches;
+    end if;
+
+    -- Literal \ and \_ match only escuser
+    select coalesce(array_agg(username order by username), array[]::text[]) into v_matches
+    from public.search_members('\', 50, 0)
+    where id::text like 'dddddddd-0000-0000-0000-00000000000%';
+    if v_matches <> array['escuser'] then
+        raise exception 'FAIL: Literal \\ matched % (expected {escuser})', v_matches;
+    end if;
+    select coalesce(array_agg(username order by username), array[]::text[]) into v_matches
+    from public.search_members('\_', 50, 0)
+    where id::text like 'dddddddd-0000-0000-0000-00000000000%';
+    if v_matches <> array['escuser'] then
+        raise exception 'FAIL: Literal \\_ matched % (expected {escuser})', v_matches;
+    end if;
+
+    -- Leading @ alone does not match arbitrary usernames
+    select count(*) into v_count
+    from public.search_members('@', 50, 0)
+    where id::text like 'dddddddd-0000-0000-0000-00000000000%';
+    if v_count <> 0 then
+        raise exception 'FAIL: Bare @ matched % synthetic rows (expected 0)', v_count;
+    end if;
+
+    -- Private email/phone are not searchable or returned
+    select count(*) into v_count from public.search_members('private.plain@example.com', 50, 0);
+    if v_count <> 0 then
+        raise exception 'FAIL: Private email was searchable';
+    end if;
+    select count(*) into v_count from public.search_members('+15550001111', 50, 0);
+    if v_count <> 0 then
+        raise exception 'FAIL: Private phone was searchable';
+    end if;
+    v_sig := lower(pg_get_function_result('public.search_members(text, int, int)'::regprocedure));
+    if v_sig like '%email%' or v_sig like '%phone%' then
+        raise exception 'FAIL: search_members return signature exposes private fields: %', v_sig;
+    end if;
+
+    -- Limit/offset pagination returns disjoint pages and clamps invalid bounds
+    select array_agg(id) into v_ids_p0 from public.search_members('', 2, 0);
+    select array_agg(id) into v_ids_p1 from public.search_members('', 2, 2);
+    if coalesce(array_length(v_ids_p0, 1), 0) <> 2 or coalesce(array_length(v_ids_p1, 1), 0) <> 2 then
+        raise exception 'FAIL: Expected 2 rows on each page (p0=%, p1=%)', v_ids_p0, v_ids_p1;
+    end if;
+    if v_ids_p0 && v_ids_p1 then
+        raise exception 'FAIL: Overlapping rows across paginated pages (p0=%, p1=%)', v_ids_p0, v_ids_p1;
+    end if;
+    select count(*) into v_count from public.search_members('', 0, -5);
+    if v_count <> 1 then
+        raise exception 'FAIL: Expected limit=0, offset=-5 to clamp to 1 row, got %', v_count;
+    end if;
+    select count(*) into v_count from public.search_members('', 500, -10);
+    if v_count > 50 or v_count < 5 then
+        raise exception 'FAIL: Expected limit=500, offset=-10 to return 5..50 rows, got %', v_count;
+    end if;
+
+    raise notice 'PASS: search_members escapes %%, _, \\, paginates deterministically, and omits email/phone';
 end $$;
+
+reset role;
+delete from auth.users where id in (
+    'dddddddd-0000-0000-0000-000000000001',
+    'dddddddd-0000-0000-0000-000000000002',
+    'dddddddd-0000-0000-0000-000000000003',
+    'dddddddd-0000-0000-0000-000000000004',
+    'dddddddd-0000-0000-0000-000000000005'
+);
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
 
 -- 4. Verify non-admin User A cannot read admin reports or grant self admin role
 do $$

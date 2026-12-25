@@ -11,6 +11,7 @@ import com.skillcircle.model.isAuthRejectionStatusCode
 import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.isDuplicateUsernameError
 import com.skillcircle.model.isSelfSwapTarget
+import com.skillcircle.model.matchesMemberSearchLiterally
 import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
@@ -684,7 +685,7 @@ class SupabaseBackend {
         offset: Int = 0
     ): List<MemberDirectoryRow> {
         val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
-        val cleaned = query.trim().removePrefix("@")
+        val cleaned = query.trim()
         val (safeLimit, safeOffset) = normalizeSearchPage(limit, offset)
         return runCatching {
             c.postgrest.rpc(
@@ -695,14 +696,32 @@ class SupabaseBackend {
                     put("page_offset", safeOffset)
                 }
             ).decodeList<MemberDirectoryRow>()
-        }.getOrElse {
-            // Backward-compatibility retry for older 1-arg RPC signature; never fall back to raw profiles table.
-            runCatching {
+        }.getOrElse { err ->
+            if (err is CancellationException) throw err
+            // Backward-compatibility retry only for older 1-arg RPC signature; never fall back to raw profiles table.
+            if (!isMissingFunctionError(err)) return emptyList()
+            val stripped = cleaned.trimStart('@')
+            val legacyQuery = if (stripped.isEmpty()) cleaned else stripped
+            val legacyRows = runCatching {
                 c.postgrest.rpc(
                     "search_members",
-                    buildJsonObject { put("search_query", cleaned) }
+                    buildJsonObject { put("search_query", legacyQuery) }
                 ).decodeList<MemberDirectoryRow>()
+            }.onFailure { legacyErr ->
+                if (legacyErr is CancellationException) throw legacyErr
             }.getOrDefault(emptyList())
+            val filtered = legacyRows.filter { row ->
+                matchesMemberSearchLiterally(
+                    username = row.username,
+                    firstName = row.firstName,
+                    lastName = row.lastName,
+                    occupation = row.occupation,
+                    skillOwned = row.skillOwned,
+                    rawQuery = cleaned
+                )
+            }
+            if (safeOffset >= filtered.size) emptyList()
+            else filtered.drop(safeOffset).take(safeLimit)
         }
     }
 
@@ -937,6 +956,16 @@ class SupabaseBackend {
             msg.contains("42703", ignoreCase = true) ||
             msg.contains("does not exist", ignoreCase = true) ||
             (msg.contains("column", ignoreCase = true) && msg.contains("schema cache", ignoreCase = true))
+    }
+
+    private fun isMissingFunctionError(err: Throwable): Boolean {
+        val msg = err.message.orEmpty()
+        return msg.contains("PGRST202", ignoreCase = true) ||
+            msg.contains("42883", ignoreCase = true) ||
+            (msg.contains("function", ignoreCase = true) &&
+                (msg.contains("not found", ignoreCase = true) ||
+                    msg.contains("does not exist", ignoreCase = true) ||
+                    msg.contains("schema cache", ignoreCase = true)))
     }
 
     private fun encodeWithoutNulls(jsonObject: JsonObject, dropKeys: Set<String> = emptySet()): JsonObject =

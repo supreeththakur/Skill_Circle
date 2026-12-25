@@ -62,6 +62,35 @@ fun escapeSqlLikePattern(raw: String): String {
 fun normalizeSearchPage(limit: Int, offset: Int): Pair<Int, Int> =
     limit.coerceIn(1, MAX_SEARCH_PAGE_SIZE) to offset.coerceAtLeast(0)
 
+/**
+ * Literal (non-wildcard) member search match mirroring `public.search_members`.
+ * Used to guard backward-compatibility fallbacks so `%`, `_`, and `\` never act as wildcards.
+ */
+fun matchesMemberSearchLiterally(
+    username: String,
+    firstName: String,
+    lastName: String,
+    occupation: String,
+    skillOwned: String,
+    rawQuery: String
+): Boolean {
+    val trimmed = rawQuery.trim()
+    if (trimmed.isEmpty()) return true
+    val needle = trimmed.lowercase()
+    val handleNeedle = trimmed.trimStart('@').lowercase()
+    val fullName = "${firstName.trim()} ${lastName.trim()}".trim().lowercase()
+    return (handleNeedle.isNotEmpty() && username.lowercase().contains(handleNeedle)) ||
+        fullName.contains(needle) ||
+        occupation.lowercase().contains(needle) ||
+        skillOwned.lowercase().contains(needle)
+}
+
+/**
+ * True when an offset-paginated result filled the clamped limit, indicating another page may exist.
+ */
+fun hasMoreSearchPages(returnedCount: Int, requestedLimit: Int): Boolean =
+    returnedCount >= requestedLimit.coerceIn(1, MAX_SEARCH_PAGE_SIZE)
+
 // ==================== VALIDATORS (#40) ====================
 
 private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$")

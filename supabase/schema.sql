@@ -222,6 +222,8 @@ as $$
     select replace(replace(replace(coalesce(raw_text, ''), '\', '\\'), '%', '\%'), '_', '\_');
 $$;
 
+revoke execute on function public.escape_like_pattern(text) from public, anon, authenticated;
+
 drop function if exists public.search_members(text);
 create or replace function public.search_members(
     search_query text default '',
@@ -266,7 +268,10 @@ as $$
     from public.profiles p
     where (
         btrim(coalesce(search_query, '')) = ''
-        or lower(p.username) like '%' || public.escape_like_pattern(lower(ltrim(btrim(search_query), '@'))) || '%' escape '\'
+        or (
+            ltrim(btrim(search_query), '@') <> ''
+            and lower(p.username) like '%' || public.escape_like_pattern(lower(ltrim(btrim(search_query), '@'))) || '%' escape '\'
+        )
         or lower(trim(p.first_name || ' ' || p.last_name)) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
         or lower(p.occupation) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
         or lower(p.skill_owned) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
@@ -280,13 +285,19 @@ as $$
         )
     )
     order by
-        case when lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@')) then 0 else 1 end,
-        p.updated_at desc
+        case
+            when ltrim(btrim(coalesce(search_query, '')), '@') <> ''
+                 and lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@'))
+            then 0
+            else 1
+        end,
+        p.updated_at desc,
+        p.id asc
     limit least(greatest(coalesce(page_limit, 25), 1), 50)
     offset greatest(coalesce(page_offset, 0), 0);
 $$;
 
-revoke execute on function public.search_members(text, int, int) from public;
+revoke execute on function public.search_members(text, int, int) from public, anon;
 grant execute on function public.search_members(text, int, int) to authenticated;
 
 -- Auto-create profile row on auth.users signup

@@ -1,6 +1,7 @@
 package com.skillcircle
 
 import com.skillcircle.backend.AppStorageSessionManager
+import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.SupabaseBackend
@@ -33,10 +34,12 @@ import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatTime12
 import com.skillcircle.model.formatTimeRange12
 import com.skillcircle.model.formatNotificationTimestamp
+import com.skillcircle.model.hasMoreSearchPages
 import com.skillcircle.model.hasScheduleConflict
 import com.skillcircle.model.isFutureScheduledSlot
 import com.skillcircle.model.isUserScopedStorageKey
 import com.skillcircle.model.mapBackendNotificationToUi
+import com.skillcircle.model.matchesMemberSearchLiterally
 import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.parseAuthDeepLink
 import com.skillcircle.model.parseIsoInstantToEpochMillis
@@ -78,10 +81,55 @@ class SkillCircleFeaturesTest {
     @Test
     fun sqlLikeEscapingNeutralizesWildcards() {
         assertEquals("100\\%\\_test\\\\path", escapeSqlLikePattern("100%_test\\path"))
+        assertEquals("\\\\%", escapeSqlLikePattern("\\%"))
+        assertEquals("\\\\_", escapeSqlLikePattern("\\_"))
         assertEquals("guitar", escapeSqlLikePattern("guitar"))
         val (lim, off) = normalizeSearchPage(500, -10)
         assertEquals(50, lim)
         assertEquals(0, off)
+        assertEquals(1 to 0, normalizeSearchPage(0, 0))
+        assertEquals(1 to 25, normalizeSearchPage(-5, 25))
+        assertTrue(hasMoreSearchPages(25, 25))
+        assertFalse(hasMoreSearchPages(24, 25))
+        assertTrue(hasMoreSearchPages(50, 500))
+        assertFalse(hasMoreSearchPages(49, 500))
+    }
+
+    @Test
+    fun literalMemberSearchAndPublicFieldsExcludeWildcardsAndContacts() {
+        assertTrue(
+            matchesMemberSearchLiterally("a_b_user", "Alice", "Dev", "Coder", "Rust", "a_b")
+        )
+        assertFalse(
+            matchesMemberSearchLiterally("axbuser", "Axb", "Dev", "Coder", "Chess", "a_b")
+        )
+        assertTrue(
+            matchesMemberSearchLiterally("pct", "Pat", "Lee", "Coach", "100% Acoustic", "%")
+        )
+        assertFalse(
+            matchesMemberSearchLiterally("plain", "Plain", "User", "Teacher", "Piano", "%")
+        )
+        assertTrue(
+            matchesMemberSearchLiterally("esc", "Eve", "Ray", "Design\\Art", "C\\_Test", "\\_")
+        )
+        assertFalse(
+            matchesMemberSearchLiterally("plain", "Plain", "User", "Teacher", "Piano", "\\")
+        )
+        assertFalse(
+            matchesMemberSearchLiterally("alice_dev", "Alice", "Dev", "Teacher", "Piano", "@")
+        )
+        assertTrue(
+            matchesMemberSearchLiterally("alice_dev", "Alice", "Dev", "Teacher", "Piano", "@alice_d")
+        )
+        assertTrue(
+            matchesMemberSearchLiterally("alice_dev", "Alice", "Dev", "Teacher", "Piano", "   ")
+        )
+
+        val descriptor = MemberDirectoryRow.serializer().descriptor
+        val fields = (0 until descriptor.elementsCount).map { descriptor.getElementName(it).lowercase() }.toSet()
+        assertFalse("email" in fields)
+        assertFalse("phone" in fields)
+        assertTrue("username" in fields)
     }
 
     @Test

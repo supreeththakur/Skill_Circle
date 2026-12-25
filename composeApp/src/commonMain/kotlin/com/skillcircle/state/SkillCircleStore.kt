@@ -83,7 +83,9 @@ import com.skillcircle.model.calculateWeeklyRolloutStatus
 import com.skillcircle.model.resolveDisplayedRating
 import com.skillcircle.model.computeReciprocalMatch
 import com.skillcircle.model.evaluateWorkshopJoinGuard
+import com.skillcircle.model.hasMoreSearchPages
 import com.skillcircle.model.hasScheduleConflict
+import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY
 import com.skillcircle.model.DEFAULT_DRAFT_GAP_DAYS
 import com.skillcircle.model.DEFAULT_DRAFT_TIMING
@@ -265,6 +267,7 @@ class SkillCircleStore {
     private var pendingOpenThreadId: String? = null
     private var pendingOpenSwapTab: SwapTab? = null
     private var directorySearchJob: Job? = null
+    private var directorySearchSeq = 0L
     private val listStates = mutableMapOf<String, LazyListState>()
     private val scrollStates = mutableMapOf<String, ScrollState>()
 
@@ -346,6 +349,14 @@ class SkillCircleStore {
     val mentors = mutableStateListOf<Mentor>()
     val directoryUsers = mutableStateListOf<Mentor>()
     var isSearchingDirectory by mutableStateOf(false)
+    var directorySearchQuery by mutableStateOf("")
+        private set
+    var directoryPageOffset by mutableStateOf(0)
+        private set
+    var hasMoreDirectoryResults by mutableStateOf(false)
+        private set
+    var isLoadingMoreDirectory by mutableStateOf(false)
+        private set
     val courses = mutableStateListOf<Course>()
     val articles: List<ExploreArticle> = SeedData.articles
 
@@ -870,6 +881,10 @@ class SkillCircleStore {
         isSavingUsername = false
         isAuthBusy = false
         isSearchingDirectory = false
+        isLoadingMoreDirectory = false
+        directorySearchQuery = ""
+        directoryPageOffset = 0
+        hasMoreDirectoryResults = false
         lastBackendError = null
         pendingExpiredSessionNotice = false
         isDrawerOpen = false
@@ -881,6 +896,7 @@ class SkillCircleStore {
         hasHydratedInitialSwaps = false
         pendingOpenThreadId = null
         pendingOpenSwapTab = null
+        directorySearchSeq += 1
         directorySearchJob?.cancel()
         directorySearchJob = null
         listStates.clear()
@@ -1825,7 +1841,15 @@ class SkillCircleStore {
 
         val mentorIds = mappedMentors.mapTo(mutableSetOf()) { it.id }
         val authUid = if (hasAuthenticatedUser) (currentUserId ?: snapshot.profile?.id) else null
+        directorySearchSeq += 1
+        directorySearchJob?.cancel()
+        directorySearchJob = null
+        isSearchingDirectory = false
         directoryUsers.clear()
+        directorySearchQuery = ""
+        directoryPageOffset = snapshot.members.size
+        hasMoreDirectoryResults = hasMoreSearchPages(snapshot.members.size, 25)
+        isLoadingMoreDirectory = false
         if (snapshot.members.isNotEmpty()) {
             directoryUsers.addAll(
                 deduplicateCatalogItems(
@@ -2447,59 +2471,102 @@ class SkillCircleStore {
         return true
     }
 
-    fun searchDirectoryByQuery(rawQuery: String) {
-        val clean = rawQuery.trim().removePrefix("@")
+    fun searchDirectoryByQuery(rawQuery: String, pageSize: Int = 25) {
+        val clean = rawQuery.trim()
+        val (safeLimit, _) = normalizeSearchPage(pageSize, 0)
+        val seq = ++directorySearchSeq
+        directorySearchQuery = clean
+        directoryPageOffset = 0
+        hasMoreDirectoryResults = false
+        isLoadingMoreDirectory = false
         directorySearchJob?.cancel()
         directorySearchJob = backendScope.launch {
             isSearchingDirectory = true
-            val found = supabase.searchMembers(clean)
-            val mentorIds = mentors.map { it.id }.toSet()
-            val uid = currentUserId
-            val ownHandle = normalizeUsername(userProfile.username)
-            val mapped = found
-                .filter { it.id !in mentorIds }
-                .filter { it.username.isNotBlank() || it.firstName.isNotBlank() }
-                .filter { member ->
-                    shouldDisplayMemberInExplore(
-                        memberId = member.id,
-                        memberUsername = member.username,
-                        rawQuery = rawQuery,
-                        currentUserId = uid
-                    )
+            try {
+                val found = supabase.searchMembers(clean, limit = safeLimit, offset = 0)
+                if (seq != directorySearchSeq) return@launch
+                val mapped = mapDirectoryRows(found, rawQuery)
+                directoryUsers.clear()
+                directoryUsers.addAll(mapped)
+                directoryPageOffset = found.size
+                hasMoreDirectoryResults = hasMoreSearchPages(found.size, safeLimit)
+            } finally {
+                if (seq == directorySearchSeq) {
+                    isSearchingDirectory = false
                 }
-                .map { memberRowToMentor(it) }
-                .toMutableList()
-            // Include the signed-in user's own account only when searching their exact complete username
-            if (uid != null &&
-                isExactUsernameQuery(rawQuery, ownHandle) &&
-                mapped.none { it.id == uid } &&
-                uid !in mentorIds
-            ) {
-                mapped.add(
-                    memberRowToMentor(
-                        MemberDirectoryRow(
-                            id = uid,
-                            username = ownHandle,
-                            firstName = userProfile.firstName,
-                            lastName = userProfile.lastName,
-                            occupation = userProfile.occupation,
-                            skillOwned = userProfile.skillOwned,
-                            experienceYears = userProfile.experienceYears,
-                            location = userProfile.location,
-                            workLink = userProfile.workLink,
-                            description = userProfile.description,
-                            achievements = userProfile.achievements,
-                            avatarUrl = remoteAvatarUrl,
-                            swapsCount = swapsCount,
-                            likesCount = likesCount
-                        )
-                    )
+            }
+        }
+    }
+
+    fun loadMoreDirectoryResults(pageSize: Int = 25) {
+        if (isSearchingDirectory || isLoadingMoreDirectory || !hasMoreDirectoryResults) return
+        val seq = directorySearchSeq
+        val activeQuery = directorySearchQuery
+        val (safeLimit, nextOffset) = normalizeSearchPage(pageSize, directoryPageOffset)
+        isLoadingMoreDirectory = true
+        backendScope.launch {
+            try {
+                val found = supabase.searchMembers(activeQuery, limit = safeLimit, offset = nextOffset)
+                if (seq != directorySearchSeq || directorySearchQuery != activeQuery) return@launch
+                val existingIds = directoryUsers.mapTo(mutableSetOf()) { it.id }
+                val mapped = mapDirectoryRows(found, activeQuery)
+                    .filter { it.id !in existingIds }
+                directoryUsers.addAll(mapped)
+                directoryPageOffset = nextOffset + found.size
+                hasMoreDirectoryResults = hasMoreSearchPages(found.size, safeLimit)
+            } finally {
+                if (seq == directorySearchSeq) {
+                    isLoadingMoreDirectory = false
+                }
+            }
+        }
+    }
+
+    private fun mapDirectoryRows(found: List<MemberDirectoryRow>, rawQuery: String): List<Mentor> {
+        val mentorIds = mentors.mapTo(mutableSetOf()) { it.id }
+        val uid = currentUserId
+        val ownHandle = normalizeUsername(userProfile.username)
+        val mapped = found
+            .filter { it.id !in mentorIds }
+            .filter { it.username.isNotBlank() || it.firstName.isNotBlank() }
+            .filter { member ->
+                shouldDisplayMemberInExplore(
+                    memberId = member.id,
+                    memberUsername = member.username,
+                    rawQuery = rawQuery,
+                    currentUserId = uid
                 )
             }
-            directoryUsers.clear()
-            directoryUsers.addAll(mapped)
-            isSearchingDirectory = false
+            .map { memberRowToMentor(it) }
+            .toMutableList()
+        // Include the signed-in user's own account only when searching their exact complete username
+        if (uid != null &&
+            isExactUsernameQuery(rawQuery, ownHandle) &&
+            mapped.none { it.id == uid } &&
+            uid !in mentorIds
+        ) {
+            mapped.add(
+                memberRowToMentor(
+                    MemberDirectoryRow(
+                        id = uid,
+                        username = ownHandle,
+                        firstName = userProfile.firstName,
+                        lastName = userProfile.lastName,
+                        occupation = userProfile.occupation,
+                        skillOwned = userProfile.skillOwned,
+                        experienceYears = userProfile.experienceYears,
+                        location = userProfile.location,
+                        workLink = userProfile.workLink,
+                        description = userProfile.description,
+                        achievements = userProfile.achievements,
+                        avatarUrl = remoteAvatarUrl,
+                        swapsCount = swapsCount,
+                        likesCount = likesCount
+                    )
+                )
+            )
         }
+        return mapped
     }
 
     private fun memberRowToMentor(m: MemberDirectoryRow): Mentor {
