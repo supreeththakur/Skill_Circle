@@ -704,6 +704,108 @@ fun canWithdrawPendingSwap(
     swapSenderId == currentUserId &&
         (status == SwapStatus.PENDING || status == SwapStatus.SEEN)
 
+const val SWAP_REQUEST_CREDIT_COST = 1
+
+enum class SwapRequestGuard {
+    ALLOW,
+    SELF_REQUEST,
+    IN_FLIGHT,
+    ALREADY_PENDING,
+    INCOMING_PENDING,
+    ALREADY_ACCEPTED,
+    INSUFFICIENT_CREDITS
+}
+
+fun isSelfSwapTarget(
+    currentUserId: String?,
+    targetMentorId: String,
+    targetRecipientId: String? = null
+): Boolean {
+    val uid = currentUserId?.trim().orEmpty()
+    if (uid.isEmpty()) return false
+    val mentor = targetMentorId.trim()
+    val recipient = targetRecipientId?.trim().orEmpty()
+    return mentor.equals(uid, ignoreCase = true) ||
+        (recipient.isNotEmpty() && recipient.equals(uid, ignoreCase = true))
+}
+
+fun evaluateSwapRequestGuard(
+    currentUserId: String,
+    targetMentorId: String,
+    targetRecipientId: String? = null,
+    existingSwaps: List<SwapEntry>,
+    availableCredits: Int,
+    inFlightTargetIds: Set<String> = emptySet(),
+    requiredCredits: Int = SWAP_REQUEST_CREDIT_COST
+): SwapRequestGuard {
+    val uid = currentUserId.trim()
+    val normalizedTarget = targetMentorId.trim().lowercase()
+    val normalizedRecipient = targetRecipientId?.trim()?.lowercase().orEmpty()
+
+    if (isSelfSwapTarget(uid, targetMentorId, targetRecipientId)) {
+        return SwapRequestGuard.SELF_REQUEST
+    }
+
+    val normalizedInFlight = inFlightTargetIds.map { it.trim().lowercase() }.toSet()
+    if (normalizedTarget in normalizedInFlight ||
+        (normalizedRecipient.isNotEmpty() && normalizedRecipient in normalizedInFlight)
+    ) {
+        return SwapRequestGuard.IN_FLIGHT
+    }
+
+    val matchingSwaps = existingSwaps.filter { entry ->
+        val candidates = listOfNotNull(entry.mentorId, entry.recipientId, entry.senderId)
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && !it.equals(uid, ignoreCase = true) }
+        normalizedTarget in candidates ||
+            (normalizedRecipient.isNotEmpty() && normalizedRecipient in candidates)
+    }
+
+    if (matchingSwaps.any { it.status == SwapStatus.ACCEPTED }) {
+        return SwapRequestGuard.ALREADY_ACCEPTED
+    }
+
+    if (matchingSwaps.any { entry ->
+            (entry.status == SwapStatus.PENDING || entry.status == SwapStatus.SEEN) &&
+                (entry.isSentByMe || entry.senderId?.trim()?.equals(uid, ignoreCase = true) == true)
+        }
+    ) {
+        return SwapRequestGuard.ALREADY_PENDING
+    }
+
+    if (matchingSwaps.any { entry ->
+            (entry.status == SwapStatus.PENDING || entry.status == SwapStatus.SEEN) &&
+                !entry.isSentByMe &&
+                entry.senderId?.trim()?.equals(uid, ignoreCase = true) != true
+        }
+    ) {
+        return SwapRequestGuard.INCOMING_PENDING
+    }
+
+    if (availableCredits < requiredCredits) {
+        return SwapRequestGuard.INSUFFICIENT_CREDITS
+    }
+
+    return SwapRequestGuard.ALLOW
+}
+
+fun swapRequestGuardMessage(
+    guard: SwapRequestGuard,
+    countdownLabel: String = ""
+): String? = when (guard) {
+    SwapRequestGuard.ALLOW -> null
+    SwapRequestGuard.SELF_REQUEST -> "You cannot send a swap request to yourself"
+    SwapRequestGuard.IN_FLIGHT -> "Swap request is already being sent"
+    SwapRequestGuard.ALREADY_PENDING -> "You already have a pending swap request with this member"
+    SwapRequestGuard.INCOMING_PENDING -> "This member already sent you a swap request. Check your Received tab."
+    SwapRequestGuard.ALREADY_ACCEPTED -> "You already have an accepted swap with this member"
+    SwapRequestGuard.INSUFFICIENT_CREDITS -> if (countdownLabel.isNotBlank()) {
+        "You need at least 1 time credit to send a swap request · Refills Sunday in $countdownLabel"
+    } else {
+        "You need at least 1 time credit to send a swap request"
+    }
+}
+
 fun parseSwapSummary(note: String): String {
     val clean = note.substringBefore(" |").trim()
     return clean.ifBlank { "Skill swap request" }

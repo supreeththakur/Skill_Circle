@@ -594,6 +594,46 @@ end $$;
 
 do $$
 begin
+    -- Remove any legacy self-swap rows before enforcing the self-request check constraint
+    delete from public.swap_requests
+    where (recipient_id is not null and (recipient_id = user_id or recipient_id = sender_id))
+       or lower(btrim(mentor_id)) = lower(user_id::text)
+       or (sender_id is not null and lower(btrim(mentor_id)) = lower(sender_id::text));
+
+    -- Deduplicate legacy pending/seen requests to the same sender+target, keeping the latest
+    with ranked_sender_target as (
+        select
+            id,
+            row_number() over (
+                partition by coalesce(sender_id, user_id), lower(btrim(mentor_id))
+                order by updated_at desc, created_at desc, id desc
+            ) as rn
+        from public.swap_requests
+        where status in ('PENDING', 'SEEN')
+    )
+    delete from public.swap_requests sr
+    using ranked_sender_target r
+    where sr.id = r.id
+      and r.rn > 1;
+
+    -- Deduplicate legacy pending/seen requests for the same unordered peer pair, keeping the latest
+    with ranked_pair as (
+        select
+            id,
+            row_number() over (
+                partition by least(coalesce(sender_id, user_id), recipient_id),
+                             greatest(coalesce(sender_id, user_id), recipient_id)
+                order by updated_at desc, created_at desc, id desc
+            ) as rn
+        from public.swap_requests
+        where recipient_id is not null
+          and status in ('PENDING', 'SEEN')
+    )
+    delete from public.swap_requests sr
+    using ranked_pair r
+    where sr.id = r.id
+      and r.rn > 1;
+
     if not exists (
         select 1 from pg_constraint
         where conname = 'swap_requests_status_check'
@@ -602,6 +642,20 @@ begin
         alter table public.swap_requests
             add constraint swap_requests_status_check
             check (status in ('PENDING', 'SEEN', 'ACCEPTED', 'DECLINED'));
+    end if;
+
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'swap_requests_no_self_request'
+          and conrelid = 'public.swap_requests'::regclass
+    ) then
+        alter table public.swap_requests
+            add constraint swap_requests_no_self_request
+            check (
+                (recipient_id is null or (recipient_id <> user_id and (sender_id is null or recipient_id <> sender_id)))
+                and lower(btrim(mentor_id)) <> lower(user_id::text)
+                and (sender_id is null or lower(btrim(mentor_id)) <> lower(sender_id::text))
+            );
     end if;
 end $$;
 
@@ -620,6 +674,10 @@ begin
         end if;
         if new.sender_id is distinct from new.user_id then
             raise exception 'sender_id must match user_id';
+        end if;
+        if (new.recipient_id is not null and (new.recipient_id = new.user_id or new.recipient_id = new.sender_id))
+           or lower(btrim(new.mentor_id)) = lower(new.user_id::text) then
+            raise exception 'You cannot send a swap request to yourself';
         end if;
         new.updated_at := now();
         return new;
@@ -662,6 +720,19 @@ create index if not exists idx_swap_requests_sender_id on public.swap_requests (
 create index if not exists idx_swap_requests_recipient_id on public.swap_requests (recipient_id);
 create index if not exists idx_swap_requests_updated_at on public.swap_requests (updated_at desc);
 
+-- Prevent duplicate pending/seen requests to the same target (including non-UUID catalog mentors)
+create unique index if not exists idx_swap_requests_unique_pending_sender_target
+    on public.swap_requests (coalesce(sender_id, user_id), lower(btrim(mentor_id)))
+    where status in ('PENDING', 'SEEN');
+
+-- Prevent simultaneous opposite pending/seen requests between the same pair of users
+create unique index if not exists idx_swap_requests_unique_pending_pair
+    on public.swap_requests (
+        least(coalesce(sender_id, user_id), recipient_id),
+        greatest(coalesce(sender_id, user_id), recipient_id)
+    )
+    where recipient_id is not null and status in ('PENDING', 'SEEN');
+
 alter table public.swap_requests enable row level security;
 
 drop policy if exists "Users manage own swap requests" on public.swap_requests;
@@ -683,6 +754,7 @@ create policy "Senders can create swap requests"
         (select auth.uid()) = user_id
         and (sender_id is null or (select auth.uid()) = sender_id)
         and (recipient_id is null or recipient_id <> (select auth.uid()))
+        and lower(btrim(mentor_id)) <> lower((select auth.uid())::text)
         and status in ('PENDING', 'SEEN')
     );
 

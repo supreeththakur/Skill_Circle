@@ -54,8 +54,10 @@ import com.skillcircle.model.Course
 import com.skillcircle.model.ExploreArticle
 import com.skillcircle.model.Mentor
 import com.skillcircle.model.ScheduledClass
+import com.skillcircle.model.SwapRequestGuard
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.shouldDisplayMemberInExplore
+import com.skillcircle.model.swapRequestGuardMessage
 import com.skillcircle.backend.BackendStatus
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -1238,6 +1240,7 @@ fun MentorProfileScreen(
         }
 
         // Bottom fixed buttons: Message + Request swap
+        val isSelfProfile = store.isSelfProfile(mentor.id)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1245,20 +1248,30 @@ fun MentorProfileScreen(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            SecondaryButton(
-                text = "Message",
-                height = 52.dp,
-                leading = { ChatBubbleOutlineIcon(tint = SkillCircleColors.Ink, size = 18.dp) },
-                onClick = { store.openChatWithMentor(mentor) },
-                modifier = Modifier.weight(1f)
-            )
-            PrimaryButton(
-                text = "Request swap",
-                height = 52.dp,
-                leading = { SwapArrowsIcon(tint = Color.White, size = 18.dp) },
-                onClick = { store.navigate(AppRoute.RequestSwap(mentor.id)) },
-                modifier = Modifier.weight(1.25f)
-            )
+            if (isSelfProfile) {
+                PrimaryButton(
+                    text = "This is your profile",
+                    height = 52.dp,
+                    enabled = false,
+                    onClick = {},
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                SecondaryButton(
+                    text = "Message",
+                    height = 52.dp,
+                    leading = { ChatBubbleOutlineIcon(tint = SkillCircleColors.Ink, size = 18.dp) },
+                    onClick = { store.openChatWithMentor(mentor) },
+                    modifier = Modifier.weight(1f)
+                )
+                PrimaryButton(
+                    text = "Request swap",
+                    height = 52.dp,
+                    leading = { SwapArrowsIcon(tint = Color.White, size = 18.dp) },
+                    onClick = { store.navigate(AppRoute.RequestSwap(mentor.id)) },
+                    modifier = Modifier.weight(1.25f)
+                )
+            }
         }
     }
 }
@@ -1490,14 +1503,35 @@ fun RequestSwapScreen(
             Spacer(Modifier.height(8.dp))
         }
 
-        Box(
+        val swapGuard = store.swapRequestGuardFor(mentor.id)
+        val swapBlockReason = swapRequestGuardMessage(swapGuard, store.weeklyRollout.countdownLabel)
+        val canSendSwap = swapGuard == SwapRequestGuard.ALLOW
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (!swapBlockReason.isNullOrBlank() && swapGuard != SwapRequestGuard.INSUFFICIENT_CREDITS) {
+                Text(
+                    text = swapBlockReason,
+                    fontSize = 13.sp,
+                    color = SkillCircleColors.Accent,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
             PrimaryButton(
-                text = "Send request",
+                text = when (swapGuard) {
+                    SwapRequestGuard.SELF_REQUEST -> "Cannot swap with yourself"
+                    SwapRequestGuard.ALREADY_PENDING -> "Request pending"
+                    SwapRequestGuard.INCOMING_PENDING -> "Respond in Received"
+                    SwapRequestGuard.ALREADY_ACCEPTED -> "Already accepted"
+                    SwapRequestGuard.INSUFFICIENT_CREDITS -> "No time credits left"
+                    SwapRequestGuard.IN_FLIGHT -> "Sending request..."
+                    SwapRequestGuard.ALLOW -> "Send request"
+                },
+                enabled = canSendSwap,
                 leading = { SendPlaneIcon(tint = Color.White, size = 18.dp) },
                 onClick = {
                     store.sendSwapProposal(

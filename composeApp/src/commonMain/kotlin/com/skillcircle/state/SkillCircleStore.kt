@@ -41,7 +41,9 @@ import com.skillcircle.model.ScheduleInviteState
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
 import com.skillcircle.model.SessionVerificationResult
+import com.skillcircle.model.SWAP_REQUEST_CREDIT_COST
 import com.skillcircle.model.SwapEntry
+import com.skillcircle.model.SwapRequestGuard
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.TeachSkillEntry
@@ -60,13 +62,16 @@ import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.classCompletionIdempotencyKey
 import com.skillcircle.model.evaluateClassCompletionGuard
+import com.skillcircle.model.evaluateSwapRequestGuard
 import com.skillcircle.model.extractCreditedClassIds
 import com.skillcircle.model.filterActiveScheduledClasses
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
 import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isExactUsernameQuery
+import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.isUuid
+import com.skillcircle.model.swapRequestGuardMessage
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
@@ -161,6 +166,7 @@ class SkillCircleStore {
     private var completedRefillWeekKey: String? = null
     private val knownSwapIds = mutableSetOf<String>()
     private val knownSwapStatuses = mutableMapOf<String, SwapStatus>()
+    private val inFlightSwapTargetIds = mutableSetOf<String>()
     private var hasHydratedInitialChat = false
     private var hasHydratedInitialSwaps = false
     private var pendingOpenThreadId: String? = null
@@ -614,6 +620,13 @@ class SkillCircleStore {
     private fun friendlyBackendError(err: Throwable): String {
         val msg = (err.message ?: err.toString()).trim()
         return when {
+            msg.contains("swap_requests_no_self_request", ignoreCase = true) ||
+                msg.contains("cannot send a swap request to yourself", ignoreCase = true) ->
+                "You cannot send a swap request to yourself."
+            msg.contains("idx_swap_requests_unique_pending", ignoreCase = true) ||
+                msg.contains("23505", ignoreCase = true) ||
+                msg.contains("duplicate key", ignoreCase = true) ->
+                "A pending swap request already exists for this member."
             msg.contains("PGRST", ignoreCase = true) ||
                 msg.contains("schema cache", ignoreCase = true) ||
                 msg.contains("supabase", ignoreCase = true) ->
@@ -656,6 +669,7 @@ class SkillCircleStore {
         knownMessageIds.clear()
         knownSwapIds.clear()
         knownSwapStatuses.clear()
+        inFlightSwapTargetIds.clear()
         hasHydratedInitialChat = false
         hasHydratedInitialSwaps = false
         pendingOpenThreadId = null
@@ -2182,6 +2196,25 @@ class SkillCircleStore {
         }
     }
 
+    fun isSelfProfile(mentorId: String): Boolean =
+        isSelfSwapTarget(currentUserId, mentorId)
+
+    fun swapRequestGuardFor(mentorId: String): SwapRequestGuard {
+        val uid = currentUserId ?: return if (timeCredits < SWAP_REQUEST_CREDIT_COST) {
+            SwapRequestGuard.INSUFFICIENT_CREDITS
+        } else {
+            SwapRequestGuard.ALLOW
+        }
+        return evaluateSwapRequestGuard(
+            currentUserId = uid,
+            targetMentorId = mentorId,
+            targetRecipientId = mentorId.takeIf { isUuid(it) },
+            existingSwaps = swaps,
+            availableCredits = timeCredits,
+            inFlightTargetIds = inFlightSwapTargetIds
+        )
+    }
+
     fun hasSentSwapTo(mentorId: String): Boolean =
         swaps.any { it.isSentByMe && it.mentorId == mentorId && it.status != SwapStatus.DECLINED }
 
@@ -2215,12 +2248,22 @@ class SkillCircleStore {
             syncBadgeCount()
             showToast("Swap request withdrawn")
         } else {
-            if (mentorId == uid) {
-                showToast("You cannot send a swap request to yourself")
+            val recipientId = mentorId.takeIf { isUuid(it) && !it.equals(uid, ignoreCase = true) }
+            val guard = evaluateSwapRequestGuard(
+                currentUserId = uid,
+                targetMentorId = mentorId,
+                targetRecipientId = recipientId,
+                existingSwaps = swaps,
+                availableCredits = timeCredits,
+                inFlightTargetIds = inFlightSwapTargetIds
+            )
+            if (guard != SwapRequestGuard.ALLOW) {
+                swapRequestGuardMessage(guard, weeklyRollout.countdownLabel)?.let { showToast(it) }
                 return
             }
+            val targetKey = mentorId.trim().lowercase()
+            inFlightSwapTargetIds.add(targetKey)
             val m = getMentor(mentorId)
-            val recipientId = mentorId.takeIf { isUuid(it) && it != uid }
             val myDisplayName = userProfile.fullName
             val recipientDisplayName = m?.name.orEmpty()
             val teachSkill = parsedTeachSkills().firstOrNull()?.name
@@ -2258,38 +2301,42 @@ class SkillCircleStore {
             } else null
 
             backendScope.launch {
-                val res = supabase.upsertSwap(
-                    SwapRequestRow(
-                        id = newEntry.id,
-                        userId = uid,
-                        senderId = uid,
-                        recipientId = recipientId,
-                        mentorId = mentorId,
-                        senderName = myDisplayName,
-                        recipientName = recipientDisplayName,
-                        teachSkill = teachSkill,
-                        learnSkill = learnSkill,
-                        proposedTime = "",
-                        mode = mode,
-                        message = "",
-                        isSentByMe = true,
-                        status = newEntry.status.name,
-                        note = newEntry.note
+                try {
+                    val res = supabase.upsertSwap(
+                        SwapRequestRow(
+                            id = newEntry.id,
+                            userId = uid,
+                            senderId = uid,
+                            recipientId = recipientId,
+                            mentorId = mentorId,
+                            senderName = myDisplayName,
+                            recipientName = recipientDisplayName,
+                            teachSkill = teachSkill,
+                            learnSkill = learnSkill,
+                            proposedTime = "",
+                            mode = mode,
+                            message = "",
+                            isSentByMe = true,
+                            status = newEntry.status.name,
+                            note = newEntry.note
+                        )
                     )
-                )
-                res.onSuccess {
-                    if (hist != null) {
-                        supabase.insertHistoryLog(
-                            HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-                        ).onFailure { reportBackendError("History sync", it) }
+                    res.onSuccess {
+                        if (hist != null) {
+                            supabase.insertHistoryLog(
+                                HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
+                            ).onFailure { reportBackendError("History sync", it) }
+                        }
+                    }.onFailure {
+                        swaps.removeAll { s -> s.id == newEntry.id }
+                        knownSwapIds.remove(newEntry.id)
+                        knownSwapStatuses.remove(newEntry.id)
+                        if (hist != null) historyItems.removeAll { h -> h.id == hist.id }
+                        syncBadgeCount()
+                        reportBackendError("Swap request", it)
                     }
-                }.onFailure {
-                    swaps.removeAll { s -> s.id == newEntry.id }
-                    knownSwapIds.remove(newEntry.id)
-                    knownSwapStatuses.remove(newEntry.id)
-                    if (hist != null) historyItems.removeAll { h -> h.id == hist.id }
-                    syncBadgeCount()
-                    reportBackendError("Swap request", it)
+                } finally {
+                    inFlightSwapTargetIds.remove(targetKey)
                 }
             }
             syncBadgeCount()
@@ -3125,12 +3172,22 @@ class SkillCircleStore {
         message: String
     ) {
         val uid = requireSignedInUser() ?: return
-        if (mentorId == uid) {
-            showToast("You cannot send a swap request to yourself")
+        val recipientId = mentorId.takeIf { isUuid(it) && !it.equals(uid, ignoreCase = true) }
+        val guard = evaluateSwapRequestGuard(
+            currentUserId = uid,
+            targetMentorId = mentorId,
+            targetRecipientId = recipientId,
+            existingSwaps = swaps,
+            availableCredits = timeCredits,
+            inFlightTargetIds = inFlightSwapTargetIds
+        )
+        if (guard != SwapRequestGuard.ALLOW) {
+            swapRequestGuardMessage(guard, weeklyRollout.countdownLabel)?.let { showToast(it) }
             return
         }
+        val targetKey = mentorId.trim().lowercase()
+        inFlightSwapTargetIds.add(targetKey)
         val mentor = getMentor(mentorId)
-        val recipientId = mentorId.takeIf { isUuid(it) && it != uid }
         val myDisplayName = userProfile.fullName
         val recipientDisplayName = mentor?.name.orEmpty()
         val cleanTeach = teachSkill.trim()
@@ -3180,36 +3237,40 @@ class SkillCircleStore {
             )
         )
         backendScope.launch {
-            val res = supabase.upsertSwap(
-                SwapRequestRow(
-                    id = newEntry.id,
-                    userId = uid,
-                    senderId = uid,
-                    recipientId = recipientId,
-                    mentorId = mentorId,
-                    senderName = myDisplayName,
-                    recipientName = recipientDisplayName,
-                    teachSkill = cleanTeach,
-                    learnSkill = cleanLearn,
-                    proposedTime = cleanTime,
-                    mode = cleanMode,
-                    message = cleanMessage,
-                    isSentByMe = true,
-                    status = newEntry.status.name,
-                    note = newEntry.note
+            try {
+                val res = supabase.upsertSwap(
+                    SwapRequestRow(
+                        id = newEntry.id,
+                        userId = uid,
+                        senderId = uid,
+                        recipientId = recipientId,
+                        mentorId = mentorId,
+                        senderName = myDisplayName,
+                        recipientName = recipientDisplayName,
+                        teachSkill = cleanTeach,
+                        learnSkill = cleanLearn,
+                        proposedTime = cleanTime,
+                        mode = cleanMode,
+                        message = cleanMessage,
+                        isSentByMe = true,
+                        status = newEntry.status.name,
+                        note = newEntry.note
+                    )
                 )
-            )
-            res.onSuccess {
-                supabase.insertHistoryLog(
-                    HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-                ).onFailure { reportBackendError("History sync", it) }
-            }.onFailure {
-                swaps.removeAll { s -> s.id == newEntry.id }
-                knownSwapIds.remove(newEntry.id)
-                knownSwapStatuses.remove(newEntry.id)
-                historyItems.removeAll { h -> h.id == hist.id }
-                syncBadgeCount()
-                reportBackendError("Swap request", it)
+                res.onSuccess {
+                    supabase.insertHistoryLog(
+                        HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
+                    ).onFailure { reportBackendError("History sync", it) }
+                }.onFailure {
+                    swaps.removeAll { s -> s.id == newEntry.id }
+                    knownSwapIds.remove(newEntry.id)
+                    knownSwapStatuses.remove(newEntry.id)
+                    historyItems.removeAll { h -> h.id == hist.id }
+                    syncBadgeCount()
+                    reportBackendError("Swap request", it)
+                }
+            } finally {
+                inFlightSwapTargetIds.remove(targetKey)
             }
         }
         syncBadgeCount()

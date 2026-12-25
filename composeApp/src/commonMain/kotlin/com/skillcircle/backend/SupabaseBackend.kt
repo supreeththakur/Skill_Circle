@@ -5,6 +5,7 @@ import com.skillcircle.model.extractRolesForUser
 import com.skillcircle.model.isAuthRejectionMessage
 import com.skillcircle.model.isAuthRejectionStatusCode
 import com.skillcircle.model.isClientAllowedHistoryStatus
+import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.resolveHasAdminRole
@@ -604,8 +605,13 @@ class SupabaseBackend {
     }
 
     suspend fun upsertSwap(row: SwapRequestRow): Result<Unit> = runCatching {
-        val c = ensureClient()
         val normalized = row.copy(senderId = row.effectiveSenderId)
+        if (isSelfSwapTarget(normalized.effectiveSenderId, normalized.mentorId, normalized.recipientId) ||
+            isSelfSwapTarget(normalized.userId, normalized.mentorId, normalized.recipientId)
+        ) {
+            throw IllegalArgumentException("You cannot send a swap request to yourself")
+        }
+        val c = ensureClient()
         val fullJson = backendJson.encodeToJsonElement(SwapRequestRow.serializer(), normalized).jsonObject
         val payload = encodeWithoutNulls(fullJson)
         runCatching {

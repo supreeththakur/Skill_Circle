@@ -30,6 +30,7 @@ import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
 import com.skillcircle.model.SessionVerificationResult
 import com.skillcircle.model.SwapEntry
+import com.skillcircle.model.SwapRequestGuard
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.UserProfile
@@ -42,6 +43,7 @@ import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.classCompletionIdempotencyKey
 import com.skillcircle.model.evaluateClassCompletionGuard
+import com.skillcircle.model.evaluateSwapRequestGuard
 import com.skillcircle.model.extractCreditedClassIds
 import com.skillcircle.model.extractRolesForUser
 import com.skillcircle.model.filterActiveScheduledClasses
@@ -53,6 +55,7 @@ import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isRestrictedCreditHistoryStatus
+import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeTrustedRoles
@@ -76,6 +79,7 @@ import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.shouldNotifyIncomingSwap
 import com.skillcircle.model.shouldNotifySwapStatusUpdate
 import com.skillcircle.model.shouldTriggerSundayRefill
+import com.skillcircle.model.swapRequestGuardMessage
 import com.skillcircle.model.weeklyRefillIdempotencyKey
 import com.skillcircle.platform.AppStorage
 import io.github.jan.supabase.auth.user.UserInfo
@@ -1265,5 +1269,178 @@ class SkillCircleTest {
         val backend = SupabaseBackend()
         assertTrue(backend.isAuthRejectionError(IllegalStateException("JWT expired")))
         assertFalse(backend.isAuthRejectionError(IllegalStateException("Temporary DNS failure")))
+    }
+
+    @Test
+    fun selfDuplicateAcceptedAndZeroCreditSwapRequestsAreBlocked() {
+        val alice = "11111111-1111-1111-1111-111111111111"
+        val bob = "22222222-2222-2222-2222-222222222222"
+        val charlie = "33333333-3333-3333-3333-333333333333"
+
+        // Self-target detection handles direct mentorId, uppercase UUID, and recipientId
+        assertTrue(isSelfSwapTarget(alice, alice))
+        assertTrue(isSelfSwapTarget(alice, alice.uppercase()))
+        assertTrue(isSelfSwapTarget(alice, "robbie_harrison", alice.uppercase()))
+        assertFalse(isSelfSwapTarget(alice, bob, bob))
+        assertFalse(isSelfSwapTarget(alice, "robbie_harrison", null))
+        assertFalse(isSelfSwapTarget(null, alice))
+
+        // Normal request with credits and no existing swap is allowed
+        assertEquals(
+            SwapRequestGuard.ALLOW,
+            evaluateSwapRequestGuard(
+                currentUserId = alice,
+                targetMentorId = bob,
+                targetRecipientId = bob,
+                existingSwaps = emptyList(),
+                availableCredits = 1
+            )
+        )
+        assertNull(swapRequestGuardMessage(SwapRequestGuard.ALLOW))
+
+        // Self request is blocked (even if credits are zero)
+        assertEquals(
+            SwapRequestGuard.SELF_REQUEST,
+            evaluateSwapRequestGuard(
+                currentUserId = alice,
+                targetMentorId = alice.uppercase(),
+                targetRecipientId = alice,
+                existingSwaps = emptyList(),
+                availableCredits = 0
+            )
+        )
+        assertTrue(swapRequestGuardMessage(SwapRequestGuard.SELF_REQUEST).orEmpty().contains("yourself"))
+
+        // Concurrent in-flight request to the same member is blocked
+        assertEquals(
+            SwapRequestGuard.IN_FLIGHT,
+            evaluateSwapRequestGuard(
+                currentUserId = alice,
+                targetMentorId = bob.uppercase(),
+                targetRecipientId = bob,
+                existingSwaps = emptyList(),
+                availableCredits = 5,
+                inFlightTargetIds = setOf(bob)
+            )
+        )
+
+        // Existing outgoing PENDING or SEEN request blocks duplicates
+        val pendingOutgoing = SwapEntry(
+            id = "s_pending",
+            mentorId = bob,
+            isSentByMe = true,
+            status = SwapStatus.PENDING,
+            senderId = alice,
+            recipientId = bob
+        )
+        assertEquals(
+            SwapRequestGuard.ALREADY_PENDING,
+            evaluateSwapRequestGuard(alice, bob.uppercase(), bob, listOf(pendingOutgoing), availableCredits = 5)
+        )
+        assertEquals(
+            SwapRequestGuard.ALREADY_PENDING,
+            evaluateSwapRequestGuard(
+                alice,
+                bob,
+                bob,
+                listOf(pendingOutgoing.copy(status = SwapStatus.SEEN)),
+                availableCredits = 0
+            )
+        )
+        // Other mentors are unaffected by a pending request to Bob
+        assertEquals(
+            SwapRequestGuard.ALLOW,
+            evaluateSwapRequestGuard(alice, charlie, charlie, listOf(pendingOutgoing), availableCredits = 5)
+        )
+
+        // Existing incoming PENDING/SEEN request blocks sending a reverse duplicate
+        val pendingIncoming = SwapEntry(
+            id = "s_incoming",
+            mentorId = bob,
+            isSentByMe = false,
+            status = SwapStatus.PENDING,
+            senderId = bob,
+            recipientId = alice
+        )
+        assertEquals(
+            SwapRequestGuard.INCOMING_PENDING,
+            evaluateSwapRequestGuard(alice, bob, bob, listOf(pendingIncoming), availableCredits = 5)
+        )
+
+        // Existing ACCEPTED swap blocks duplicate requests to prevent inflated swaps count
+        val acceptedSwap = pendingOutgoing.copy(id = "s_accepted", status = SwapStatus.ACCEPTED)
+        assertEquals(
+            SwapRequestGuard.ALREADY_ACCEPTED,
+            evaluateSwapRequestGuard(alice, bob, bob, listOf(acceptedSwap), availableCredits = 5)
+        )
+        assertTrue(swapRequestGuardMessage(SwapRequestGuard.ALREADY_ACCEPTED).orEmpty().contains("accepted"))
+
+        // Legacy catalog mentor duplicate check works when recipientId is null
+        val catalogPending = SwapEntry(
+            id = "s_cat",
+            mentorId = "robbie_harrison",
+            isSentByMe = true,
+            status = SwapStatus.PENDING,
+            senderId = alice,
+            recipientId = null
+        )
+        assertEquals(
+            SwapRequestGuard.ALREADY_PENDING,
+            evaluateSwapRequestGuard(alice, "robbie_harrison", null, listOf(catalogPending), availableCredits = 5)
+        )
+
+        // Declined request allows sending a fresh swap request
+        val declinedSwap = pendingOutgoing.copy(id = "s_declined", status = SwapStatus.DECLINED)
+        assertEquals(
+            SwapRequestGuard.ALLOW,
+            evaluateSwapRequestGuard(alice, bob, bob, listOf(declinedSwap), availableCredits = 2)
+        )
+
+        // Zero or negative credits block new requests with a clear product message
+        assertEquals(
+            SwapRequestGuard.INSUFFICIENT_CREDITS,
+            evaluateSwapRequestGuard(alice, bob, bob, emptyList(), availableCredits = 0)
+        )
+        assertEquals(
+            SwapRequestGuard.INSUFFICIENT_CREDITS,
+            evaluateSwapRequestGuard(alice, bob, bob, emptyList(), availableCredits = -1)
+        )
+        val zeroCreditMsg = swapRequestGuardMessage(SwapRequestGuard.INSUFFICIENT_CREDITS, countdownLabel = "2 days 4h").orEmpty()
+        assertTrue(zeroCreditMsg.contains("1 time credit"))
+        assertTrue(zeroCreditMsg.contains("2 days 4h"))
+
+        // Backend upsertSwap also rejects self-requests before hitting the network
+        val backend = SupabaseBackend()
+        runBlocking {
+            val selfByMentor = backend.upsertSwap(
+                SwapRequestRow(
+                    id = "swap_self_1",
+                    userId = alice,
+                    senderId = alice,
+                    recipientId = null,
+                    mentorId = alice.uppercase(),
+                    isSentByMe = true,
+                    status = "PENDING",
+                    note = "Self swap"
+                )
+            )
+            assertTrue(selfByMentor.isFailure, "Self swap via mentorId must fail")
+            assertTrue(selfByMentor.exceptionOrNull() is IllegalArgumentException)
+
+            val selfByRecipient = backend.upsertSwap(
+                SwapRequestRow(
+                    id = "swap_self_2",
+                    userId = alice,
+                    senderId = alice,
+                    recipientId = alice.uppercase(),
+                    mentorId = "robbie_harrison",
+                    isSentByMe = true,
+                    status = "PENDING",
+                    note = "Self swap"
+                )
+            )
+            assertTrue(selfByRecipient.isFailure, "Self swap via recipientId must fail")
+            assertTrue(selfByRecipient.exceptionOrNull() is IllegalArgumentException)
+        }
     }
 }
