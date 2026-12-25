@@ -1,6 +1,7 @@
 package com.skillcircle
 
 import com.skillcircle.backend.AppStorageSessionManager
+import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.model.CalendarDate
@@ -41,6 +42,7 @@ import com.skillcircle.model.parseAuthDeepLink
 import com.skillcircle.model.parseIsoInstantToEpochMillis
 import com.skillcircle.model.resetUserScopedCommunities
 import com.skillcircle.model.resetUserScopedWorkshops
+import com.skillcircle.model.resolveDisplayedRating
 import com.skillcircle.model.resolveNotificationSwapTab
 import com.skillcircle.model.resolveRememberedEmailForSave
 import com.skillcircle.model.resolveRememberedEmailOnLogout
@@ -266,6 +268,35 @@ class SkillCircleFeaturesTest {
         )
         assertEquals(4.5f, computeAverageRating(reviews))
         assertEquals(0f, computeAverageRating(emptyList()))
+
+        // Once reviews are loaded for a user, empty reviews must return 0f (never a stale fallback)
+        assertEquals(4.5f, resolveDisplayedRating(loadedReviews = reviews, fallbackRating = 4.9f))
+        assertEquals(0f, resolveDisplayedRating(loadedReviews = emptyList(), fallbackRating = 4.8f))
+        assertEquals(4.2f, resolveDisplayedRating(loadedReviews = null, fallbackRating = 4.2f))
+        assertEquals(5.0f, resolveDisplayedRating(loadedReviews = null, fallbackRating = 6.0f))
+        assertEquals(0f, resolveDisplayedRating(loadedReviews = null, fallbackRating = -1.0f))
+
+        // MentorRow defaults must not fabricate ratings or experience years
+        val defaultMentorRow = MentorRow(id = "u_new", name = "New Member", role = "Guitar")
+        assertEquals(0f, defaultMentorRow.rating)
+        assertEquals(0, defaultMentorRow.experienceYears)
+        assertEquals(0, defaultMentorRow.reviewsCount)
+    }
+
+    @Test
+    fun reciprocalMatchDoesNotFabricateWantSkillsWhenEmpty() {
+        val noDeclaredWants = computeReciprocalMatch(
+            myTeachSkills = listOf("Guitar"),
+            myWantSkills = listOf("Python"),
+            myLanguage = "English",
+            myMode = "Online",
+            myFreeDays = setOf(0),
+            candidateTeachSkills = listOf("Guitar", "Audio"),
+            candidateWantSkills = emptyList()
+        )
+        assertFalse(noDeclaredWants.isReciprocal)
+        assertTrue(noDeclaredWants.wantsWhatITeach.isEmpty())
+        assertEquals(0, noDeclaredWants.score)
     }
 
     @Test

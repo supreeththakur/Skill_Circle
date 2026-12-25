@@ -391,7 +391,7 @@ fun HomeScreen(
                             Spacer(Modifier.height(3.dp))
                             Text(
                                 text = if (nextClass != null) {
-                                    "${nextClass.timingLabel} · Online"
+                                    nextClass.timingLabel
                                 } else {
                                     "Schedule a swap class"
                                 },
@@ -523,7 +523,7 @@ fun HomeScreen(
             }
         }
 
-        // Workshops near you
+        // Upcoming workshops (no GPS/distance data claimed #36, #62)
         item {
             Column(
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -535,7 +535,7 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Workshops near you",
+                        text = "Upcoming workshops",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = SkillCircleColors.Ink
@@ -1181,7 +1181,7 @@ fun MentorProfileScreen(
     var showMenu by remember { mutableStateOf(false) }
 
     val teachesList = mentor.teachSkills.ifEmpty { (listOf(mentor.role) + mentor.categoryTags.take(2)).distinct() }
-    val wantsList = mentor.wantSkills.ifEmpty { mentor.categoryTags.drop(1) }
+    val wantsList = mentor.wantSkills
     val profileReviews = remember(mentor.id, store.reviewsRevision) { store.reviewsFor(mentor.id) }
     val displayedRating = store.realRatingFor(mentor.id, mentor.rating)
     val swapsDone = mentor.swapsLabel.filter { it.isDigit() }.ifBlank { "0" }
@@ -1267,8 +1267,10 @@ fun MentorProfileScreen(
                     Spacer(Modifier.height(2.dp))
                     val profileSubtitle = if (mentor.effectiveUsername.isNotBlank()) {
                         "@${mentor.effectiveUsername} · ${mentor.role}"
+                    } else if (store.catalogSource == CatalogSource.SEED_FALLBACK) {
+                        "${mentor.role} · Sample catalog"
                     } else {
-                        "${mentor.role} · SkillCircle Local"
+                        "${mentor.role} · SkillCircle Member"
                     }
                     Text(
                         text = profileSubtitle,
@@ -1335,12 +1337,20 @@ fun MentorProfileScreen(
                         fontWeight = FontWeight.Medium,
                         color = SkillCircleColors.Secondary
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        wantsList.forEach { tag ->
-                            GlassTag(text = tag, dark = false)
+                    if (wantsList.isEmpty()) {
+                        Text(
+                            text = "Not specified yet",
+                            fontSize = 14.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            wantsList.forEach { tag ->
+                                GlassTag(text = tag, dark = false)
+                            }
                         }
                     }
                 }

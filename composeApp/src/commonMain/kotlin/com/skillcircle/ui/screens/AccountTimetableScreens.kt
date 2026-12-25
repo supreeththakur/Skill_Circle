@@ -284,17 +284,11 @@ fun TimeTableScreen(
         }
         itemsIndexed(dayClasses, key = { _, cls -> cls.id }) { index, cls ->
             val isPast = isPastScheduledClass(cls, today)
-            val kind = when {
-                isPast -> "Past"
-                index % 3 == 0 -> "Teaching"
-                index % 3 == 1 -> "Learning"
-                else -> "Workshop"
-            }
-            val (tagBg, tagFg) = when (kind) {
-                "Past" -> SkillCircleColors.Base to SkillCircleColors.Secondary
-                "Teaching" -> SkillCircleColors.TagPeachBg to SkillCircleColors.TagPeachText
-                "Learning" -> SkillCircleColors.TagBlueBg to SkillCircleColors.TagBlueText
-                else -> SkillCircleColors.TagMintBg to SkillCircleColors.TagMintText
+            val kind = if (isPast) "Past" else "Session"
+            val (tagBg, tagFg) = if (isPast) {
+                SkillCircleColors.Base to SkillCircleColors.Secondary
+            } else {
+                SkillCircleColors.TagBlueBg to SkillCircleColors.TagBlueText
             }
             val startHour = formatStartTimeDisplay(cls.timingLabel)
             val showMarkCompleted = isPast || (selectedDate == today && index == 0)
@@ -374,12 +368,12 @@ fun TimeTableScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (kind == "Workshop") "Community · ${cls.partnerName}" else "with ${cls.partnerName}",
+                            text = "with ${cls.partnerName}",
                             fontSize = 13.sp,
                             color = SkillCircleColors.Secondary
                         )
                         Text(
-                            text = if (index == 0) "In person · Local studio" else "Online",
+                            text = cls.timingLabel,
                             fontSize = 12.sp,
                             color = SkillCircleColors.Faint
                         )
@@ -1456,7 +1450,7 @@ fun AdminScreen(
         return
     }
 
-    val openReports = store.adminReports.count { !it.resolved } + 3
+    val openReports = store.adminReports.count { !it.resolved }
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -1573,7 +1567,7 @@ fun AdminScreen(
                         GlassCard(cornerRadius = 24.dp, contentPadding = PaddingValues(18.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 Text(
-                                    text = "Classes per month",
+                                    text = "Classes per month (sample data)",
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SkillCircleColors.Ink

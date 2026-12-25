@@ -633,6 +633,20 @@ fun computeAverageRating(reviews: List<UserReview>): Float {
     return ((raw * 10f).toInt() / 10f)
 }
 
+/**
+ * Resolves the rating to display for a user or profile.
+ * Once reviews have been loaded for the user ([loadedReviews] != null), always derives the
+ * rating strictly from those reviews (returning 0f when none exist) instead of a stale fallback.
+ */
+fun resolveDisplayedRating(
+    loadedReviews: List<UserReview>?,
+    fallbackRating: Float = 0f
+): Float = if (loadedReviews != null) {
+    computeAverageRating(loadedReviews)
+} else {
+    fallbackRating.coerceIn(0f, 5f)
+}
+
 // ==================== COMMUNITY POSTS (#65) ====================
 
 data class CommunityPost(

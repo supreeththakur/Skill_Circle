@@ -284,7 +284,7 @@ fun OnboardingScreen(store: SkillCircleStore) {
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "Teach for an hour and earn a credit. Spend it to learn anything from people near you.",
+                text = "Teach for an hour and earn a credit. Spend it to learn skills across SkillCircle.",
                 fontSize = 15.sp,
                 lineHeight = 22.sp,
                 color = SkillCircleColors.Secondary
@@ -700,7 +700,7 @@ fun PersonalDobScreen(store: SkillCircleStore, fromAccount: Boolean) {
             Text("Your birth date", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
             Spacer(Modifier.height(6.dp))
             Text(
-                "Used to personalize peer matching nearby.",
+                "Used to personalize your profile and verify eligibility.",
                 fontSize = 14.sp,
                 color = SkillCircleColors.Secondary
             )

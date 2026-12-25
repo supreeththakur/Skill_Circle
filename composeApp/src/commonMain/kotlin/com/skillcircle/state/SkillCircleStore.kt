@@ -80,7 +80,7 @@ import com.skillcircle.model.WorkshopJoinGuard
 import com.skillcircle.model.calculateProfileCompleteness
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
-import com.skillcircle.model.computeAverageRating
+import com.skillcircle.model.resolveDisplayedRating
 import com.skillcircle.model.computeReciprocalMatch
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.hasScheduleConflict
@@ -3106,11 +3106,11 @@ class SkillCircleStore {
             id = entry.mentorId,
             name = partnerName,
             role = skillPart.ifBlank { "SkillCircle Member" },
-            rating = 4.9f,
-            experienceYears = 1,
+            rating = 0f,
+            experienceYears = 0,
             likesLabel = "0",
             swapsLabel = "0",
-            reviewsCount = 1,
+            reviewsCount = 0,
             avatar = drawableForKey(avatarKey),
             phone = "",
             email = "",
@@ -4687,7 +4687,7 @@ class SkillCircleStore {
             myMode = preferredSwapMode,
             myFreeDays = freeDays.toSet(),
             candidateTeachSkills = mentor.teachSkills.ifEmpty { listOf(mentor.role) + mentor.categoryTags.take(2) },
-            candidateWantSkills = mentor.wantSkills.ifEmpty { mentor.categoryTags.drop(1) },
+            candidateWantSkills = mentor.wantSkills,
             candidateLanguage = mentor.language,
             candidateMode = mentor.preferredMode,
             candidateFreeDays = mentor.freeDays.toSet()
@@ -4716,10 +4716,8 @@ class SkillCircleStore {
 
     fun reviewsFor(userId: String): List<UserReview> = reviewsByUserId[userId].orEmpty()
 
-    fun realRatingFor(userId: String, fallback: Float = 0f): Float {
-        val list = reviewsByUserId[userId]
-        return if (!list.isNullOrEmpty()) computeAverageRating(list) else fallback
-    }
+    fun realRatingFor(userId: String, fallback: Float = 0f): Float =
+        resolveDisplayedRating(reviewsByUserId[userId], fallback)
 
     fun submitUserReport(target: Mentor, reason: String, details: String) {
         val uid = requireSignedInUser() ?: return
