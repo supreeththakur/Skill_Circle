@@ -7,6 +7,7 @@ import com.skillcircle.model.extractRolesForUser
 import com.skillcircle.model.isAuthRejectionMessage
 import com.skillcircle.model.isAuthRejectionStatusCode
 import com.skillcircle.model.isClientAllowedHistoryStatus
+import com.skillcircle.model.isDuplicateUsernameError
 import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
@@ -552,7 +553,8 @@ class SupabaseBackend {
             }
         }.recoverCatching { err ->
             val msg = err.message.orEmpty()
-            if (msg.contains("username", ignoreCase = true) &&
+            if (!isDuplicateUsernameError(msg) &&
+                msg.contains("username", ignoreCase = true) &&
                 (msg.contains("PGRST204") || msg.contains("column", ignoreCase = true) || msg.contains("42703"))
             ) {
                 val legacyPayload: JsonObject = buildJsonObject {
@@ -567,6 +569,29 @@ class SupabaseBackend {
                 throw err
             }
         }.getOrThrow()
+    }
+
+    /**
+     * Checks with the backend whether [username] is currently unused by another member.
+     * Fails with [Result.failure] on network/RPC error so callers never treat an offline
+     * check as confirmed available. Authoritative uniqueness is still enforced by the
+     * unique index on `public.profiles` during [upsertProfile].
+     */
+    suspend fun checkUsernameAvailability(
+        username: String,
+        currentUserId: String?
+    ): Result<Boolean> = runCatching {
+        val clean = normalizeUsername(username)
+        require(clean.isNotBlank()) { "Username must not be blank." }
+        val c = ensureClient()
+        val matches = c.postgrest.rpc(
+            "search_members",
+            buildJsonObject { put("search_query", clean) }
+        ).decodeList<MemberDirectoryRow>()
+        matches.none { row ->
+            normalizeUsername(row.username) == clean &&
+                (currentUserId.isNullOrBlank() || !row.id.equals(currentUserId, ignoreCase = true))
+        }
     }
 
     suspend fun searchMembers(query: String): List<MemberDirectoryRow> {

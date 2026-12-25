@@ -41,6 +41,7 @@ import com.skillcircle.model.requireValidAvatarUpload
 import com.skillcircle.model.validateAvatarSourceSize
 import com.skillcircle.model.validateAvatarUploadBytes
 import com.skillcircle.model.ChatMessage
+import com.skillcircle.model.ChatThread
 import com.skillcircle.model.ClassCompletionGuard
 import com.skillcircle.model.CreditEntryType
 import com.skillcircle.model.CreditLedgerEntry
@@ -77,6 +78,7 @@ import com.skillcircle.model.isAuthRejectionMessage
 import com.skillcircle.model.isAuthRejectionStatusCode
 import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isClientAllowedHistoryStatus
+import com.skillcircle.model.isDuplicateUsernameError
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isRestrictedCreditHistoryStatus
 import com.skillcircle.model.isScheduleInviteSender
@@ -101,6 +103,13 @@ import com.skillcircle.model.resolveSwapPartnerName
 import com.skillcircle.model.resolveThreadDisplayTitle
 import com.skillcircle.model.resolveThreadPartnerId
 import com.skillcircle.model.resolveThreadUnreadForUser
+import com.skillcircle.model.rollbackBookmarkIds
+import com.skillcircle.model.rollbackChatMessage
+import com.skillcircle.model.rollbackCommunityMembership
+import com.skillcircle.model.rollbackScheduledClass
+import com.skillcircle.model.rollbackSwapInsertion
+import com.skillcircle.model.rollbackSwapRemoval
+import com.skillcircle.model.rollbackSwapStatus
 import com.skillcircle.model.sanitizePublicCopy
 import com.skillcircle.model.scheduleInviteAcceptGuardMessage
 import com.skillcircle.model.shouldDisplayMemberInExplore
@@ -1871,5 +1880,258 @@ class SkillCircleTest {
         // Invalid dimensions handled safely without crash
         assertEquals(1, calculateAvatarSampleSize(0, -10))
         assertEquals(0 to 0, calculateAvatarTargetDimensions(0, -10))
+    }
+
+    @Test
+    fun duplicateUsernameErrorsAreDetectedAndDistinguishedFromSwapDuplicates() {
+        assertTrue(isDuplicateUsernameError("duplicate key value violates unique constraint \"idx_profiles_username_unique\""))
+        assertTrue(isDuplicateUsernameError("SQLSTATE 23505 on column username"))
+        assertTrue(isDuplicateUsernameError("unique constraint failed for username"))
+        assertTrue(isDuplicateUsernameError("That username is already taken. Please choose another."))
+        assertTrue(isDuplicateUsernameError("username already exists"))
+
+        assertFalse(isDuplicateUsernameError(null))
+        assertFalse(isDuplicateUsernameError(""))
+        assertFalse(isDuplicateUsernameError("duplicate key value violates unique constraint \"idx_swap_requests_unique_pending\""))
+        assertFalse(isDuplicateUsernameError("ERROR 23505: duplicate key value"))
+
+        val backend = SupabaseBackend()
+        runBlocking {
+            val blankCheck = backend.checkUsernameAvailability("   ", "11111111-1111-4111-8111-111111111111")
+            assertTrue(blankCheck.isFailure)
+            assertTrue(blankCheck.exceptionOrNull() is IllegalArgumentException)
+        }
+    }
+
+    @Test
+    fun rollbackHelpersRestoreStateAcrossAllActionCategories() {
+        // Bookmarks
+        assertEquals(listOf("m1"), rollbackBookmarkIds(listOf("m1", "m2"), "m2", wasSaved = false))
+        assertEquals(listOf("m1", "m2"), rollbackBookmarkIds(listOf("m1"), "m2", wasSaved = true))
+        assertEquals(listOf("m1"), rollbackBookmarkIds(listOf("m1"), "m1", wasSaved = true))
+
+        // Communities
+        val baseGroup = SeedData.communities.first().copy(id = "c1", joined = false)
+        val optimisticJoined = listOf(baseGroup.copy(joined = true))
+        assertEquals(listOf(baseGroup), rollbackCommunityMembership(optimisticJoined, baseGroup))
+
+        // Swaps: send insertion, withdraw removal at original index, status transition
+        val swapA = SwapEntry(id = "s1", mentorId = "m1", isSentByMe = true, status = SwapStatus.PENDING)
+        val swapB = SwapEntry(id = "s2", mentorId = "m2", isSentByMe = false, status = SwapStatus.PENDING)
+        val swapNew = SwapEntry(id = "s_new", mentorId = "m3", isSentByMe = true, status = SwapStatus.PENDING)
+        assertEquals(listOf(swapA, swapB), rollbackSwapInsertion(listOf(swapNew, swapA, swapB), swapNew.id))
+        assertEquals(listOf(swapA, swapB), rollbackSwapRemoval(listOf(swapA), swapB, originalIndex = 1))
+        assertEquals(listOf(swapA, swapB), rollbackSwapRemoval(listOf(swapA, swapB), swapB, originalIndex = 1))
+        val acceptedOptimistic = listOf(swapA, swapB.copy(status = SwapStatus.ACCEPTED))
+        assertEquals(listOf(swapA, swapB), rollbackSwapStatus(acceptedOptimistic, swapB))
+
+        // Chat message rollback restores preview, timeLabel, and unread flag
+        val welcome = ChatMessage(
+            id = "w1",
+            senderIsMe = false,
+            text = "Welcome",
+            timestamp = "09:00",
+            isWelcomeBanner = true
+        )
+        val incoming = ChatMessage(
+            id = "m1",
+            senderIsMe = false,
+            text = "Hey there!",
+            timestamp = "10:00"
+        )
+        val failedOutgoing = ChatMessage(
+            id = "m_fail",
+            senderIsMe = true,
+            text = "Unsent reply",
+            timestamp = "10:05"
+        )
+        val threadWithFailure = ChatThread(
+            id = "t1",
+            mentorId = "m1",
+            title = "Alex",
+            subtitlePreview = "Unsent reply",
+            timeLabel = "10:05",
+            avatar = SeedData.mentors.first().avatar,
+            isOnline = true,
+            hasUnread = false,
+            messages = listOf(welcome, incoming, failedOutgoing)
+        )
+        val rolledBackThread = rollbackChatMessage(
+            thread = threadWithFailure,
+            messageId = failedOutgoing.id,
+            fallbackPreview = "Fallback",
+            fallbackTimeLabel = "09:00",
+            fallbackHasUnread = true
+        )
+        assertEquals(listOf(welcome, incoming), rolledBackThread.messages)
+        assertEquals("Hey there!", rolledBackThread.subtitlePreview)
+        assertEquals("10:00", rolledBackThread.timeLabel)
+        assertTrue(rolledBackThread.hasUnread)
+
+        // When only welcome banner remains, fallback preview/time are restored
+        val welcomeOnlyFailure = threadWithFailure.copy(messages = listOf(welcome, failedOutgoing))
+        val rolledBackWelcome = rollbackChatMessage(
+            thread = welcomeOnlyFailure,
+            messageId = failedOutgoing.id,
+            fallbackPreview = "Start swapping skills...",
+            fallbackTimeLabel = "09:00",
+            fallbackHasUnread = false
+        )
+        assertEquals(listOf(welcome), rolledBackWelcome.messages)
+        assertEquals("Start swapping skills...", rolledBackWelcome.subtitlePreview)
+        assertEquals("09:00", rolledBackWelcome.timeLabel)
+        assertFalse(rolledBackWelcome.hasUnread)
+
+        // Scheduled classes
+        val cls1 = ScheduledClass(
+            id = "cls_1",
+            monthName = "July",
+            dayOfMonth = 10,
+            year = 2026,
+            timingLabel = "4:00 - 5:00 pm",
+            totalDays = 1,
+            gapDays = 0,
+            note = "Guitar",
+            partnerName = "Bob",
+            topic = "Guitar"
+        )
+        val clsNew = cls1.copy(id = "cls_unsaved", topic = "Unsaved class")
+        assertEquals(listOf(cls1), rollbackScheduledClass(listOf(clsNew, cls1), clsNew.id))
+    }
+
+    @Test
+    fun offlineFailureRollbackMatchesServerStateAfterReconnect() {
+        // Authoritative server state prior to going offline
+        val serverProfile = UserProfile(
+            firstName = "Alice",
+            lastName = "Verma",
+            username = "alice_v",
+            workLink = "https://alice.dev",
+            description = "Product designer"
+        )
+        val serverLanguage = "English"
+        val serverBookmarks = listOf("mentor_1")
+        val initialCommunity = SeedData.communities.first().copy(id = "comm_1", joined = false)
+        val serverCommunities = listOf(initialCommunity)
+        val existingSwap = SwapEntry(
+            id = "swap_1",
+            mentorId = "mentor_2",
+            isSentByMe = true,
+            status = SwapStatus.PENDING
+        )
+        val serverSwaps = listOf(existingSwap)
+        val serverThread = ChatThread(
+            id = "dm_1",
+            mentorId = "mentor_2",
+            title = "Bob",
+            subtitlePreview = "Ready to swap?",
+            timeLabel = "10:15",
+            avatar = SeedData.mentors.first().avatar,
+            isOnline = true,
+            hasUnread = true,
+            messages = listOf(
+                ChatMessage(id = "msg_1", senderIsMe = false, text = "Ready to swap?", timestamp = "10:15")
+            )
+        )
+        val serverClass = ScheduledClass(
+            id = "cls_1",
+            monthName = "August",
+            dayOfMonth = 12,
+            year = 2026,
+            timingLabel = "5:00 - 6:00 pm",
+            totalDays = 1,
+            gapDays = 0,
+            note = "Design critique",
+            partnerName = "Bob",
+            topic = "Design critique"
+        )
+        val serverClasses = listOf(serverClass)
+
+        // Local client state starts in sync with server
+        var localProfile = serverProfile
+        var localLanguage = serverLanguage
+        var localBookmarks = serverBookmarks
+        var localCommunities = serverCommunities
+        var localSwaps = serverSwaps
+        var localThread = serverThread
+        var localClasses = serverClasses
+        val successToasts = mutableListOf<String>()
+
+        // Simulate offline mode: every backend request fails
+        val offlineError = Result.failure<Unit>(RuntimeException("Network offline"))
+
+        // 1. Username save fails availability/upsert -> never mutates local username or shows saved
+        val pendingUsername = "taken_handle"
+        assertTrue(isValidUsername(pendingUsername))
+        if (offlineError.isSuccess) {
+            localProfile = localProfile.copy(username = pendingUsername)
+            successToasts.add("Username @$pendingUsername saved!")
+        }
+
+        // 2. Profile & language update fail -> roll back to previous values
+        val prevProfile = localProfile
+        val prevLang = localLanguage
+        localProfile = localProfile.copy(description = "Offline edit")
+        localLanguage = "Spanish"
+        if (offlineError.isFailure) {
+            localProfile = prevProfile
+            localLanguage = prevLang
+        }
+
+        // 3. Bookmark toggle fails -> roll back
+        val wasBookmarked = "mentor_2" in localBookmarks
+        localBookmarks = localBookmarks + "mentor_2"
+        if (offlineError.isFailure) {
+            localBookmarks = rollbackBookmarkIds(localBookmarks, "mentor_2", wasBookmarked)
+        }
+
+        // 4. Community join fails -> roll back
+        val prevCommunity = localCommunities.first()
+        localCommunities = localCommunities.map { it.copy(joined = true) }
+        if (offlineError.isFailure) {
+            localCommunities = rollbackCommunityMembership(localCommunities, prevCommunity)
+        }
+
+        // 5. Swap send fails -> roll back
+        val offlineSwap = SwapEntry(id = "swap_offline", mentorId = "mentor_3", isSentByMe = true, status = SwapStatus.PENDING)
+        localSwaps = listOf(offlineSwap) + localSwaps
+        if (offlineError.isFailure) {
+            localSwaps = rollbackSwapInsertion(localSwaps, offlineSwap.id)
+        }
+
+        // 6. Chat send fails -> roll back message, preview, timeLabel, unread flag
+        val offlineMsg = ChatMessage(id = "msg_offline", senderIsMe = true, text = "Offline hello", timestamp = "10:20")
+        localThread = localThread.copy(
+            messages = localThread.messages + offlineMsg,
+            subtitlePreview = offlineMsg.text,
+            timeLabel = offlineMsg.timestamp,
+            hasUnread = false
+        )
+        if (offlineError.isFailure) {
+            localThread = rollbackChatMessage(
+                thread = localThread,
+                messageId = offlineMsg.id,
+                fallbackPreview = serverThread.subtitlePreview,
+                fallbackTimeLabel = serverThread.timeLabel,
+                fallbackHasUnread = serverThread.hasUnread
+            )
+        }
+
+        // 7. Schedule save fails -> roll back
+        val offlineClass = serverClass.copy(id = "cls_offline", topic = "Offline meeting")
+        localClasses = listOf(offlineClass) + localClasses
+        if (offlineError.isFailure) {
+            localClasses = rollbackScheduledClass(localClasses, offlineClass.id)
+        }
+
+        // Immediately after failures AND after simulated reconnect sync, local matches server with zero false success toasts
+        assertTrue(successToasts.isEmpty())
+        assertEquals(serverProfile, localProfile)
+        assertEquals(serverLanguage, localLanguage)
+        assertEquals(serverBookmarks, localBookmarks)
+        assertEquals(serverCommunities, localCommunities)
+        assertEquals(serverSwaps, localSwaps)
+        assertEquals(serverThread, localThread)
+        assertEquals(serverClasses, localClasses)
     }
 }

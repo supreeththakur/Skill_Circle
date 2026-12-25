@@ -71,9 +71,17 @@ import com.skillcircle.model.filterActiveScheduledClasses
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
 import com.skillcircle.model.isChatThreadParticipant
+import com.skillcircle.model.isDuplicateUsernameError
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.isUuid
+import com.skillcircle.model.rollbackBookmarkIds
+import com.skillcircle.model.rollbackChatMessage
+import com.skillcircle.model.rollbackCommunityMembership
+import com.skillcircle.model.rollbackScheduledClass
+import com.skillcircle.model.rollbackSwapInsertion
+import com.skillcircle.model.rollbackSwapRemoval
+import com.skillcircle.model.rollbackSwapStatus
 import com.skillcircle.model.swapRequestGuardMessage
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeTrustedRoles
@@ -173,7 +181,12 @@ class SkillCircleStore {
     private val knownSwapIds = mutableSetOf<String>()
     private val knownSwapStatuses = mutableMapOf<String, SwapStatus>()
     private val inFlightSwapTargetIds = mutableSetOf<String>()
+    private val inFlightSwapMutationIds = mutableSetOf<String>()
+    private val inFlightBookmarkKeys = mutableSetOf<String>()
+    private val inFlightCommunityIds = mutableSetOf<String>()
     private var inFlightInviteAcceptanceIds by mutableStateOf<Set<String>>(emptySet())
+    private var profileMutationSeq = 0L
+    private var inFlightProfileSyncCount = 0
     private var hasHydratedInitialChat = false
     private var hasHydratedInitialSwaps = false
     private var pendingOpenThreadId: String? = null
@@ -191,6 +204,7 @@ class SkillCircleStore {
     var backendStatus by mutableStateOf(BackendStatus.CONNECTING)
     var lastBackendError by mutableStateOf<String?>(null)
     var isAuthBusy by mutableStateOf(false)
+    var isSavingUsername by mutableStateOf(false)
     var currentUserId by mutableStateOf<String?>(null)
     var isSessionRestorePending by mutableStateOf(true)
     private var unauthenticatedSplashRoute by mutableStateOf<AppRoute>(AppRoute.Onboarding)
@@ -660,6 +674,8 @@ class SkillCircleStore {
             msg.contains("swap_requests_no_self_request", ignoreCase = true) ||
                 msg.contains("cannot send a swap request to yourself", ignoreCase = true) ->
                 "You cannot send a swap request to yourself."
+            isDuplicateUsernameError(msg) ->
+                "That username is already taken. Please choose another."
             msg.contains("idx_swap_requests_unique_pending", ignoreCase = true) ||
                 msg.contains("23505", ignoreCase = true) ||
                 msg.contains("duplicate key", ignoreCase = true) ->
@@ -707,7 +723,13 @@ class SkillCircleStore {
         knownSwapIds.clear()
         knownSwapStatuses.clear()
         inFlightSwapTargetIds.clear()
+        inFlightSwapMutationIds.clear()
+        inFlightBookmarkKeys.clear()
+        inFlightCommunityIds.clear()
         inFlightInviteAcceptanceIds = emptySet()
+        isSavingUsername = false
+        profileMutationSeq = 0L
+        inFlightProfileSyncCount = 0
         hasHydratedInitialChat = false
         hasHydratedInitialSwaps = false
         pendingOpenThreadId = null
@@ -844,11 +866,16 @@ class SkillCircleStore {
     }
 
     private fun syncFromSupabase(userId: String?, quietOnFailure: Boolean = false) {
+        val startedAtProfileSeq = profileMutationSeq
         backendScope.launch {
             val res = supabase.fetchRemoteSnapshot(userId)
             res.onSuccess { snapshot ->
                 if (userId != null && currentUserId != userId) return@onSuccess
-                applySnapshot(snapshot, hasAuthenticatedUser = userId != null)
+                applySnapshot(
+                    snapshot = snapshot,
+                    hasAuthenticatedUser = userId != null,
+                    skipProfileUpdate = inFlightProfileSyncCount > 0 && profileMutationSeq != startedAtProfileSeq
+                )
                 checkWeeklyRolloutRefill(userId)
                 lastBackendError = null
                 backendStatus = if (userId != null) BackendStatus.CONNECTED else BackendStatus.DISCONNECTED
@@ -1482,7 +1509,11 @@ class SkillCircleStore {
         selectedLanguage = remoteProfile.language
     }
 
-    private fun applySnapshot(snapshot: RemoteSnapshot, hasAuthenticatedUser: Boolean) {
+    private fun applySnapshot(
+        snapshot: RemoteSnapshot,
+        hasAuthenticatedUser: Boolean,
+        skipProfileUpdate: Boolean = false
+    ) {
         mentors.clear()
         mentors.addAll(
             snapshot.mentors.map { m ->
@@ -1579,16 +1610,20 @@ class SkillCircleStore {
         backendIsAdmin = snapshot.isBackendAdmin
 
         val remoteProfile = snapshot.profile
-        if (remoteProfile != null) {
+        if (remoteProfile != null && !skipProfileUpdate) {
             applyCachedProfile(remoteProfile)
             val uid = currentUserId ?: remoteProfile.id
             hydrateUsernameFromLocalAndAuth(uid)
             val effectiveUsername = normalizeUsername(userProfile.username)
             if (effectiveUsername.isNotBlank() && remoteProfile.username.isBlank()) {
-                syncProfileToBackend()
+                syncProfileToBackend(
+                    previousProfile = userProfile.copy(username = ""),
+                    usernameToCommit = effectiveUsername
+                )
+            } else {
+                supabase.cacheProfile(remoteProfile.copy(username = effectiveUsername))
             }
-            supabase.cacheProfile(remoteProfile.copy(username = effectiveUsername))
-        } else {
+        } else if (remoteProfile == null) {
             currentUserId?.let { hydrateUsernameFromLocalAndAuth(it) }
         }
 
@@ -1725,14 +1760,53 @@ class SkillCircleStore {
         )
     }
 
-    private fun syncProfileToBackend() {
+    private fun syncProfileToBackend(
+        previousProfile: UserProfile = userProfile,
+        previousLanguage: String = selectedLanguage,
+        previousAvatarUrl: String = remoteAvatarUrl,
+        previousSecondaryAvatarUrl: String = remoteSecondaryAvatarUrl,
+        usernameToCommit: String? = null,
+        seq: Long = ++profileMutationSeq,
+        successMessage: String? = null,
+        onSuccess: (() -> Unit)? = null,
+        onFailure: ((Throwable) -> Unit)? = null
+    ) {
         val uid = currentUserId ?: return
-        val cachedRow = currentProfileRow(uid)
         val payload = currentProfileUpdatePayload(uid)
-        supabase.cacheProfile(cachedRow)
+        inFlightProfileSyncCount += 1
         backendScope.launch {
-            supabase.upsertProfile(payload)
-                .onFailure { reportBackendError("Profile sync", it) }
+            try {
+                supabase.upsertProfile(payload)
+                    .onSuccess {
+                        if (currentUserId != uid) return@onSuccess
+                        if (seq == profileMutationSeq) {
+                            supabase.cacheProfile(currentProfileRow(uid))
+                            backendStatus = BackendStatus.CONNECTED
+                            lastBackendError = null
+                        }
+                        val handle = usernameToCommit?.let(::normalizeUsername).orEmpty()
+                        if (handle.isNotBlank()) {
+                            AppStorage.putString("cached_username_$uid", handle)
+                            AppStorage.putString("pending_signup_username", "")
+                            supabase.updateAuthUserMetadata(username = handle)
+                        }
+                        successMessage?.let { showToast(it) }
+                        onSuccess?.invoke()
+                    }
+                    .onFailure { err ->
+                        if (currentUserId != uid) return@onFailure
+                        if (seq == profileMutationSeq) {
+                            userProfile = previousProfile
+                            selectedLanguage = previousLanguage
+                            remoteAvatarUrl = previousAvatarUrl
+                            remoteSecondaryAvatarUrl = previousSecondaryAvatarUrl
+                        }
+                        reportBackendError("Profile sync", err)
+                        onFailure?.invoke(err)
+                    }
+            } finally {
+                inFlightProfileSyncCount = (inFlightProfileSyncCount - 1).coerceAtLeast(0)
+            }
         }
     }
 
@@ -1942,14 +2016,21 @@ class SkillCircleStore {
                     backendStatus = BackendStatus.CONNECTED
                     AppStorage.putBoolean("logged_in", true)
                     AppStorage.putString("cached_uid", outcome.userId)
-                    AppStorage.putString("cached_username_${outcome.userId}", cleanedUsername)
-                    AppStorage.putString("pending_signup_username", "")
                     initWeeklyRolloutState(outcome.userId)
                     val row = currentProfileRow(outcome.userId)
                     val payload = currentProfileUpdatePayload(outcome.userId)
-                    supabase.cacheProfile(row)
                     supabase.upsertProfile(payload)
-                        .onFailure { reportBackendError("Profile setup", it) }
+                        .onSuccess {
+                            supabase.cacheProfile(row)
+                            AppStorage.putString("cached_username_${outcome.userId}", cleanedUsername)
+                            AppStorage.putString("pending_signup_username", "")
+                        }
+                        .onFailure { err ->
+                            AppStorage.putString("cached_username_${outcome.userId}", "")
+                            AppStorage.putString("pending_signup_username", "")
+                            userProfile = userProfile.copy(username = "")
+                            reportBackendError("Profile setup", err)
+                        }
                     syncFromSupabase(outcome.userId)
                     navigate(AppRoute.PersonalDob(fromAccount = false))
                 } else {
@@ -1972,22 +2053,57 @@ class SkillCircleStore {
             return false
         }
         val uid = currentUserId
-        userProfile = userProfile.copy(username = clean)
-        if (uid != null) {
-            AppStorage.putString("cached_username_$uid", clean)
-            AppStorage.putString("pending_signup_username", "")
-            val row = currentProfileRow(uid)
-            val payload = currentProfileUpdatePayload(uid)
-            supabase.cacheProfile(row)
-            backendScope.launch {
-                supabase.updateAuthUserMetadata(username = clean)
-                supabase.upsertProfile(payload)
-                    .onFailure { reportBackendError("Username save", it) }
-            }
-        } else {
+        if (uid == null) {
+            userProfile = userProfile.copy(username = clean)
             AppStorage.putString("pending_signup_username", clean)
+            showToast("Username @$clean will be confirmed when you sign in.")
+            return true
         }
-        showToast("Username @$clean saved!")
+        if (isSavingUsername) return false
+        isSavingUsername = true
+        val seq = ++profileMutationSeq
+        val payload = currentProfileUpdatePayload(uid).copy(username = clean)
+        inFlightProfileSyncCount += 1
+        backendScope.launch {
+            try {
+                val availabilityResult = supabase.checkUsernameAvailability(clean, uid)
+                val available = availabilityResult.getOrElse { err ->
+                    if (currentUserId == uid) {
+                        reportBackendError("Username save", err)
+                    }
+                    return@launch
+                }
+                if (!available) {
+                    if (currentUserId == uid) {
+                        val msg = "That username is already taken. Please choose another."
+                        lastBackendError = msg
+                        showToast(msg)
+                    }
+                    return@launch
+                }
+                supabase.upsertProfile(payload)
+                    .onSuccess {
+                        if (currentUserId != uid) return@onSuccess
+                        userProfile = userProfile.copy(username = clean)
+                        AppStorage.putString("cached_username_$uid", clean)
+                        AppStorage.putString("pending_signup_username", "")
+                        if (seq == profileMutationSeq) {
+                            supabase.cacheProfile(currentProfileRow(uid))
+                            backendStatus = BackendStatus.CONNECTED
+                            lastBackendError = null
+                        }
+                        supabase.updateAuthUserMetadata(username = clean)
+                        showToast("Username @$clean saved!")
+                    }
+                    .onFailure { err ->
+                        if (currentUserId != uid) return@onFailure
+                        reportBackendError("Username save", err)
+                    }
+            } finally {
+                inFlightProfileSyncCount = (inFlightProfileSyncCount - 1).coerceAtLeast(0)
+                isSavingUsername = false
+            }
+        }
         return true
     }
 
@@ -2096,31 +2212,53 @@ class SkillCircleStore {
         if (isAuthBusy) return
         isAuthBusy = true
         backendScope.launch {
+            val previousAvatarUrl = remoteAvatarUrl
+            val previousSecondaryAvatarUrl = remoteSecondaryAvatarUrl
+            var failed = false
             primaryPhotoBytes?.let { bytes ->
                 supabase.uploadAvatar(uid, 1, bytes)
                     .onSuccess { url -> remoteAvatarUrl = url }
-                    .onFailure { reportBackendError("Avatar upload", it) }
+                    .onFailure {
+                        failed = true
+                        remoteAvatarUrl = previousAvatarUrl
+                        reportBackendError("Avatar upload", it)
+                    }
             }
-            secondaryPhotoBytes?.let { bytes ->
-                supabase.uploadAvatar(uid, 2, bytes)
-                    .onSuccess { url -> remoteSecondaryAvatarUrl = url }
-                    .onFailure { reportBackendError("Avatar upload", it) }
+            if (!failed) {
+                secondaryPhotoBytes?.let { bytes ->
+                    supabase.uploadAvatar(uid, 2, bytes)
+                        .onSuccess { url -> remoteSecondaryAvatarUrl = url }
+                        .onFailure {
+                            failed = true
+                            remoteSecondaryAvatarUrl = previousSecondaryAvatarUrl
+                            reportBackendError("Avatar upload", it)
+                        }
+                }
+            }
+            if (failed) {
+                isAuthBusy = false
+                return@launch
             }
             val row = currentProfileRow(uid)
             val payload = currentProfileUpdatePayload(uid)
-            supabase.cacheProfile(row)
-            supabase.upsertProfile(payload)
-                .onFailure { reportBackendError("Profile save", it) }
+            val saveRes = supabase.upsertProfile(payload)
             isAuthBusy = false
-            isLoggedIn = true
-            AppStorage.putBoolean("logged_in", true)
-            AppStorage.putString("cached_uid", uid)
-            if (row.username.isNotBlank()) {
-                AppStorage.putString("cached_username_$uid", row.username)
+            saveRes.onSuccess {
+                supabase.cacheProfile(row)
+                isLoggedIn = true
+                AppStorage.putBoolean("logged_in", true)
+                AppStorage.putString("cached_uid", uid)
+                if (row.username.isNotBlank()) {
+                    AppStorage.putString("cached_username_$uid", row.username)
+                }
+                syncFromSupabase(uid)
+                replaceRoot(AppRoute.Home)
+                showToast("Your SkillCircle profile is saved!")
+            }.onFailure { err ->
+                remoteAvatarUrl = previousAvatarUrl
+                remoteSecondaryAvatarUrl = previousSecondaryAvatarUrl
+                reportBackendError("Profile save", err)
             }
-            syncFromSupabase(uid)
-            replaceRoot(AppRoute.Home)
-            showToast("Your SkillCircle profile is saved!")
         }
     }
 
@@ -2141,22 +2279,34 @@ class SkillCircleStore {
         showToast("Logged out")
     }
 
-    fun updateProfile(transform: UserProfile.() -> UserProfile) {
+    fun updateProfile(
+        successMessage: String? = null,
+        onSuccess: (() -> Unit)? = null,
+        transform: UserProfile.() -> UserProfile
+    ) {
+        val previousProfile = userProfile
+        val previousLanguage = selectedLanguage
+        val previousAvatarUrl = remoteAvatarUrl
+        val previousSecondaryAvatarUrl = remoteSecondaryAvatarUrl
         val updatedRaw = userProfile.transform()
         val cleanedHandle = normalizeUsername(updatedRaw.username)
         val updated = if (updatedRaw.username != cleanedHandle) updatedRaw.copy(username = cleanedHandle) else updatedRaw
-        val usernameChanged = cleanedHandle != userProfile.username && cleanedHandle.isNotBlank()
+        val usernameChanged = cleanedHandle != previousProfile.username && cleanedHandle.isNotBlank()
         userProfile = updated
-        currentUserId?.let { uid ->
-            if (cleanedHandle.isNotBlank()) {
-                AppStorage.putString("cached_username_$uid", cleanedHandle)
-                AppStorage.putString("pending_signup_username", "")
-            }
+        if (currentUserId == null) {
+            successMessage?.let { showToast(it) }
+            onSuccess?.invoke()
+            return
         }
-        if (usernameChanged && currentUserId != null) {
-            backendScope.launch { supabase.updateAuthUserMetadata(username = cleanedHandle) }
-        }
-        syncProfileToBackend()
+        syncProfileToBackend(
+            previousProfile = previousProfile,
+            previousLanguage = previousLanguage,
+            previousAvatarUrl = previousAvatarUrl,
+            previousSecondaryAvatarUrl = previousSecondaryAvatarUrl,
+            usernameToCommit = if (usernameChanged) cleanedHandle else null,
+            successMessage = successMessage,
+            onSuccess = onSuccess
+        )
     }
 
     fun setPrimaryCustomPhoto(bitmap: ImageBitmap?, presetIndex: Int, rawBytes: ByteArray? = null): Boolean {
@@ -2167,22 +2317,63 @@ class SkillCircleStore {
                 return false
             }
         }
-        primaryPhotoBytes = rawBytes
-        updateProfile {
-            copy(
+        val uid = currentUserId
+        if (uid == null) {
+            primaryPhotoBytes = rawBytes
+            userProfile = userProfile.copy(
                 customPrimaryBitmap = bitmap,
                 primaryPhotoPresetIndex = presetIndex
             )
+            return true
         }
-        val uid = currentUserId ?: return true
-        if (rawBytes != null) {
-            backendScope.launch {
+        if (rawBytes == null) {
+            primaryPhotoBytes = null
+            updateProfile {
+                copy(
+                    customPrimaryBitmap = bitmap,
+                    primaryPhotoPresetIndex = presetIndex
+                )
+            }
+            return true
+        }
+        val previousProfile = userProfile
+        val previousBytes = primaryPhotoBytes
+        val previousRemoteUrl = remoteAvatarUrl
+        val seq = ++profileMutationSeq
+        primaryPhotoBytes = rawBytes
+        userProfile = userProfile.copy(
+            customPrimaryBitmap = bitmap,
+            primaryPhotoPresetIndex = presetIndex
+        )
+        inFlightProfileSyncCount += 1
+        backendScope.launch {
+            try {
                 supabase.uploadAvatar(uid, 1, rawBytes)
                     .onSuccess { url ->
+                        if (currentUserId != uid) return@onSuccess
                         remoteAvatarUrl = url
-                        syncProfileToBackend()
+                        syncProfileToBackend(
+                            previousProfile = previousProfile,
+                            previousAvatarUrl = previousRemoteUrl,
+                            seq = seq,
+                            onFailure = {
+                                if (seq == profileMutationSeq) {
+                                    primaryPhotoBytes = previousBytes
+                                }
+                            }
+                        )
                     }
-                    .onFailure { reportBackendError("Avatar upload", it) }
+                    .onFailure {
+                        if (currentUserId != uid) return@onFailure
+                        if (seq == profileMutationSeq) {
+                            primaryPhotoBytes = previousBytes
+                            remoteAvatarUrl = previousRemoteUrl
+                            userProfile = previousProfile
+                        }
+                        reportBackendError("Avatar upload", it)
+                    }
+            } finally {
+                inFlightProfileSyncCount = (inFlightProfileSyncCount - 1).coerceAtLeast(0)
             }
         }
         return true
@@ -2196,22 +2387,63 @@ class SkillCircleStore {
                 return false
             }
         }
-        secondaryPhotoBytes = rawBytes
-        updateProfile {
-            copy(
+        val uid = currentUserId
+        if (uid == null) {
+            secondaryPhotoBytes = rawBytes
+            userProfile = userProfile.copy(
                 customSecondaryBitmap = bitmap,
                 secondaryPhotoPresetIndex = presetIndex
             )
+            return true
         }
-        val uid = currentUserId ?: return true
-        if (rawBytes != null) {
-            backendScope.launch {
+        if (rawBytes == null) {
+            secondaryPhotoBytes = null
+            updateProfile {
+                copy(
+                    customSecondaryBitmap = bitmap,
+                    secondaryPhotoPresetIndex = presetIndex
+                )
+            }
+            return true
+        }
+        val previousProfile = userProfile
+        val previousBytes = secondaryPhotoBytes
+        val previousRemoteUrl = remoteSecondaryAvatarUrl
+        val seq = ++profileMutationSeq
+        secondaryPhotoBytes = rawBytes
+        userProfile = userProfile.copy(
+            customSecondaryBitmap = bitmap,
+            secondaryPhotoPresetIndex = presetIndex
+        )
+        inFlightProfileSyncCount += 1
+        backendScope.launch {
+            try {
                 supabase.uploadAvatar(uid, 2, rawBytes)
                     .onSuccess { url ->
+                        if (currentUserId != uid) return@onSuccess
                         remoteSecondaryAvatarUrl = url
-                        syncProfileToBackend()
+                        syncProfileToBackend(
+                            previousProfile = previousProfile,
+                            previousSecondaryAvatarUrl = previousRemoteUrl,
+                            seq = seq,
+                            onFailure = {
+                                if (seq == profileMutationSeq) {
+                                    secondaryPhotoBytes = previousBytes
+                                }
+                            }
+                        )
                     }
-                    .onFailure { reportBackendError("Avatar upload", it) }
+                    .onFailure {
+                        if (currentUserId != uid) return@onFailure
+                        if (seq == profileMutationSeq) {
+                            secondaryPhotoBytes = previousBytes
+                            remoteSecondaryAvatarUrl = previousRemoteUrl
+                            userProfile = previousProfile
+                        }
+                        reportBackendError("Avatar upload", it)
+                    }
+            } finally {
+                inFlightProfileSyncCount = (inFlightProfileSyncCount - 1).coerceAtLeast(0)
             }
         }
         return true
@@ -2232,18 +2464,32 @@ class SkillCircleStore {
 
     fun toggleMentorBookmark(id: String) {
         val uid = requireSignedInUser() ?: return
-        val saved = if (id in bookmarkedMentorIds) {
-            bookmarkedMentorIds.remove(id)
-            showToast("Removed from saved profiles")
-            false
-        } else {
+        val lockKey = "mentor:$id"
+        if (!inFlightBookmarkKeys.add(lockKey)) return
+        val wasSaved = id in bookmarkedMentorIds
+        val saved = !wasSaved
+        if (saved) {
             bookmarkedMentorIds.add(id)
-            showToast("Saved to Reference")
-            true
+        } else {
+            bookmarkedMentorIds.remove(id)
         }
         backendScope.launch {
-            supabase.setBookmark(uid, "mentor", id, saved)
-                .onFailure { reportBackendError("Bookmark save", it) }
+            try {
+                supabase.setBookmark(uid, "mentor", id, saved)
+                    .onSuccess {
+                        if (currentUserId != uid) return@onSuccess
+                        showToast(if (saved) "Saved to Reference" else "Removed from saved profiles")
+                    }
+                    .onFailure {
+                        if (currentUserId != uid) return@onFailure
+                        val rolledBack = rollbackBookmarkIds(bookmarkedMentorIds, id, wasSaved)
+                        bookmarkedMentorIds.clear()
+                        bookmarkedMentorIds.addAll(rolledBack)
+                        reportBackendError("Bookmark save", it)
+                    }
+            } finally {
+                inFlightBookmarkKeys.remove(lockKey)
+            }
         }
     }
 
@@ -2251,18 +2497,32 @@ class SkillCircleStore {
 
     fun toggleCourseBookmark(id: String) {
         val uid = requireSignedInUser() ?: return
-        val saved = if (id in bookmarkedCourseIds) {
-            bookmarkedCourseIds.remove(id)
-            showToast("Course removed from Reference")
-            false
-        } else {
+        val lockKey = "course:$id"
+        if (!inFlightBookmarkKeys.add(lockKey)) return
+        val wasSaved = id in bookmarkedCourseIds
+        val saved = !wasSaved
+        if (saved) {
             bookmarkedCourseIds.add(id)
-            showToast("Course saved to Reference")
-            true
+        } else {
+            bookmarkedCourseIds.remove(id)
         }
         backendScope.launch {
-            supabase.setBookmark(uid, "course", id, saved)
-                .onFailure { reportBackendError("Bookmark save", it) }
+            try {
+                supabase.setBookmark(uid, "course", id, saved)
+                    .onSuccess {
+                        if (currentUserId != uid) return@onSuccess
+                        showToast(if (saved) "Course saved to Reference" else "Course removed from Reference")
+                    }
+                    .onFailure {
+                        if (currentUserId != uid) return@onFailure
+                        val rolledBack = rollbackBookmarkIds(bookmarkedCourseIds, id, wasSaved)
+                        bookmarkedCourseIds.clear()
+                        bookmarkedCourseIds.addAll(rolledBack)
+                        reportBackendError("Bookmark save", it)
+                    }
+            } finally {
+                inFlightBookmarkKeys.remove(lockKey)
+            }
         }
     }
 
@@ -2302,21 +2562,32 @@ class SkillCircleStore {
                 showToast("Only pending requests you sent can be withdrawn")
                 return
             }
+            if (!inFlightSwapMutationIds.add(removed.id)) return
             swaps.removeAt(existingIdx)
             knownSwapIds.remove(removed.id)
             knownSwapStatuses.remove(removed.id)
-            backendScope.launch {
-                supabase.deleteSwap(removed.id)
-                    .onFailure {
-                        if (swaps.none { it.id == removed.id }) swaps.add(0, removed)
-                        knownSwapIds.add(removed.id)
-                        knownSwapStatuses[removed.id] = removed.status
-                        syncBadgeCount()
-                        reportBackendError("Withdraw swap", it)
-                    }
-            }
             syncBadgeCount()
-            showToast("Swap request withdrawn")
+            backendScope.launch {
+                try {
+                    supabase.deleteSwap(removed.id)
+                        .onSuccess {
+                            if (currentUserId != uid) return@onSuccess
+                            showToast("Swap request withdrawn")
+                        }
+                        .onFailure {
+                            if (currentUserId != uid) return@onFailure
+                            val restored = rollbackSwapRemoval(swaps, removed, existingIdx)
+                            swaps.clear()
+                            swaps.addAll(restored)
+                            knownSwapIds.add(removed.id)
+                            knownSwapStatuses[removed.id] = removed.status
+                            syncBadgeCount()
+                            reportBackendError("Withdraw swap", it)
+                        }
+                } finally {
+                    inFlightSwapMutationIds.remove(removed.id)
+                }
+            }
         } else {
             val recipientId = mentorId.takeIf { isUuid(it) && !it.equals(uid, ignoreCase = true) }
             val guard = evaluateSwapRequestGuard(
@@ -2360,15 +2631,7 @@ class SkillCircleStore {
             knownSwapIds.add(newEntry.id)
             knownSwapStatuses[newEntry.id] = newEntry.status
             swaps.add(0, newEntry)
-            val hist = if (m != null) {
-                HistoryItem(
-                    id = nextRemoteId("hist", uid),
-                    title = "Swap Request Sent to ${m.name}",
-                    subtitle = "${m.role} • ${m.experienceYears}year+ experience",
-                    dateLabel = "Just now",
-                    statusLabel = "Sent"
-                ).also { historyItems.add(0, it) }
-            } else null
+            syncBadgeCount()
 
             backendScope.launch {
                 try {
@@ -2392,16 +2655,31 @@ class SkillCircleStore {
                         )
                     )
                     res.onSuccess {
-                        if (hist != null) {
+                        if (currentUserId != uid) return@onSuccess
+                        if (m != null) {
+                            val hist = HistoryItem(
+                                id = nextRemoteId("hist", uid),
+                                title = "Swap Request Sent to ${m.name}",
+                                subtitle = "${m.role} • ${m.experienceYears}year+ experience",
+                                dateLabel = "Just now",
+                                statusLabel = "Sent"
+                            )
+                            historyItems.add(0, hist)
                             supabase.insertHistoryLog(
                                 HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-                            ).onFailure { reportBackendError("History sync", it) }
+                            ).onFailure {
+                                historyItems.removeAll { h -> h.id == hist.id }
+                                reportBackendError("History sync", it)
+                            }
                         }
+                        showToast("Swap request sent!")
                     }.onFailure {
-                        swaps.removeAll { s -> s.id == newEntry.id }
+                        if (currentUserId != uid) return@onFailure
+                        val rolledBack = rollbackSwapInsertion(swaps, newEntry.id)
+                        swaps.clear()
+                        swaps.addAll(rolledBack)
                         knownSwapIds.remove(newEntry.id)
                         knownSwapStatuses.remove(newEntry.id)
-                        if (hist != null) historyItems.removeAll { h -> h.id == hist.id }
                         syncBadgeCount()
                         reportBackendError("Swap request", it)
                     }
@@ -2409,8 +2687,6 @@ class SkillCircleStore {
                     inFlightSwapTargetIds.remove(targetKey)
                 }
             }
-            syncBadgeCount()
-            showToast("Swap request sent!")
         }
     }
 
@@ -2424,24 +2700,35 @@ class SkillCircleStore {
             showToast("Only pending requests you sent can be withdrawn")
             return
         }
+        if (!inFlightSwapMutationIds.add(swapId)) return
         swaps.removeAt(idx)
         knownSwapIds.remove(swapId)
         knownSwapStatuses.remove(swapId)
-        if (pendingReceivedSwapsCount == 0) {
-            cancelSystemNotificationForSwaps()
-        }
         syncBadgeCount()
         backendScope.launch {
-            supabase.deleteSwap(swapId)
-                .onFailure {
-                    if (swaps.none { it.id == entry.id }) swaps.add(0, entry)
-                    knownSwapIds.add(entry.id)
-                    knownSwapStatuses[entry.id] = entry.status
-                    syncBadgeCount()
-                    reportBackendError("Withdraw swap", it)
-                }
+            try {
+                supabase.deleteSwap(swapId)
+                    .onSuccess {
+                        if (currentUserId != uid) return@onSuccess
+                        if (pendingReceivedSwapsCount == 0) {
+                            cancelSystemNotificationForSwaps()
+                        }
+                        showToast("Swap request withdrawn")
+                    }
+                    .onFailure {
+                        if (currentUserId != uid) return@onFailure
+                        val restored = rollbackSwapRemoval(swaps, entry, idx)
+                        swaps.clear()
+                        swaps.addAll(restored)
+                        knownSwapIds.add(entry.id)
+                        knownSwapStatuses[entry.id] = entry.status
+                        syncBadgeCount()
+                        reportBackendError("Withdraw swap", it)
+                    }
+            } finally {
+                inFlightSwapMutationIds.remove(swapId)
+            }
         }
-        showToast("Swap request withdrawn")
     }
 
     private fun swapPartnerMentor(entry: SwapEntry): Mentor {
@@ -2486,42 +2773,51 @@ class SkillCircleStore {
                 showToast("Only the recipient can accept a pending swap request")
                 return
             }
+            if (!inFlightSwapMutationIds.add(swapId)) return
             val updated = entry.copy(status = SwapStatus.ACCEPTED)
             knownSwapStatuses[updated.id] = SwapStatus.ACCEPTED
             swaps[idx] = updated
+            syncBadgeCount()
             val mentor = swapPartnerMentor(updated)
             backendScope.launch {
-                supabase.updateSwapStatus(updated.id, SwapStatus.ACCEPTED.name)
-                    .onSuccess {
-                        refreshProfileStats(uid)
-                    }
-                    .onFailure {
-                        val curIdx = swaps.indexOfFirst { s -> s.id == entry.id }
-                        if (curIdx >= 0) swaps[curIdx] = entry
-                        knownSwapStatuses[entry.id] = entry.status
-                        syncBadgeCount()
-                        reportBackendError("Accept swap", it)
-                    }
+                try {
+                    supabase.updateSwapStatus(updated.id, SwapStatus.ACCEPTED.name)
+                        .onSuccess {
+                            if (currentUserId != uid) return@onSuccess
+                            refreshProfileStats(uid)
+                            if (pendingReceivedSwapsCount == 0) {
+                                cancelSystemNotificationForSwaps()
+                            }
+                            ensureThreadForMentor(mentor)
+                            val hist = HistoryItem(
+                                id = nextRemoteId("hist", uid),
+                                title = "Swap Accepted with ${mentor.name}",
+                                subtitle = "${mentor.role} • Ready to message & schedule",
+                                dateLabel = "Just now",
+                                statusLabel = "Accepted"
+                            )
+                            historyItems.add(0, hist)
+                            supabase.insertHistoryLog(
+                                HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
+                            ).onFailure {
+                                historyItems.removeAll { h -> h.id == hist.id }
+                                reportBackendError("History sync", it)
+                            }
+                            showToast("Accepted swap with ${mentor.name}!")
+                        }
+                        .onFailure {
+                            if (currentUserId != uid) return@onFailure
+                            val rolledBack = rollbackSwapStatus(swaps, entry)
+                            swaps.clear()
+                            swaps.addAll(rolledBack)
+                            knownSwapStatuses[entry.id] = entry.status
+                            syncBadgeCount()
+                            reportBackendError("Accept swap", it)
+                        }
+                } finally {
+                    inFlightSwapMutationIds.remove(swapId)
+                }
             }
-            if (pendingReceivedSwapsCount == 0) {
-                cancelSystemNotificationForSwaps()
-            }
-            syncBadgeCount()
-            ensureThreadForMentor(mentor)
-            val hist = HistoryItem(
-                id = nextRemoteId("hist", uid),
-                title = "Swap Accepted with ${mentor.name}",
-                subtitle = "${mentor.role} • Ready to message & schedule",
-                dateLabel = "Just now",
-                statusLabel = "Accepted"
-            )
-            historyItems.add(0, hist)
-            backendScope.launch {
-                supabase.insertHistoryLog(
-                    HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-                ).onFailure { reportBackendError("History sync", it) }
-            }
-            showToast("Accepted swap with ${mentor.name}!")
         }
     }
 
@@ -2535,52 +2831,78 @@ class SkillCircleStore {
             showToast("Only the recipient can decline a pending swap request")
             return
         }
+        if (!inFlightSwapMutationIds.add(swapId)) return
         val updated = entry.copy(status = SwapStatus.DECLINED)
         knownSwapStatuses[updated.id] = SwapStatus.DECLINED
         swaps[idx] = updated
-        if (pendingReceivedSwapsCount == 0) {
-            cancelSystemNotificationForSwaps()
-        }
         syncBadgeCount()
         val partner = swapPartnerMentor(updated)
-        val hist = HistoryItem(
-            id = nextRemoteId("hist", uid),
-            title = "Swap Declined with ${partner.name}",
-            subtitle = "${partner.role} • Request declined",
-            dateLabel = "Just now",
-            statusLabel = "Declined"
-        )
-        historyItems.add(0, hist)
         backendScope.launch {
-            val res = supabase.updateSwapStatus(updated.id, SwapStatus.DECLINED.name)
-            res.onSuccess {
-                supabase.insertHistoryLog(
-                    HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-                ).onFailure { reportBackendError("History sync", it) }
-            }.onFailure {
-                val curIdx = swaps.indexOfFirst { s -> s.id == entry.id }
-                if (curIdx >= 0) swaps[curIdx] = entry
-                knownSwapStatuses[entry.id] = entry.status
-                historyItems.removeAll { h -> h.id == hist.id }
-                syncBadgeCount()
-                reportBackendError("Decline swap", it)
+            try {
+                val res = supabase.updateSwapStatus(updated.id, SwapStatus.DECLINED.name)
+                res.onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    if (pendingReceivedSwapsCount == 0) {
+                        cancelSystemNotificationForSwaps()
+                    }
+                    val hist = HistoryItem(
+                        id = nextRemoteId("hist", uid),
+                        title = "Swap Declined with ${partner.name}",
+                        subtitle = "${partner.role} • Request declined",
+                        dateLabel = "Just now",
+                        statusLabel = "Declined"
+                    )
+                    historyItems.add(0, hist)
+                    supabase.insertHistoryLog(
+                        HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
+                    ).onFailure {
+                        historyItems.removeAll { h -> h.id == hist.id }
+                        reportBackendError("History sync", it)
+                    }
+                    showToast("Swap request declined")
+                }.onFailure {
+                    if (currentUserId != uid) return@onFailure
+                    val rolledBack = rollbackSwapStatus(swaps, entry)
+                    swaps.clear()
+                    swaps.addAll(rolledBack)
+                    knownSwapStatuses[entry.id] = entry.status
+                    syncBadgeCount()
+                    reportBackendError("Decline swap", it)
+                }
+            } finally {
+                inFlightSwapMutationIds.remove(swapId)
             }
         }
-        showToast("Swap request declined")
     }
 
     fun toggleJoinCommunity(communityId: String) {
         val uid = requireSignedInUser() ?: return
+        if (!inFlightCommunityIds.add(communityId)) return
         val idx = communities.indexOfFirst { it.id == communityId }
-        if (idx >= 0) {
-            val cur = communities[idx]
-            val next = cur.copy(joined = !cur.joined)
-            communities[idx] = next
-            backendScope.launch {
+        if (idx < 0) {
+            inFlightCommunityIds.remove(communityId)
+            return
+        }
+        val cur = communities[idx]
+        val next = cur.copy(joined = !cur.joined)
+        communities[idx] = next
+        backendScope.launch {
+            try {
                 supabase.setCommunityMembership(uid, communityId, next.joined)
-                    .onFailure { reportBackendError("Community update", it) }
+                    .onSuccess {
+                        if (currentUserId != uid) return@onSuccess
+                        showToast(if (next.joined) "Joined ${cur.name}" else "Left ${cur.name}")
+                    }
+                    .onFailure {
+                        if (currentUserId != uid) return@onFailure
+                        val rolledBack = rollbackCommunityMembership(communities, cur)
+                        communities.clear()
+                        communities.addAll(rolledBack)
+                        reportBackendError("Community update", it)
+                    }
+            } finally {
+                inFlightCommunityIds.remove(communityId)
             }
-            showToast(if (next.joined) "Joined ${cur.name}" else "Left ${cur.name}")
         }
     }
 
@@ -2604,13 +2926,30 @@ class SkillCircleStore {
         )
         communities.add(0, group)
         backendScope.launch {
-            supabase.insertCommunity(
+            val insertRes = supabase.insertCommunity(
                 CommunityRow(group.id, group.name, group.category, group.description, group.memberCountLabel, group.badgeCountLabel, uid)
-            ).onFailure { reportBackendError("Create community", it) }
-            supabase.setCommunityMembership(uid, group.id, true)
-                .onFailure { reportBackendError("Community membership", it) }
+            )
+            insertRes.onSuccess {
+                if (currentUserId != uid) return@onSuccess
+                supabase.setCommunityMembership(uid, group.id, true)
+                    .onSuccess {
+                        if (currentUserId != uid) return@onSuccess
+                        showToast("Community \"$trimmed\" created!")
+                    }
+                    .onFailure { err ->
+                        if (currentUserId != uid) return@onFailure
+                        val curIdx = communities.indexOfFirst { it.id == group.id }
+                        if (curIdx >= 0) {
+                            communities[curIdx] = communities[curIdx].copy(joined = false)
+                        }
+                        reportBackendError("Community membership", err)
+                    }
+            }.onFailure { err ->
+                if (currentUserId != uid) return@onFailure
+                communities.removeAll { it.id == group.id }
+                reportBackendError("Create community", err)
+            }
         }
-        showToast("Community \"$trimmed\" created!")
     }
 
     fun ensureThreadForMentor(mentor: Mentor): String {
@@ -2695,7 +3034,17 @@ class SkillCircleStore {
                             isWelcomeBanner = true,
                             scheduleInviteState = null
                         )
-                    ).onFailure { reportBackendError("Chat message sync", it) }
+                    ).onFailure { err ->
+                        val curIdx = threads.indexOfFirst { t -> t.id == canonicalId }
+                        if (curIdx >= 0) {
+                            val cur = threads[curIdx]
+                            threads[curIdx] = cur.copy(
+                                messages = cur.messages.filterNot { m -> m.id == welcomeMsg.id }
+                            )
+                        }
+                        knownMessageIds.remove(welcomeMsg.id)
+                        reportBackendError("Chat message sync", err)
+                    }
                 } else {
                     threads.removeAll { it.id == canonicalId }
                     knownMessageIds.remove(welcomeMsg.id)
@@ -2720,9 +3069,13 @@ class SkillCircleStore {
         cancelSystemNotificationForThread(threadId)
         val uid = currentUserId ?: return
         val idx = threads.indexOfFirst { it.id == threadId }
+        val unreadNotifIds = notifications
+            .filter { it.threadId == threadId && it.unread }
+            .mapTo(mutableSetOf()) { it.id }
         if (idx >= 0) {
             val thread = threads[idx]
             if (thread.hasUnread) {
+                val previousUnread = thread.hasUnread
                 threads[idx] = thread.copy(hasUnread = false)
                 syncBadgeCount()
                 backendScope.launch {
@@ -2731,12 +3084,25 @@ class SkillCircleStore {
                         userId = uid,
                         threadCreatorId = thread.creatorId,
                         threadPeerId = thread.peerId
-                    ).onFailure { reportBackendError("Mark read", it) }
+                    ).onFailure { err ->
+                        if (currentUserId != uid) return@onFailure
+                        val curIdx = threads.indexOfFirst { t -> t.id == thread.id }
+                        if (curIdx >= 0) {
+                            threads[curIdx] = threads[curIdx].copy(hasUnread = previousUnread)
+                        }
+                        for (i in notifications.indices) {
+                            if (notifications[i].id in unreadNotifIds) {
+                                notifications[i] = notifications[i].copy(unread = true)
+                            }
+                        }
+                        syncBadgeCount()
+                        reportBackendError("Mark read", err)
+                    }
                 }
             }
         }
         for (i in notifications.indices) {
-            if (notifications[i].threadId == threadId && notifications[i].unread) {
+            if (notifications[i].id in unreadNotifIds) {
                 notifications[i] = notifications[i].copy(unread = false)
             }
         }
@@ -2744,6 +3110,7 @@ class SkillCircleStore {
 
     fun markAllThreadsRead() {
         val uid = requireSignedInUser() ?: return
+        val previousUnreadById = threads.associate { it.id to it.hasUnread }
         threads.indices.forEach { i ->
             cancelSystemNotificationForThread(threads[i].id)
             threads[i] = threads[i].copy(hasUnread = false)
@@ -2751,9 +3118,22 @@ class SkillCircleStore {
         syncBadgeCount()
         backendScope.launch {
             supabase.markAllThreadsRead(uid)
-                .onFailure { reportBackendError("Mark all read", it) }
+                .onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    showToast("All messages marked as read")
+                }
+                .onFailure { err ->
+                    if (currentUserId != uid) return@onFailure
+                    for (i in threads.indices) {
+                        val prev = previousUnreadById[threads[i].id]
+                        if (prev != null) {
+                            threads[i] = threads[i].copy(hasUnread = prev)
+                        }
+                    }
+                    syncBadgeCount()
+                    reportBackendError("Mark all read", err)
+                }
         }
-        showToast("All messages marked as read")
     }
 
     fun sendChatMessage(threadId: String, text: String) {
@@ -2821,18 +3201,19 @@ class SkillCircleStore {
                         timeLabel = now
                     ).onFailure { reportBackendError("Chat thread update", it) }
                 }.onFailure { err ->
+                    if (currentUserId != uid) return@onFailure
                     knownMessageIds.remove(outgoing.id)
                     val curIdx = threads.indexOfFirst { t -> t.id == updated.id }
                     if (curIdx >= 0) {
-                        val cur = threads[curIdx]
-                        val remaining = cur.messages.filterNot { m -> m.id == outgoing.id }
-                        val lastMsg = remaining.lastOrNull { m -> !m.isWelcomeBanner }
-                        threads[curIdx] = cur.copy(
-                            messages = remaining,
-                            subtitlePreview = lastMsg?.text ?: thread.subtitlePreview,
-                            timeLabel = lastMsg?.timestamp ?: thread.timeLabel
+                        threads[curIdx] = rollbackChatMessage(
+                            thread = threads[curIdx],
+                            messageId = outgoing.id,
+                            fallbackPreview = thread.subtitlePreview,
+                            fallbackTimeLabel = thread.timeLabel,
+                            fallbackHasUnread = thread.hasUnread
                         )
                     }
+                    syncBadgeCount()
                     reportBackendError("Send message", err)
                 }
             } finally {
@@ -2858,21 +3239,30 @@ class SkillCircleStore {
 
     fun sendScheduleInviteMessage(
         threadId: String,
-        scheduleProposal: ScheduleProposal? = null
+        scheduleProposal: ScheduleProposal? = null,
+        onResult: ((Boolean) -> Unit)? = null
     ) {
-        val uid = requireSignedInUser() ?: return
+        val uid = requireSignedInUser() ?: run {
+            onResult?.invoke(false)
+            return
+        }
         val idx = threads.indexOfFirst { it.id == threadId }
-        if (idx < 0) return
+        if (idx < 0) {
+            onResult?.invoke(false)
+            return
+        }
         val thread = threads[idx]
         val creatorId = thread.creatorId ?: uid
         val peerId = thread.peerId
         if (!canSendChatMessage(uid, creatorId, peerId, uid)) {
             showToast("Only thread participants can send invites")
+            onResult?.invoke(false)
             return
         }
         val recipientId = resolveChatRecipientId(uid, creatorId, peerId, thread.mentorId)
         if (recipientId.isNullOrBlank()) {
             showToast("Schedule invites can only be sent in a chat with another member")
+            onResult?.invoke(false)
             return
         }
         val myDisplayName = userProfile.fullName
@@ -2924,6 +3314,7 @@ class SkillCircleStore {
                     )
                 )
                 res.onSuccess {
+                    if (currentUserId != uid) return@onSuccess
                     supabase.updateChatThreadAfterMessage(
                         threadId = updated.id,
                         senderId = uid,
@@ -2932,18 +3323,22 @@ class SkillCircleStore {
                         preview = updated.subtitlePreview,
                         timeLabel = now
                     ).onFailure { reportBackendError("Schedule invite thread", it) }
+                    onResult?.invoke(true)
                 }.onFailure { err ->
+                    if (currentUserId != uid) return@onFailure
                     knownMessageIds.remove(invite.id)
                     val curIdx = threads.indexOfFirst { t -> t.id == updated.id }
                     if (curIdx >= 0) {
-                        val cur = threads[curIdx]
-                        threads[curIdx] = cur.copy(
-                            messages = cur.messages.filterNot { m -> m.id == invite.id },
-                            subtitlePreview = thread.subtitlePreview,
-                            timeLabel = thread.timeLabel
+                        threads[curIdx] = rollbackChatMessage(
+                            thread = threads[curIdx],
+                            messageId = invite.id,
+                            fallbackPreview = thread.subtitlePreview,
+                            fallbackTimeLabel = thread.timeLabel,
+                            fallbackHasUnread = thread.hasUnread
                         )
                     }
                     reportBackendError("Schedule invite", err)
+                    onResult?.invoke(false)
                 }
             } finally {
                 inFlightMessageIds.remove(invite.id)
@@ -3087,7 +3482,8 @@ class SkillCircleStore {
         year: Int,
         timingLabel: String,
         topic: String,
-        partnerName: String = "SkillCircle Session"
+        partnerName: String = "SkillCircle Session",
+        onSuccess: (() -> Unit)? = null
     ) {
         val uid = requireSignedInUser() ?: return
         val newClass = ScheduledClass(
@@ -3120,13 +3516,24 @@ class SkillCircleStore {
                         partnerName = newClass.partnerName,
                         topic = newClass.topic
                     )
-                ).onFailure { reportBackendError("Save class", it) }
+                ).onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    scheduledClassesMutationSeq += 1
+                    showToast("Meeting saved for $dayOfMonth $monthName")
+                    onSuccess?.invoke()
+                }.onFailure { err ->
+                    if (currentUserId != uid) return@onFailure
+                    scheduledClassesMutationSeq += 1
+                    val rolledBack = rollbackScheduledClass(scheduledClasses, newClass.id)
+                    scheduledClasses.clear()
+                    scheduledClasses.addAll(rolledBack)
+                    reportBackendError("Save class", err)
+                }
             } finally {
                 pendingClassSyncJobs.remove(newClass.id)
             }
         }
         pendingClassSyncJobs[newClass.id] = syncJob
-        showToast("Meeting saved for $dayOfMonth $monthName")
     }
 
     fun toggleScheduleRecipient(threadId: String) {
@@ -3159,46 +3566,66 @@ class SkillCircleStore {
             note = draftNote,
             topic = "Scheduled Class • $draftTotalDays days (${draftGapDays}d gap)"
         )
-        var sentCount = 0
-        recipients.forEach { tid ->
+        val validRecipients = recipients.filter { tid ->
             val t = threads.find { it.id == tid }
             val partnerUid = t?.let { thread ->
                 resolveChatRecipientId(uid, thread.creatorId ?: uid, thread.peerId, thread.mentorId)
             }
-            if (!partnerUid.isNullOrBlank()) {
-                sendScheduleInviteMessage(tid, proposal)
-                sentCount++
-            }
+            !partnerUid.isNullOrBlank()
         }
-        if (sentCount == 0) {
+        if (validRecipients.isEmpty()) {
             showToast("Schedule invites can only be sent to another SkillCircle member")
             return
         }
-        val hist = HistoryItem(
-            id = nextRemoteId("hist", uid),
-            title = "Sent class invite for $draftDayOfMonth $mName",
-            subtitle = "$draftSelectedTiming • $sentCount recipient(s)",
-            dateLabel = "Just now",
-            statusLabel = "Invited"
-        )
-        historyItems.add(0, hist)
-        backendScope.launch {
-            supabase.insertHistoryLog(
-                HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-            ).onFailure { reportBackendError("History sync", it) }
+        var remaining = validRecipients.size
+        var successCount = 0
+        validRecipients.forEach { tid ->
+            sendScheduleInviteMessage(tid, proposal) { succeeded ->
+                if (succeeded) successCount += 1
+                remaining -= 1
+                if (remaining == 0 && currentUserId == uid && successCount > 0) {
+                    val hist = HistoryItem(
+                        id = nextRemoteId("hist", uid),
+                        title = "Sent class invite for $draftDayOfMonth $mName",
+                        subtitle = "$draftSelectedTiming • $successCount recipient(s)",
+                        dateLabel = "Just now",
+                        statusLabel = "Invited"
+                    )
+                    historyItems.add(0, hist)
+                    backendScope.launch {
+                        supabase.insertHistoryLog(
+                            HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
+                        ).onFailure {
+                            historyItems.removeAll { h -> h.id == hist.id }
+                            reportBackendError("History sync", it)
+                        }
+                    }
+                    showToast("Class invite sent to $successCount recipient(s). Waiting for confirmation.")
+                    replaceRoot(AppRoute.Home)
+                    navigate(AppRoute.TimeTable)
+                }
+            }
         }
-        showToast("Class invite sent to $sentCount recipient(s). Waiting for confirmation.")
-        replaceRoot(AppRoute.Home)
-        navigate(AppRoute.TimeTable)
     }
 
     fun updateLanguage(language: String) {
+        val previousLanguage = selectedLanguage
+        val previousProfile = userProfile
+        val previousAvatarUrl = remoteAvatarUrl
+        val previousSecondaryAvatarUrl = remoteSecondaryAvatarUrl
         selectedLanguage = language
-        if (currentUserId != null) {
-            syncProfileToBackend()
-        }
         showLanguageDialog = false
-        showToast("Language set to $language")
+        if (currentUserId != null) {
+            syncProfileToBackend(
+                previousProfile = previousProfile,
+                previousLanguage = previousLanguage,
+                previousAvatarUrl = previousAvatarUrl,
+                previousSecondaryAvatarUrl = previousSecondaryAvatarUrl,
+                successMessage = "Language set to $language"
+            )
+        } else {
+            showToast("Language set to $language")
+        }
     }
 
     fun parsedTeachSkills(): List<TeachSkillEntry> {
@@ -3307,27 +3734,7 @@ class SkillCircleStore {
         knownSwapIds.add(newEntry.id)
         knownSwapStatuses[newEntry.id] = newEntry.status
         swaps.add(0, newEntry)
-        val hist = HistoryItem(
-            id = nextRemoteId("hist", uid),
-            title = "Requested: $cleanLearn",
-            subtitle = "${mentor?.name ?: "Mentor"} • $cleanTime ($cleanMode)",
-            dateLabel = "Just now",
-            statusLabel = "Sent"
-        )
-        historyItems.add(0, hist)
-        notifications.add(
-            0,
-            UiNotification(
-                id = nextRemoteId("notif", uid),
-                title = "Swap request sent to ${mentor?.name ?: "Mentor"}",
-                subtitle = "$cleanLearn for $cleanTeach",
-                timeLabel = "Just now",
-                isToday = true,
-                unread = false,
-                kind = "swap",
-                swapTab = SwapTab.SEND
-            )
-        )
+        syncBadgeCount()
         backendScope.launch {
             try {
                 val res = supabase.upsertSwap(
@@ -3350,14 +3757,44 @@ class SkillCircleStore {
                     )
                 )
                 res.onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    val hist = HistoryItem(
+                        id = nextRemoteId("hist", uid),
+                        title = "Requested: $cleanLearn",
+                        subtitle = "${mentor?.name ?: "Mentor"} • $cleanTime ($cleanMode)",
+                        dateLabel = "Just now",
+                        statusLabel = "Sent"
+                    )
+                    historyItems.add(0, hist)
+                    notifications.add(
+                        0,
+                        UiNotification(
+                            id = nextRemoteId("notif", uid),
+                            title = "Swap request sent to ${mentor?.name ?: "Mentor"}",
+                            subtitle = "$cleanLearn for $cleanTeach",
+                            timeLabel = "Just now",
+                            isToday = true,
+                            unread = false,
+                            kind = "swap",
+                            swapTab = SwapTab.SEND
+                        )
+                    )
                     supabase.insertHistoryLog(
                         HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-                    ).onFailure { reportBackendError("History sync", it) }
+                    ).onFailure {
+                        historyItems.removeAll { h -> h.id == hist.id }
+                        reportBackendError("History sync", it)
+                    }
+                    showToast("Swap request sent! Credits update only when a class completes.")
+                    replaceRoot(AppRoute.Home)
+                    navigate(AppRoute.Swap(SwapTab.SEND))
                 }.onFailure {
-                    swaps.removeAll { s -> s.id == newEntry.id }
+                    if (currentUserId != uid) return@onFailure
+                    val rolledBack = rollbackSwapInsertion(swaps, newEntry.id)
+                    swaps.clear()
+                    swaps.addAll(rolledBack)
                     knownSwapIds.remove(newEntry.id)
                     knownSwapStatuses.remove(newEntry.id)
-                    historyItems.removeAll { h -> h.id == hist.id }
                     syncBadgeCount()
                     reportBackendError("Swap request", it)
                 }
@@ -3365,10 +3802,6 @@ class SkillCircleStore {
                 inFlightSwapTargetIds.remove(targetKey)
             }
         }
-        syncBadgeCount()
-        showToast("Swap request sent! Credits update only when a class completes.")
-        replaceRoot(AppRoute.Home)
-        navigate(AppRoute.Swap(SwapTab.SEND))
     }
 
     fun cancelScheduledClass(scheduledClass: ScheduledClass) {

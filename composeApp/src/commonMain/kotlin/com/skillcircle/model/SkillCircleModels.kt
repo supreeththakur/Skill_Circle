@@ -1279,3 +1279,77 @@ fun calculateAvatarTargetDimensions(
     val targetH = (height * scale).toInt().coerceIn(1, maxDimensionPx)
     return targetW to targetH
 }
+
+fun isDuplicateUsernameError(message: String?): Boolean {
+    if (message.isNullOrBlank()) return false
+    return message.contains("idx_profiles_username_unique", ignoreCase = true) ||
+        message.contains("username is already taken", ignoreCase = true) ||
+        (message.contains("username", ignoreCase = true) && (
+            message.contains("23505", ignoreCase = true) ||
+                message.contains("duplicate key", ignoreCase = true) ||
+                message.contains("unique constraint", ignoreCase = true) ||
+                message.contains("already exists", ignoreCase = true) ||
+                message.contains("already taken", ignoreCase = true)
+            ))
+}
+
+fun rollbackBookmarkIds(
+    currentIds: List<String>,
+    itemId: String,
+    wasSaved: Boolean
+): List<String> = if (wasSaved) {
+    if (itemId in currentIds) currentIds else currentIds + itemId
+} else {
+    currentIds.filterNot { it == itemId }
+}
+
+fun rollbackCommunityMembership(
+    communities: List<CommunityGroup>,
+    previous: CommunityGroup
+): List<CommunityGroup> = communities.map { group ->
+    if (group.id == previous.id) previous else group
+}
+
+fun rollbackSwapInsertion(
+    swaps: List<SwapEntry>,
+    swapId: String
+): List<SwapEntry> = swaps.filterNot { it.id == swapId }
+
+fun rollbackSwapRemoval(
+    swaps: List<SwapEntry>,
+    removed: SwapEntry,
+    originalIndex: Int
+): List<SwapEntry> {
+    if (swaps.any { it.id == removed.id }) return swaps
+    val safeIndex = originalIndex.coerceIn(0, swaps.size)
+    return swaps.toMutableList().apply { add(safeIndex, removed) }
+}
+
+fun rollbackSwapStatus(
+    swaps: List<SwapEntry>,
+    previous: SwapEntry
+): List<SwapEntry> = swaps.map { entry ->
+    if (entry.id == previous.id) previous else entry
+}
+
+fun rollbackChatMessage(
+    thread: ChatThread,
+    messageId: String,
+    fallbackPreview: String,
+    fallbackTimeLabel: String,
+    fallbackHasUnread: Boolean
+): ChatThread {
+    val remaining = thread.messages.filterNot { it.id == messageId }
+    val lastNonWelcome = remaining.lastOrNull { !it.isWelcomeBanner }
+    return thread.copy(
+        messages = remaining,
+        subtitlePreview = lastNonWelcome?.text ?: fallbackPreview,
+        timeLabel = lastNonWelcome?.timestamp ?: fallbackTimeLabel,
+        hasUnread = fallbackHasUnread
+    )
+}
+
+fun rollbackScheduledClass(
+    classes: List<ScheduledClass>,
+    classId: String
+): List<ScheduledClass> = classes.filterNot { it.id == classId }

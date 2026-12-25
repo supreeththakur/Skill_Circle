@@ -1209,9 +1209,10 @@ fun AccountScreen(
                             )
                         }
                         PrimaryButton(
-                            text = "Save username",
+                            text = if (store.isSavingUsername) "Checking..." else "Save username",
                             height = 44.dp,
                             fontSize = 14,
+                            enabled = !store.isSavingUsername,
                             onClick = { store.updateUsername(usernameDraft) },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1875,10 +1876,12 @@ fun ScheduleClassScreen(
                             dayOfMonth = store.draftDayOfMonth,
                             year = store.draftYear,
                             timingLabel = meetingTime,
-                            topic = meetingTopic
+                            topic = meetingTopic,
+                            onSuccess = {
+                                showAddMeetingDialog = false
+                                store.navigate(AppRoute.TimeTable)
+                            }
                         )
-                        showAddMeetingDialog = false
-                        store.navigate(AppRoute.TimeTable)
                     },
                     modifier = Modifier.width(100.dp)
                 )
@@ -2078,9 +2081,10 @@ fun PortfolioScreen(
             PrimaryButton(
                 text = "Save",
                 onClick = {
-                    store.updateProfile { copy(workLink = link.trim(), description = bio.trim()) }
-                    store.showToast("Portfolio updated")
-                    store.navigateBack()
+                    store.updateProfile(
+                        successMessage = "Portfolio updated",
+                        onSuccess = { store.navigateBack() }
+                    ) { copy(workLink = link.trim(), description = bio.trim()) }
                 }
             )
         }
