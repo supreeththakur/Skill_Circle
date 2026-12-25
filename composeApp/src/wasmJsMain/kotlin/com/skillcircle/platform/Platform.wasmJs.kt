@@ -141,4 +141,63 @@ actual fun bindNativeAppleTabCallbacks(
     onSelectAdminTab: (Int) -> Unit
 ) = Unit
 
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsRequestNotificationPermission(): Unit = js(
+    """{
+        try {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                Notification.requestPermission();
+            }
+        } catch (e) {}
+    }"""
+)
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsShowWebNotification(title: String, body: String, tag: String): Unit = js(
+    """{
+        try {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                new Notification(title, { body: body, tag: tag });
+            }
+        } catch (e) {}
+    }"""
+)
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsIsDocumentVisible(): Boolean = js(
+    """(() => {
+        try {
+            return typeof document === 'undefined' || document.visibilityState === 'visible';
+        } catch (e) {
+            return true;
+        }
+    })()"""
+)
+
 actual fun triggerSelectionHaptic() = Unit
+
+actual fun requestNotificationPermission() {
+    runCatching { jsRequestNotificationPermission() }
+}
+
+actual fun showSystemNotification(
+    id: String,
+    title: String,
+    body: String,
+    threadId: String?
+) {
+    runCatching { jsShowWebNotification(title, body, threadId ?: id) }
+}
+
+actual fun cancelSystemNotificationForThread(threadId: String) = Unit
+
+actual fun updateAppBadgeCount(count: Int) = Unit
+
+actual fun isAppInForeground(): Boolean = runCatching { jsIsDocumentVisible() }.getOrDefault(true)
+
+actual fun consumePendingNotificationThreadId(): String? = null
+
+actual fun bindNotificationCallbacks(
+    onOpenThread: (String) -> Unit,
+    onForegroundChanged: (Boolean) -> Unit
+) = Unit

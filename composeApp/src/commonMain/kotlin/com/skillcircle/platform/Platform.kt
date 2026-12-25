@@ -42,3 +42,25 @@ expect fun bindNativeAppleTabCallbacks(
 )
 
 expect fun triggerSelectionHaptic()
+
+expect fun requestNotificationPermission()
+
+expect fun showSystemNotification(
+    id: String,
+    title: String,
+    body: String,
+    threadId: String? = null
+)
+
+expect fun cancelSystemNotificationForThread(threadId: String)
+
+expect fun updateAppBadgeCount(count: Int)
+
+expect fun isAppInForeground(): Boolean
+
+expect fun consumePendingNotificationThreadId(): String?
+
+expect fun bindNotificationCallbacks(
+    onOpenThread: (String) -> Unit,
+    onForegroundChanged: (Boolean) -> Unit
+)

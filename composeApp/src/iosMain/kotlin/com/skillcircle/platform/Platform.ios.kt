@@ -55,6 +55,42 @@ object AppleChromeBridge {
     }
 }
 
+object AppleNotificationBridge {
+    var isForeground: Boolean = true
+        private set
+    private var pendingThreadId: String? = null
+    var onRequestPermission: (() -> Unit)? = null
+    var onShowNotification: ((String, String, String, String?) -> Unit)? = null
+    var onCancelThreadNotifications: ((String) -> Unit)? = null
+    var onUpdateBadge: ((Int) -> Unit)? = null
+    var onOpenThreadCallback: ((String) -> Unit)? = null
+    var onForegroundChangedCallback: ((Boolean) -> Unit)? = null
+
+    fun handleOpenThreadFromSwift(threadId: String) {
+        val cleaned = threadId.trim()
+        if (cleaned.isEmpty()) return
+        val cb = onOpenThreadCallback
+        if (cb != null) {
+            cb(cleaned)
+        } else {
+            pendingThreadId = cleaned
+        }
+    }
+
+    fun setForegroundFromSwift(foreground: Boolean) {
+        if (isForeground != foreground) {
+            isForeground = foreground
+            onForegroundChangedCallback?.invoke(foreground)
+        }
+    }
+
+    fun consumePendingThreadId(): String? {
+        val current = pendingThreadId
+        pendingThreadId = null
+        return current
+    }
+}
+
 actual object AppStorage {
     private val defaults: NSUserDefaults
         get() = NSUserDefaults.standardUserDefaults
@@ -237,4 +273,38 @@ private val lightImpactGenerator by lazy {
 actual fun triggerSelectionHaptic() {
     lightImpactGenerator.impactOccurred()
     lightImpactGenerator.prepare()
+}
+
+actual fun requestNotificationPermission() {
+    AppleNotificationBridge.onRequestPermission?.invoke()
+}
+
+actual fun showSystemNotification(
+    id: String,
+    title: String,
+    body: String,
+    threadId: String?
+) {
+    AppleNotificationBridge.onShowNotification?.invoke(id, title, body, threadId)
+}
+
+actual fun cancelSystemNotificationForThread(threadId: String) {
+    AppleNotificationBridge.onCancelThreadNotifications?.invoke(threadId)
+}
+
+actual fun updateAppBadgeCount(count: Int) {
+    AppleNotificationBridge.onUpdateBadge?.invoke(count.coerceAtLeast(0))
+}
+
+actual fun isAppInForeground(): Boolean = AppleNotificationBridge.isForeground
+
+actual fun consumePendingNotificationThreadId(): String? =
+    AppleNotificationBridge.consumePendingThreadId()
+
+actual fun bindNotificationCallbacks(
+    onOpenThread: (String) -> Unit,
+    onForegroundChanged: (Boolean) -> Unit
+) {
+    AppleNotificationBridge.onOpenThreadCallback = onOpenThread
+    AppleNotificationBridge.onForegroundChangedCallback = onForegroundChanged
 }

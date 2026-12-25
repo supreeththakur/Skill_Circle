@@ -265,7 +265,8 @@ fun ChatThreadScreen(
     threadId: String,
     modifier: Modifier = Modifier
 ) {
-    val thread: ChatThread? = store.threads.find { it.id == threadId } ?: store.threads.firstOrNull()
+    val thread: ChatThread? = store.threads.find { it.id == threadId }
+        ?: if (threadId == "thread_teams_sc") store.threads.firstOrNull() else null
     if (thread == null) {
         Column(modifier = modifier.fillMaxSize()) {
             Row(
@@ -306,6 +307,10 @@ fun ChatThreadScreen(
 
     // Total items = "Today" pill + messages
     val totalItemCount = thread.messages.size + 1
+
+    LaunchedEffect(thread.id, thread.messages.size) {
+        store.markThreadRead(thread.id)
+    }
 
     LaunchedEffect(totalItemCount, imeBottomPx > 0, showEmojiTray, isInputFocused) {
         if (totalItemCount > 0) {
@@ -766,7 +771,7 @@ private fun ChatMessageGlassBubble(msg: ChatMessage) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "${msg.timestamp} · Seen",
+                text = msg.timestamp,
                 fontSize = 11.sp,
                 color = SkillCircleColors.Faint,
                 modifier = Modifier.padding(end = 6.dp)

@@ -280,35 +280,91 @@ create policy "Users manage own swap requests"
     using ((select auth.uid()) = user_id)
     with check ((select auth.uid()) = user_id);
 
--- 6. CHAT THREADS & MESSAGES
+-- 6. CHAT THREADS & MESSAGES (Bidirectional peer-to-peer realtime chat)
 create table if not exists public.chat_threads (
     id text primary key,
     user_id uuid not null references auth.users(id) on delete cascade,
+    peer_id uuid references auth.users(id) on delete cascade,
     mentor_id text,
     title text not null,
+    creator_name text not null default '',
+    peer_name text not null default '',
     subtitle_preview text not null default '',
     time_label text not null default '',
     avatar_key text not null default 'avatar_robbie',
     is_online boolean not null default true,
     has_unread boolean not null default false,
+    user_unread boolean not null default false,
+    peer_unread boolean not null default false,
     updated_at timestamptz not null default now()
 );
 
+alter table public.chat_threads add column if not exists peer_id uuid references auth.users(id) on delete cascade;
+alter table public.chat_threads add column if not exists creator_name text not null default '';
+alter table public.chat_threads add column if not exists peer_name text not null default '';
+alter table public.chat_threads add column if not exists user_unread boolean not null default false;
+alter table public.chat_threads add column if not exists peer_unread boolean not null default false;
+
+-- Backfill peer_id for existing threads whose mentor_id is a valid auth.users UUID
+do $$
+begin
+    update public.chat_threads t
+    set peer_id = u.id
+    from auth.users u
+    where t.peer_id is null
+      and t.mentor_id is not null
+      and t.mentor_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      and u.id = t.mentor_id::uuid
+      and u.id <> t.user_id;
+
+    update public.chat_threads
+    set user_unread = has_unread
+    where user_unread = false and has_unread = true;
+
+    update public.chat_threads
+    set peer_name = title
+    where btrim(peer_name) = '' and btrim(title) <> '';
+end $$;
+
 create index if not exists idx_chat_threads_user_id on public.chat_threads (user_id);
+create index if not exists idx_chat_threads_peer_id on public.chat_threads (peer_id);
+create index if not exists idx_chat_threads_updated_at on public.chat_threads (updated_at desc);
 
 alter table public.chat_threads enable row level security;
 
 drop policy if exists "Users manage own chat threads" on public.chat_threads;
-create policy "Users manage own chat threads"
-    on public.chat_threads for all
+drop policy if exists "Participants can view chat threads" on public.chat_threads;
+create policy "Participants can view chat threads"
+    on public.chat_threads for select
     to authenticated
-    using ((select auth.uid()) = user_id)
-    with check ((select auth.uid()) = user_id);
+    using ((select auth.uid()) = user_id or (select auth.uid()) = peer_id);
+
+drop policy if exists "Participants can create chat threads" on public.chat_threads;
+create policy "Participants can create chat threads"
+    on public.chat_threads for insert
+    to authenticated
+    with check ((select auth.uid()) = user_id or (select auth.uid()) = peer_id);
+
+drop policy if exists "Participants can update chat threads" on public.chat_threads;
+create policy "Participants can update chat threads"
+    on public.chat_threads for update
+    to authenticated
+    using ((select auth.uid()) = user_id or (select auth.uid()) = peer_id)
+    with check ((select auth.uid()) = user_id or (select auth.uid()) = peer_id);
+
+drop policy if exists "Participants can delete chat threads" on public.chat_threads;
+create policy "Participants can delete chat threads"
+    on public.chat_threads for delete
+    to authenticated
+    using ((select auth.uid()) = user_id or (select auth.uid()) = peer_id);
 
 create table if not exists public.chat_messages (
     id text primary key,
     thread_id text not null references public.chat_threads(id) on delete cascade,
     user_id uuid not null references auth.users(id) on delete cascade,
+    sender_id uuid references auth.users(id) on delete set null,
+    recipient_id uuid references auth.users(id) on delete set null,
+    sender_name text not null default '',
     sender_is_me boolean not null,
     body text not null,
     timestamp_label text not null,
@@ -317,14 +373,98 @@ create table if not exists public.chat_messages (
     created_at timestamptz not null default now()
 );
 
+alter table public.chat_messages add column if not exists sender_id uuid references auth.users(id) on delete set null;
+alter table public.chat_messages add column if not exists recipient_id uuid references auth.users(id) on delete set null;
+alter table public.chat_messages add column if not exists sender_name text not null default '';
+
+-- Backfill sender_id / recipient_id on existing rows
+do $$
+begin
+    update public.chat_messages
+    set sender_id = user_id
+    where sender_id is null;
+
+    update public.chat_messages m
+    set recipient_id = case
+        when m.sender_id = t.user_id then t.peer_id
+        when m.sender_id = t.peer_id then t.user_id
+        else null
+    end
+    from public.chat_threads t
+    where m.thread_id = t.id
+      and m.recipient_id is null
+      and t.peer_id is not null;
+end $$;
+
 create index if not exists idx_chat_messages_thread_id on public.chat_messages (thread_id);
 create index if not exists idx_chat_messages_user_id on public.chat_messages (user_id);
+create index if not exists idx_chat_messages_sender_id on public.chat_messages (sender_id);
+create index if not exists idx_chat_messages_recipient_id on public.chat_messages (recipient_id);
+create index if not exists idx_chat_messages_thread_created on public.chat_messages (thread_id, created_at asc);
 
 alter table public.chat_messages enable row level security;
 
 drop policy if exists "Users manage own chat messages" on public.chat_messages;
-create policy "Users manage own chat messages"
-    on public.chat_messages for all
+drop policy if exists "Participants can view chat messages" on public.chat_messages;
+create policy "Participants can view chat messages"
+    on public.chat_messages for select
+    to authenticated
+    using (
+        (select auth.uid()) = user_id
+        or (select auth.uid()) = sender_id
+        or (select auth.uid()) = recipient_id
+    );
+
+drop policy if exists "Participants can insert chat messages" on public.chat_messages;
+create policy "Participants can insert chat messages"
+    on public.chat_messages for insert
+    to authenticated
+    with check (
+        ((select auth.uid()) = user_id or (select auth.uid()) = sender_id)
+        and exists (
+            select 1 from public.chat_threads t
+            where t.id = thread_id
+              and ((select auth.uid()) = t.user_id or (select auth.uid()) = t.peer_id)
+        )
+    );
+
+drop policy if exists "Participants can update chat messages" on public.chat_messages;
+create policy "Participants can update chat messages"
+    on public.chat_messages for update
+    to authenticated
+    using (
+        (select auth.uid()) = user_id
+        or (select auth.uid()) = sender_id
+        or (select auth.uid()) = recipient_id
+    )
+    with check (
+        (select auth.uid()) = user_id
+        or (select auth.uid()) = sender_id
+        or (select auth.uid()) = recipient_id
+    );
+
+drop policy if exists "Participants can delete chat messages" on public.chat_messages;
+create policy "Participants can delete chat messages"
+    on public.chat_messages for delete
+    to authenticated
+    using ((select auth.uid()) = user_id or (select auth.uid()) = sender_id);
+
+-- 6b. DEVICE PUSH TOKENS (for background FCM / APNs push delivery)
+create table if not exists public.device_tokens (
+    user_id uuid not null references auth.users(id) on delete cascade,
+    token text not null,
+    platform text not null default 'android',
+    updated_at timestamptz not null default now(),
+    primary key (user_id, token)
+);
+
+create index if not exists idx_device_tokens_user_id on public.device_tokens (user_id);
+
+alter table public.device_tokens enable row level security;
+
+drop policy if exists "Users manage own device tokens" on public.device_tokens;
+create policy "Users manage own device tokens"
+    on public.device_tokens for all
     to authenticated
     using ((select auth.uid()) = user_id)
     with check ((select auth.uid()) = user_id);
@@ -423,6 +563,15 @@ create policy "Users can update own avatars"
     with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text);
 
 -- 11. REALTIME PUBLICATION
+alter table public.chat_threads replica identity full;
+alter table public.chat_messages replica identity full;
+
+do $$
+begin
+    alter publication supabase_realtime add table public.chat_threads;
+exception when duplicate_object then null;
+end $$;
+
 do $$
 begin
     alter publication supabase_realtime add table public.chat_messages;

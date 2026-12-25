@@ -124,7 +124,11 @@ data class ChatMessage(
     val timestamp: String,
     val isWelcomeBanner: Boolean = false,
     val isTypingIndicator: Boolean = false,
-    val scheduleInviteState: ScheduleInviteState? = null
+    val scheduleInviteState: ScheduleInviteState? = null,
+    val senderId: String? = null,
+    val recipientId: String? = null,
+    val senderName: String = "",
+    val createdAt: String? = null
 )
 
 enum class ScheduleInviteState {
@@ -141,7 +145,12 @@ data class ChatThread(
     val avatar: DrawableResource,
     val isOnline: Boolean,
     val hasUnread: Boolean,
-    val messages: List<ChatMessage>
+    val messages: List<ChatMessage>,
+    val creatorId: String? = null,
+    val peerId: String? = null,
+    val creatorName: String = "",
+    val peerName: String = "",
+    val updatedAt: String? = null
 )
 
 data class ScheduledClass(
@@ -215,7 +224,8 @@ data class UiNotification(
     val timeLabel: String,
     val isToday: Boolean,
     val unread: Boolean,
-    val kind: String // "swap", "accept", "clock", "star", "community", "wallet"
+    val kind: String, // "swap", "accept", "clock", "star", "community", "wallet", "message"
+    val threadId: String? = null
 )
 
 data class WorkshopItem(
@@ -259,6 +269,80 @@ fun isValidUsername(raw: String): Boolean {
     val clean = normalizeUsername(raw)
     if (clean.length !in 3..24) return false
     return clean.all { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '.' }
+}
+
+fun isUuid(raw: String): Boolean {
+    val clean = raw.trim()
+    if (clean.length != 36) return false
+    for (i in clean.indices) {
+        val c = clean[i]
+        when (i) {
+            8, 13, 18, 23 -> if (c != '-') return false
+            else -> if (c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F') return false
+        }
+    }
+    return true
+}
+
+fun canonicalDirectThreadId(userA: String, userB: String): String {
+    val sorted = listOf(userA.trim().lowercase(), userB.trim().lowercase()).sorted()
+    return "dm_${sorted[0]}_${sorted[1]}"
+}
+
+fun resolveThreadPartnerId(
+    currentUserId: String,
+    threadUserId: String,
+    threadPeerId: String?,
+    threadMentorId: String?
+): String? = when {
+    threadPeerId != null && threadPeerId == currentUserId -> threadUserId
+    threadPeerId != null && threadUserId == currentUserId -> threadPeerId
+    else -> threadMentorId
+}
+
+fun resolveThreadDisplayTitle(
+    currentUserId: String,
+    threadUserId: String,
+    threadPeerId: String?,
+    creatorName: String,
+    peerName: String,
+    fallbackTitle: String,
+    resolvedPartnerName: String? = null
+): String {
+    if (!resolvedPartnerName.isNullOrBlank()) return resolvedPartnerName
+    return when {
+        threadPeerId != null && threadPeerId == currentUserId ->
+            creatorName.ifBlank { fallbackTitle }
+        threadPeerId != null && threadUserId == currentUserId ->
+            peerName.ifBlank { fallbackTitle }
+        else -> fallbackTitle.ifBlank { peerName }
+    }
+}
+
+fun resolveThreadUnreadForUser(
+    currentUserId: String,
+    threadUserId: String,
+    threadPeerId: String?,
+    hasUnread: Boolean,
+    userUnread: Boolean,
+    peerUnread: Boolean
+): Boolean = when {
+    threadPeerId == null -> hasUnread
+    currentUserId == threadUserId -> userUnread
+    currentUserId == threadPeerId -> peerUnread
+    else -> hasUnread
+}
+
+fun resolveMessageSenderIsMe(
+    currentUserId: String,
+    messageSenderId: String?,
+    messageUserId: String,
+    legacySenderIsMe: Boolean,
+    isWelcomeBanner: Boolean
+): Boolean {
+    if (isWelcomeBanner) return false
+    if (!messageSenderId.isNullOrBlank()) return messageSenderId == currentUserId
+    return if (messageUserId == currentUserId) legacySenderIsMe else false
 }
 
 data class TimeCreditSummary(

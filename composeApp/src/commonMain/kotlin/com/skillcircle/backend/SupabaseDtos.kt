@@ -113,13 +113,19 @@ data class SwapRequestRow(
 data class ChatThreadRow(
     val id: String,
     @SerialName("user_id") val userId: String,
+    @SerialName("peer_id") val peerId: String? = null,
     @SerialName("mentor_id") val mentorId: String? = null,
     val title: String,
+    @SerialName("creator_name") val creatorName: String = "",
+    @SerialName("peer_name") val peerName: String = "",
     @SerialName("subtitle_preview") val subtitlePreview: String = "",
     @SerialName("time_label") val timeLabel: String = "",
     @SerialName("avatar_key") val avatarKey: String = "avatar_robbie",
     @SerialName("is_online") val isOnline: Boolean = true,
-    @SerialName("has_unread") val hasUnread: Boolean = false
+    @SerialName("has_unread") val hasUnread: Boolean = false,
+    @SerialName("user_unread") val userUnread: Boolean = false,
+    @SerialName("peer_unread") val peerUnread: Boolean = false,
+    @SerialName("updated_at") val updatedAt: String? = null
 )
 
 @Serializable
@@ -127,11 +133,15 @@ data class ChatMessageRow(
     val id: String,
     @SerialName("thread_id") val threadId: String,
     @SerialName("user_id") val userId: String,
+    @SerialName("sender_id") val senderId: String? = null,
+    @SerialName("recipient_id") val recipientId: String? = null,
+    @SerialName("sender_name") val senderName: String = "",
     @SerialName("sender_is_me") val senderIsMe: Boolean,
     val body: String,
     @SerialName("timestamp_label") val timestampLabel: String,
     @SerialName("is_welcome_banner") val isWelcomeBanner: Boolean = false,
-    @SerialName("schedule_invite_state") val scheduleInviteState: String? = null
+    @SerialName("schedule_invite_state") val scheduleInviteState: String? = null,
+    @SerialName("created_at") val createdAt: String? = null
 )
 
 @Serializable

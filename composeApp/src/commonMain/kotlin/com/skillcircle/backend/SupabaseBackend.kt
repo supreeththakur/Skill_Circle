@@ -20,8 +20,15 @@ import io.github.jan.supabase.realtime.realtime
 import io.github.jan.supabase.storage.Storage
 import io.github.jan.supabase.storage.storage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -291,13 +298,8 @@ class SupabaseBackend {
             filter { eq("user_id", userId) }
         }.decodeList<SwapRequestRow>()
 
-        val threads = c.postgrest["chat_threads"].select {
-            filter { eq("user_id", userId) }
-        }.decodeList<ChatThreadRow>()
-
-        val messages = c.postgrest["chat_messages"].select {
-            filter { eq("user_id", userId) }
-        }.decodeList<ChatMessageRow>()
+        val threads = fetchChatThreads(userId)
+        val messages = fetchChatMessages(userId, threads.map { it.id })
 
         val classes = c.postgrest["scheduled_classes"].select {
             filter { eq("user_id", userId) }
@@ -432,23 +434,247 @@ class SupabaseBackend {
             }
         }
 
+    private fun isMissingColumnError(err: Throwable): Boolean {
+        val msg = err.message.orEmpty()
+        return msg.contains("PGRST204", ignoreCase = true) ||
+            msg.contains("42703", ignoreCase = true) ||
+            msg.contains("does not exist", ignoreCase = true) ||
+            (msg.contains("column", ignoreCase = true) && msg.contains("schema cache", ignoreCase = true))
+    }
+
+    private fun encodeWithoutNulls(jsonObject: JsonObject, dropKeys: Set<String> = emptySet()): JsonObject =
+        buildJsonObject {
+            jsonObject.forEach { (k, v) ->
+                if (k !in dropKeys && v !is JsonNull) {
+                    put(k, v)
+                }
+            }
+        }
+
+    suspend fun fetchChatThreads(userId: String): List<ChatThreadRow> {
+        val c = ensureClient()
+        val fetched = runCatching {
+            c.postgrest["chat_threads"].select {
+                filter {
+                    or {
+                        eq("user_id", userId)
+                        eq("peer_id", userId)
+                    }
+                }
+            }.decodeList<ChatThreadRow>()
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                c.postgrest["chat_threads"].select {
+                    filter { eq("user_id", userId) }
+                }.decodeList<ChatThreadRow>()
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+        return fetched.sortedByDescending { it.updatedAt.orEmpty() }
+    }
+
+    suspend fun fetchChatMessages(userId: String, threadIds: List<String>): List<ChatMessageRow> {
+        val c = ensureClient()
+        val fetched = if (threadIds.isNotEmpty()) {
+            runCatching {
+                c.postgrest["chat_messages"].select {
+                    filter { isIn("thread_id", threadIds) }
+                }.decodeList<ChatMessageRow>()
+            }.recoverCatching {
+                c.postgrest["chat_messages"].select {
+                    filter { eq("user_id", userId) }
+                }.decodeList<ChatMessageRow>()
+            }.getOrThrow()
+        } else {
+            runCatching {
+                c.postgrest["chat_messages"].select {
+                    filter {
+                        or {
+                            eq("user_id", userId)
+                            eq("sender_id", userId)
+                            eq("recipient_id", userId)
+                        }
+                    }
+                }.decodeList<ChatMessageRow>()
+            }.recoverCatching { err ->
+                if (isMissingColumnError(err)) {
+                    c.postgrest["chat_messages"].select {
+                        filter { eq("user_id", userId) }
+                    }.decodeList<ChatMessageRow>()
+                } else {
+                    throw err
+                }
+            }.getOrThrow()
+        }
+        return fetched.sortedWith(
+            compareBy<ChatMessageRow> { it.createdAt.orEmpty().ifBlank { "9999" } }
+                .thenBy { it.id }
+        )
+    }
+
+    suspend fun fetchChatSnapshot(userId: String): Result<Pair<List<ChatThreadRow>, List<ChatMessageRow>>> =
+        runCatching {
+            val threads = fetchChatThreads(userId)
+            val messages = fetchChatMessages(userId, threads.map { it.id })
+            threads to messages
+        }
+
     suspend fun upsertChatThread(row: ChatThreadRow): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["chat_threads"].upsert(row)
+        val fullJson = backendJson.encodeToJsonElement(ChatThreadRow.serializer(), row).jsonObject
+        val payload = encodeWithoutNulls(fullJson)
+        runCatching {
+            c.postgrest["chat_threads"].upsert(payload)
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                val legacyPayload = encodeWithoutNulls(
+                    fullJson,
+                    dropKeys = setOf("peer_id", "creator_name", "peer_name", "user_unread", "peer_unread")
+                )
+                c.postgrest["chat_threads"].upsert(legacyPayload)
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+    }
+
+    suspend fun updateChatThreadAfterMessage(
+        threadId: String,
+        senderId: String,
+        threadCreatorId: String?,
+        threadPeerId: String?,
+        preview: String,
+        timeLabel: String
+    ): Result<Unit> = runCatching {
+        val c = ensureClient()
+        val isCreatorSending = threadCreatorId == null || senderId == threadCreatorId
+        val nextUserUnread = if (threadPeerId == null) false else !isCreatorSending
+        val nextPeerUnread = if (threadPeerId == null) false else isCreatorSending
+        val nextHasUnread = threadPeerId != null
+        runCatching {
+            c.postgrest["chat_threads"].update({
+                set("subtitle_preview", preview)
+                set("time_label", timeLabel)
+                set("user_unread", nextUserUnread)
+                set("peer_unread", nextPeerUnread)
+                set("has_unread", nextHasUnread)
+            }) {
+                filter { eq("id", threadId) }
+            }
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                c.postgrest["chat_threads"].update({
+                    set("subtitle_preview", preview)
+                    set("time_label", timeLabel)
+                    set("has_unread", false)
+                }) {
+                    filter { eq("id", threadId) }
+                }
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+    }
+
+    suspend fun markThreadRead(
+        threadId: String,
+        userId: String,
+        threadCreatorId: String?,
+        threadPeerId: String?
+    ): Result<Unit> = runCatching {
+        val c = ensureClient()
+        runCatching {
+            c.postgrest["chat_threads"].update({
+                if (threadPeerId == null) {
+                    set("user_unread", false)
+                    set("has_unread", false)
+                } else if (userId == threadCreatorId) {
+                    set("user_unread", false)
+                } else if (userId == threadPeerId) {
+                    set("peer_unread", false)
+                } else {
+                    set("has_unread", false)
+                }
+            }) {
+                filter { eq("id", threadId) }
+            }
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                c.postgrest["chat_threads"].update({
+                    set("has_unread", false)
+                }) {
+                    filter { eq("id", threadId) }
+                }
+            } else {
+                throw err
+            }
+        }.getOrThrow()
     }
 
     suspend fun markAllThreadsRead(userId: String): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["chat_threads"].update({
-            set("has_unread", false)
-        }) {
-            filter { eq("user_id", userId) }
-        }
+        runCatching {
+            c.postgrest["chat_threads"].update({
+                set("user_unread", false)
+            }) {
+                filter { eq("user_id", userId) }
+            }
+            c.postgrest["chat_threads"].update({
+                set("peer_unread", false)
+            }) {
+                filter { eq("peer_id", userId) }
+            }
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                c.postgrest["chat_threads"].update({
+                    set("has_unread", false)
+                }) {
+                    filter { eq("user_id", userId) }
+                }
+            } else {
+                throw err
+            }
+        }.getOrThrow()
     }
 
     suspend fun upsertChatMessage(row: ChatMessageRow): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["chat_messages"].upsert(row)
+        val fullJson = backendJson.encodeToJsonElement(ChatMessageRow.serializer(), row).jsonObject
+        val payload = encodeWithoutNulls(fullJson)
+        runCatching {
+            c.postgrest["chat_messages"].upsert(payload)
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                val legacyPayload = encodeWithoutNulls(
+                    fullJson,
+                    dropKeys = setOf("sender_id", "recipient_id", "sender_name")
+                )
+                c.postgrest["chat_messages"].upsert(legacyPayload)
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+    }
+
+    fun decodeMessageAction(action: PostgresAction): ChatMessageRow? = when (action) {
+        is PostgresAction.Insert -> runCatching {
+            backendJson.decodeFromJsonElement(ChatMessageRow.serializer(), action.record)
+        }.getOrNull()
+        is PostgresAction.Update -> runCatching {
+            backendJson.decodeFromJsonElement(ChatMessageRow.serializer(), action.record)
+        }.getOrNull()
+        else -> null
+    }
+
+    fun decodeThreadAction(action: PostgresAction): ChatThreadRow? = when (action) {
+        is PostgresAction.Insert -> runCatching {
+            backendJson.decodeFromJsonElement(ChatThreadRow.serializer(), action.record)
+        }.getOrNull()
+        is PostgresAction.Update -> runCatching {
+            backendJson.decodeFromJsonElement(ChatThreadRow.serializer(), action.record)
+        }.getOrNull()
+        else -> null
     }
 
     suspend fun upsertScheduledClass(row: ScheduledClassRow): Result<Unit> = runCatching {
@@ -468,25 +694,54 @@ class SupabaseBackend {
         }
     }
 
-    suspend fun subscribeToMessages(onChange: suspend (PostgresAction) -> Unit) {
-        try {
-            val c = ensureClient()
-            val channelId = "skillcircle-messages"
-            runCatching {
-                c.realtime.subscriptions[channelId]?.let { existing ->
-                    c.realtime.removeChannel(existing)
+    suspend fun subscribeToChat(
+        onMessageChange: suspend (PostgresAction) -> Unit,
+        onThreadChange: suspend (PostgresAction) -> Unit,
+        onSubscribed: suspend () -> Unit = {}
+    ) {
+        var backoffMs = 2_000L
+        val channelId = "skillcircle-chat"
+        while (currentCoroutineContext().isActive) {
+            try {
+                val c = ensureClient()
+                withTimeoutOrNull(4500L) {
+                    runCatching { c.auth.awaitInitialization() }
                 }
+                runCatching {
+                    c.realtime.subscriptions[channelId]?.let { existing ->
+                        c.realtime.removeChannel(existing)
+                    }
+                }
+                val channel = c.realtime.channel(channelId)
+                val messageFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                    table = "chat_messages"
+                }
+                val threadFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                    table = "chat_threads"
+                }
+                coroutineScope {
+                    val msgJob = launch {
+                        messageFlow.collect { action ->
+                            runCatching { onMessageChange(action) }
+                        }
+                    }
+                    val threadJob = launch {
+                        threadFlow.collect { action ->
+                            runCatching { onThreadChange(action) }
+                        }
+                    }
+                    channel.subscribe(blockUntilSubscribed = true)
+                    backoffMs = 2_000L
+                    runCatching { onSubscribed() }
+                    joinAll(msgJob, threadJob)
+                }
+            } catch (err: Throwable) {
+                if (err is CancellationException) throw err
             }
-            val channel = c.realtime.channel(channelId)
-            val flow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
-                table = "chat_messages"
+            if (currentCoroutineContext().isActive) {
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2L).coerceAtMost(15_000L)
             }
-            channel.subscribe()
-            flow.collect { action ->
-                runCatching { onChange(action) }
-            }
-        } catch (err: Throwable) {
-            if (err is CancellationException) throw err
         }
     }
 

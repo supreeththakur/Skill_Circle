@@ -77,6 +77,8 @@ import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
 import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.bindNativeAppleTabCallbacks
+import com.skillcircle.platform.bindNotificationCallbacks
+import com.skillcircle.platform.consumePendingNotificationThreadId
 import com.skillcircle.platform.syncAppleChrome
 import com.skillcircle.platform.triggerSelectionHaptic
 import com.skillcircle.platform.usesNativeAppleChrome
@@ -209,6 +211,17 @@ fun SkillCircleApp() {
                 store.adminSelectedTab = idx.coerceIn(0, 3)
             }
         )
+        bindNotificationCallbacks(
+            onOpenThread = { threadId ->
+                store.handleNotificationThreadOpen(threadId)
+            },
+            onForegroundChanged = { inForeground ->
+                store.onAppForegroundChanged(inForeground)
+            }
+        )
+        consumePendingNotificationThreadId()?.let { threadId ->
+            store.handleNotificationThreadOpen(threadId)
+        }
         onDispose { }
     }
 
@@ -678,7 +691,6 @@ fun SkillCircleApp() {
         }
 
         if (store.showSettingsDialog) {
-            var pushNotifs by remember { mutableStateOf(true) }
             var emailAlerts by remember { mutableStateOf(true) }
             AlertDialog(
                 onDismissRequest = { store.showSettingsDialog = false },
@@ -692,10 +704,10 @@ fun SkillCircleApp() {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Swap & class reminders", fontSize = 14.sp, color = SkillCircleColors.Ink)
+                            Text("Chat & swap notifications", fontSize = 14.sp, color = SkillCircleColors.Ink)
                             Switch(
-                                checked = pushNotifs,
-                                onCheckedChange = { pushNotifs = it },
+                                checked = store.notificationsEnabled,
+                                onCheckedChange = { store.setNotificationsEnabled(it) },
                                 colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
                             )
                         }

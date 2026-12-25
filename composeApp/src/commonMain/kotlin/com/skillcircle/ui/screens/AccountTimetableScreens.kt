@@ -903,6 +903,15 @@ fun NotificationsScreen(
                     item = notif,
                     onClick = {
                         when (notif.kind) {
+                            "message" -> {
+                                val targetThread = notif.threadId
+                                if (!targetThread.isNullOrBlank()) {
+                                    store.markThreadRead(targetThread)
+                                    store.navigate(AppRoute.ChatThread(targetThread))
+                                } else {
+                                    store.navigate(AppRoute.Messages)
+                                }
+                            }
                             "swap", "accept" -> store.navigate(AppRoute.Swap())
                             "clock" -> store.navigate(AppRoute.TimeTable)
                             "community" -> store.navigate(AppRoute.Community())
@@ -945,7 +954,7 @@ private fun NotificationGlassCard(
     item: UiNotification,
     onClick: () -> Unit
 ) {
-    val darkBadge = item.unread && (item.kind == "swap" || item.kind == "accept")
+    val darkBadge = item.unread && (item.kind == "swap" || item.kind == "accept" || item.kind == "message")
     GlassCard(
         cornerRadius = 22.dp,
         contentPadding = PaddingValues(16.dp),
@@ -969,6 +978,7 @@ private fun NotificationGlassCard(
             ) {
                 val tint = if (darkBadge) Color.White else SkillCircleColors.Ink
                 when (item.kind) {
+                    "message" -> ChatBubbleOutlineIcon(tint = tint, size = 18.dp)
                     "swap" -> SwapArrowsIcon(tint = tint, size = 18.dp)
                     "accept" -> CheckIcon(tint = tint, size = 18.dp)
                     "clock" -> ClockHistoryIcon(tint = tint, size = 18.dp)
@@ -2033,7 +2043,6 @@ fun PersonaliseCoachingScreen(
     modifier: Modifier = Modifier
 ) {
     var onlineOnly by remember { mutableStateOf(store.preferredSwapMode == "Online") }
-    var notificationsOn by remember { mutableStateOf(true) }
 
     Column(modifier = modifier.fillMaxSize()) {
         GlassTopBar(title = "Preferences", onBack = { store.navigateBack() })
@@ -2075,8 +2084,8 @@ fun PersonaliseCoachingScreen(
                             Text("Alert 1 hour before scheduled swaps", fontSize = 13.sp, color = SkillCircleColors.Secondary)
                         }
                         Switch(
-                            checked = notificationsOn,
-                            onCheckedChange = { notificationsOn = it },
+                            checked = store.notificationsEnabled,
+                            onCheckedChange = { store.setNotificationsEnabled(it) },
                             colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
                         )
                     }

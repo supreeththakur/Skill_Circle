@@ -1,6 +1,8 @@
 package com.skillcircle
 
 import com.skillcircle.backend.AppStorageSessionManager
+import com.skillcircle.backend.ChatMessageRow
+import com.skillcircle.backend.ChatThreadRow
 import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.SupabaseConfig
@@ -10,8 +12,14 @@ import com.skillcircle.model.UserProfile
 import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
+import com.skillcircle.model.canonicalDirectThreadId
+import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.resolveMessageSenderIsMe
+import com.skillcircle.model.resolveThreadDisplayTitle
+import com.skillcircle.model.resolveThreadPartnerId
+import com.skillcircle.model.resolveThreadUnreadForUser
 import com.skillcircle.model.sanitizePublicCopy
 import com.skillcircle.model.shouldTriggerSundayRefill
 import io.github.jan.supabase.auth.user.UserInfo
@@ -168,5 +176,81 @@ class SkillCircleTest {
         assertFalse(cleaned.contains("Kotlin", ignoreCase = true))
         assertFalse(cleaned.contains("Compose", ignoreCase = true))
         assertFalse(cleaned.contains("Supabase", ignoreCase = true))
+    }
+
+    @Test
+    fun canonicalDirectThreadIdIsSymmetricForBothUsers() {
+        val userA = "11111111-1111-1111-1111-111111111111"
+        val userB = "22222222-2222-2222-2222-222222222222"
+        assertTrue(isUuid(userA))
+        assertTrue(isUuid(userB.uppercase()))
+        assertFalse(isUuid("robbie_harrison"))
+        assertEquals(
+            canonicalDirectThreadId(userA, userB),
+            canonicalDirectThreadId(userB.uppercase(), userA)
+        )
+        assertEquals("dm_${userA}_${userB}", canonicalDirectThreadId(userB, userA))
+    }
+
+    @Test
+    fun peerToPeerChatResolvesPartnerTitleUnreadAndSenderPerParticipant() {
+        val alice = "11111111-1111-1111-1111-111111111111"
+        val bob = "22222222-2222-2222-2222-222222222222"
+
+        // Partner ID resolves correctly from either side
+        assertEquals(bob, resolveThreadPartnerId(alice, alice, bob, bob))
+        assertEquals(alice, resolveThreadPartnerId(bob, alice, bob, bob))
+        assertEquals("robbie_harrison", resolveThreadPartnerId(alice, alice, null, "robbie_harrison"))
+
+        // Display title never shows the user's own name
+        assertEquals(
+            "Bob",
+            resolveThreadDisplayTitle(alice, alice, bob, "Alice", "Bob", "Bob")
+        )
+        assertEquals(
+            "Alice",
+            resolveThreadDisplayTitle(bob, alice, bob, "Alice", "Bob", "Bob")
+        )
+
+        // Unread state is tracked independently per participant
+        assertFalse(resolveThreadUnreadForUser(alice, alice, bob, hasUnread = true, userUnread = false, peerUnread = true))
+        assertTrue(resolveThreadUnreadForUser(bob, alice, bob, hasUnread = true, userUnread = false, peerUnread = true))
+
+        // Sender side resolves from sender_id instead of legacy sender_is_me flag
+        assertTrue(resolveMessageSenderIsMe(alice, alice, alice, legacySenderIsMe = true, isWelcomeBanner = false))
+        assertFalse(resolveMessageSenderIsMe(bob, alice, alice, legacySenderIsMe = true, isWelcomeBanner = false))
+        assertFalse(resolveMessageSenderIsMe(alice, alice, alice, legacySenderIsMe = true, isWelcomeBanner = true))
+        // Legacy fallback when sender_id is null
+        assertTrue(resolveMessageSenderIsMe(alice, null, alice, legacySenderIsMe = true, isWelcomeBanner = false))
+        assertFalse(resolveMessageSenderIsMe(bob, null, alice, legacySenderIsMe = true, isWelcomeBanner = false))
+    }
+
+    @Test
+    fun chatDtosDecodeBothNewAndLegacyPayloads() {
+        val legacyThread = """
+            {"id":"t1","user_id":"11111111-1111-1111-1111-111111111111","mentor_id":"robbie_harrison","title":"Robbie","subtitle_preview":"Hi","time_label":"10:00","avatar_key":"avatar_robbie","is_online":true,"has_unread":true}
+        """.trimIndent()
+        val decodedThread = tolerantJson.decodeFromString<ChatThreadRow>(legacyThread)
+        assertNull(decodedThread.peerId)
+        assertTrue(decodedThread.hasUnread)
+        assertFalse(decodedThread.peerUnread)
+
+        val newMsg = ChatMessageRow(
+            id = "m1",
+            threadId = "dm_1_2",
+            userId = "11111111-1111-1111-1111-111111111111",
+            senderId = "11111111-1111-1111-1111-111111111111",
+            recipientId = "22222222-2222-2222-2222-222222222222",
+            senderName = "Alice",
+            senderIsMe = true,
+            body = "Hey Bob!",
+            timestampLabel = "10:05"
+        )
+        val encoded = Json.encodeToString(newMsg)
+        assertTrue(encoded.contains("\"sender_id\":\"11111111-1111-1111-1111-111111111111\""))
+        assertTrue(encoded.contains("\"recipient_id\":\"22222222-2222-2222-2222-222222222222\""))
+        assertTrue(encoded.contains("\"sender_name\":\"Alice\""))
+        val decodedMsg = tolerantJson.decodeFromString<ChatMessageRow>(encoded)
+        assertEquals(newMsg, decodedMsg)
     }
 }

@@ -1,9 +1,17 @@
 package com.skillcircle.platform
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -24,8 +32,143 @@ object AndroidContextHolder {
         appContext = context.applicationContext
     }
 
+    fun contextOrNull(): Context? = appContext
+
     fun prefsOrNull(): SharedPreferences? =
         appContext?.getSharedPreferences("skillcircle_prefs", Context.MODE_PRIVATE)
+}
+
+object AndroidNotificationBridge {
+    const val CHANNEL_MESSAGES = "skillcircle_messages"
+    const val CHANNEL_UPDATES = "skillcircle_updates"
+    const val EXTRA_THREAD_ID = "skillcircle_thread_id"
+    private const val THREAD_NOTIFICATION_ID = 4100
+
+    var permissionRequester: (() -> Unit)? = null
+    var isForeground: Boolean = true
+        private set
+    private var pendingThreadId: String? = null
+    var onOpenThreadCallback: ((String) -> Unit)? = null
+    var onForegroundChangedCallback: ((Boolean) -> Unit)? = null
+
+    fun ensureChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val messagesChannel = NotificationChannel(
+            CHANNEL_MESSAGES,
+            "Messages",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Realtime chat messages from skill swap partners"
+            enableVibration(true)
+            setShowBadge(true)
+        }
+        val updatesChannel = NotificationChannel(
+            CHANNEL_UPDATES,
+            "Updates",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Swap requests, class reminders, and account updates"
+            setShowBadge(true)
+        }
+        manager.createNotificationChannel(messagesChannel)
+        manager.createNotificationChannel(updatesChannel)
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        if (isForeground != foreground) {
+            isForeground = foreground
+            onForegroundChangedCallback?.invoke(foreground)
+        }
+    }
+
+    fun handleOpenThreadIntent(threadId: String?) {
+        val cleaned = threadId?.trim().orEmpty()
+        if (cleaned.isEmpty()) return
+        val callback = onOpenThreadCallback
+        if (callback != null) {
+            callback(cleaned)
+        } else {
+            pendingThreadId = cleaned
+        }
+    }
+
+    fun consumePendingThreadId(): String? {
+        val current = pendingThreadId
+        pendingThreadId = null
+        return current
+    }
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    fun showNotification(id: String, title: String, body: String, threadId: String?) {
+        val context = AndroidContextHolder.contextOrNull() ?: return
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channelId = if (!threadId.isNullOrBlank()) CHANNEL_MESSAGES else CHANNEL_UPDATES
+        val smallIconRes = context.resources
+            .getIdentifier("ic_stat_skillcircle", "drawable", context.packageName)
+            .takeIf { it != 0 } ?: context.applicationInfo.icon
+
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!threadId.isNullOrBlank()) {
+                putExtra(EXTRA_THREAD_ID, threadId)
+            }
+        }
+        val requestCode = (threadId ?: id).hashCode()
+        val contentIntent = launchIntent?.let {
+            PendingIntent.getActivity(
+                context,
+                requestCode,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context).setPriority(
+                if (!threadId.isNullOrBlank()) Notification.PRIORITY_HIGH else Notification.PRIORITY_DEFAULT
+            )
+        }
+
+        builder
+            .setSmallIcon(smallIconRes)
+            .setContentTitle(title.ifBlank { "SkillCircle" })
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setShowWhen(true)
+            .setWhen(System.currentTimeMillis())
+
+        if (!threadId.isNullOrBlank()) {
+            builder.setCategory(Notification.CATEGORY_MESSAGE)
+        }
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent)
+        }
+
+        val tag = threadId?.takeIf { it.isNotBlank() } ?: id
+        runCatching {
+            manager.notify(tag, THREAD_NOTIFICATION_ID, builder.build())
+        }
+    }
+
+    fun cancelForThread(threadId: String) {
+        val context = AndroidContextHolder.contextOrNull() ?: return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching {
+            manager.cancel(threadId, THREAD_NOTIFICATION_ID)
+        }
+    }
 }
 
 actual object AppStorage {
@@ -134,3 +277,39 @@ actual fun bindNativeAppleTabCallbacks(
 ) = Unit
 
 actual fun triggerSelectionHaptic() = Unit
+
+actual fun requestNotificationPermission() {
+    val context = AndroidContextHolder.contextOrNull() ?: return
+    AndroidNotificationBridge.ensureChannels(context)
+    if (!AndroidNotificationBridge.hasNotificationPermission(context)) {
+        AndroidNotificationBridge.permissionRequester?.invoke()
+    }
+}
+
+actual fun showSystemNotification(
+    id: String,
+    title: String,
+    body: String,
+    threadId: String?
+) {
+    AndroidNotificationBridge.showNotification(id, title, body, threadId)
+}
+
+actual fun cancelSystemNotificationForThread(threadId: String) {
+    AndroidNotificationBridge.cancelForThread(threadId)
+}
+
+actual fun updateAppBadgeCount(count: Int) = Unit
+
+actual fun isAppInForeground(): Boolean = AndroidNotificationBridge.isForeground
+
+actual fun consumePendingNotificationThreadId(): String? =
+    AndroidNotificationBridge.consumePendingThreadId()
+
+actual fun bindNotificationCallbacks(
+    onOpenThread: (String) -> Unit,
+    onForegroundChanged: (Boolean) -> Unit
+) {
+    AndroidNotificationBridge.onOpenThreadCallback = onOpenThread
+    AndroidNotificationBridge.onForegroundChangedCallback = onForegroundChanged
+}
