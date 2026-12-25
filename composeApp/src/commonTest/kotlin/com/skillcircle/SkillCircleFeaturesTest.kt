@@ -1,7 +1,18 @@
 package com.skillcircle
 
+import com.skillcircle.backend.AppStorageSessionManager
+import com.skillcircle.backend.ProfileRow
+import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.model.CalendarDate
+import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.ContactVisibility
+import com.skillcircle.model.DEFAULT_DRAFT_GAP_DAYS
+import com.skillcircle.model.DEFAULT_DRAFT_TIMING
+import com.skillcircle.model.DEFAULT_DRAFT_TOTAL_DAYS
+import com.skillcircle.model.DEFAULT_LANGUAGE
+import com.skillcircle.model.DEFAULT_NOTIFICATIONS_ENABLED
+import com.skillcircle.model.DEFAULT_PREFERRED_SWAP_MODE
+import com.skillcircle.model.DEFAULT_REMEMBER_ME_ENABLED
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
 import com.skillcircle.model.SwapEntry
@@ -23,11 +34,16 @@ import com.skillcircle.model.formatTimeRange12
 import com.skillcircle.model.formatNotificationTimestamp
 import com.skillcircle.model.hasScheduleConflict
 import com.skillcircle.model.isFutureScheduledSlot
+import com.skillcircle.model.isUserScopedStorageKey
 import com.skillcircle.model.mapBackendNotificationToUi
 import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.parseAuthDeepLink
 import com.skillcircle.model.parseIsoInstantToEpochMillis
+import com.skillcircle.model.resetUserScopedCommunities
+import com.skillcircle.model.resetUserScopedWorkshops
 import com.skillcircle.model.resolveNotificationSwapTab
+import com.skillcircle.model.resolveRememberedEmailForSave
+import com.skillcircle.model.resolveRememberedEmailOnLogout
 import com.skillcircle.model.resolveSwapDisplayTime
 import com.skillcircle.model.resolveWorkshopAfterToggle
 import com.skillcircle.model.rollbackNotificationReadState
@@ -44,6 +60,10 @@ import com.skillcircle.model.validateTextLength
 import com.skillcircle.model.validateUsernameFull
 import com.skillcircle.model.validateWorkLink
 import com.skillcircle.model.workshopJoinGuardMessage
+import com.skillcircle.platform.AppStorage
+import io.github.jan.supabase.auth.user.UserInfo
+import io.github.jan.supabase.auth.user.UserSession
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -438,5 +458,184 @@ class SkillCircleFeaturesTest {
         )
         assertTrue(rolledBack.first { it.id == "ntf_msg_1" }.unread)
         assertFalse(rolledBack.first { it.id == "ntf_sw_1" }.unread)
+    }
+
+    @Test
+    fun rememberedEmailPolicyClearsEmailUnlessEnabledAndAllowed() {
+        assertFalse(DEFAULT_REMEMBER_ME_ENABLED)
+        assertTrue(DEFAULT_NOTIFICATIONS_ENABLED)
+        assertEquals("Both", DEFAULT_PREFERRED_SWAP_MODE)
+        assertEquals("English", DEFAULT_LANGUAGE)
+        assertEquals(30, DEFAULT_DRAFT_TOTAL_DAYS)
+        assertEquals(1, DEFAULT_DRAFT_GAP_DAYS)
+        assertEquals("4:00 - 6:00 pm", DEFAULT_DRAFT_TIMING)
+
+        // Remember me disabled -> email cleared on logout & save
+        val off = resolveRememberedEmailOnLogout(
+            rememberMeEnabled = false,
+            currentEmail = "alice@example.com",
+            allowRememberedEmailPolicy = true
+        )
+        assertFalse(off.rememberMeEnabled)
+        assertEquals("", off.rememberedEmail)
+        assertEquals("", resolveRememberedEmailForSave(false, "alice@example.com", true))
+
+        // Remember me enabled + policy allows -> trimmed email retained
+        val allowed = resolveRememberedEmailOnLogout(
+            rememberMeEnabled = true,
+            currentEmail = "  alice@example.com  ",
+            allowRememberedEmailPolicy = true
+        )
+        assertTrue(allowed.rememberMeEnabled)
+        assertEquals("alice@example.com", allowed.rememberedEmail)
+        assertEquals("alice@example.com", resolveRememberedEmailForSave(true, "  alice@example.com ", true))
+
+        // Remember me enabled + policy forbids -> email cleared & flag disabled
+        val blocked = resolveRememberedEmailOnLogout(
+            rememberMeEnabled = true,
+            currentEmail = "alice@example.com",
+            allowRememberedEmailPolicy = false
+        )
+        assertFalse(blocked.rememberMeEnabled)
+        assertEquals("", blocked.rememberedEmail)
+        assertEquals("", resolveRememberedEmailForSave(true, "alice@example.com", false))
+    }
+
+    @Test
+    fun logoutResetsWorkshopsAndCommunitiesJoinedState() {
+        val defaultWorkshops = listOf(
+            WorkshopItem("ws_photo", "Photography", "Karthik", "Sat", "Online", filledSeats = 12, totalSeats = 20),
+            WorkshopItem("ws_english", "English", "Priya", "Sun", "Online", filledSeats = 8, totalSeats = 15)
+        )
+        val userAWorkshops = listOf(
+            WorkshopItem(
+                id = "ws_photo",
+                title = "Photography",
+                host = "Karthik",
+                dateTime = "Sat",
+                location = "Online",
+                filledSeats = 15,
+                totalSeats = 20,
+                joined = true,
+                waitlisted = false,
+                hostId = "user-a"
+            ),
+            WorkshopItem(
+                id = "ws_private_a",
+                title = "User A Workshop",
+                host = "Alice",
+                dateTime = "Mon",
+                location = "Room 1",
+                filledSeats = 1,
+                totalSeats = 10,
+                joined = true,
+                waitlisted = true,
+                hostId = "user-a"
+            )
+        )
+
+        val reset = resetUserScopedWorkshops(userAWorkshops, defaultWorkshops)
+        assertEquals(listOf("ws_photo", "ws_english"), reset.map { it.id })
+        assertTrue(reset.none { it.joined || it.waitlisted })
+        assertEquals(12, reset.first { it.id == "ws_photo" }.filledSeats)
+        assertNull(reset.first { it.id == "ws_photo" }.hostId)
+
+        val fallbackReset = resetUserScopedWorkshops(userAWorkshops, emptyList())
+        assertTrue(fallbackReset.none { it.joined || it.waitlisted })
+
+        val communities = listOf(
+            CommunityGroup("c1", "Design", "DESIGN", "Desc", "10+", null, emptyList(), joined = true),
+            CommunityGroup("c2", "Music", "MUSIC", "Desc", "5+", null, emptyList(), joined = false)
+        )
+        val resetCommunities = resetUserScopedCommunities(communities)
+        assertEquals(listOf("c1", "c2"), resetCommunities.map { it.id })
+        assertTrue(resetCommunities.none { it.joined })
+    }
+
+    @Test
+    fun accountSwitchOnSameDeviceClearsAllUserScopedStorage() {
+        assertTrue(isUserScopedStorageKey("logged_in"))
+        assertTrue(isUserScopedStorageKey("cached_uid"))
+        assertTrue(isUserScopedStorageKey("cached_profile_json"))
+        assertTrue(isUserScopedStorageKey("pending_signup_username"))
+        assertTrue(isUserScopedStorageKey("notifications_enabled"))
+        assertTrue(isUserScopedStorageKey("sb_row_seq"))
+        assertTrue(isUserScopedStorageKey("cached_username_user-a"))
+        assertTrue(isUserScopedStorageKey("weekly_refill_123"))
+        assertFalse(isUserScopedStorageKey("cached_public_catalog_v1"))
+        assertFalse(isUserScopedStorageKey("supabase_url"))
+
+        val backend = SupabaseBackend()
+        val userA = "11111111-1111-1111-1111-111111111111"
+        val userB = "22222222-2222-2222-2222-222222222222"
+
+        runBlocking {
+            // User A logs in and customizes local preferences
+            AppStorageSessionManager.saveSession(
+                UserSession(
+                    accessToken = "token-a",
+                    refreshToken = "refresh-a",
+                    expiresIn = 3600L,
+                    tokenType = "bearer",
+                    user = UserInfo(aud = "authenticated", id = userA)
+                )
+            )
+            AppStorage.putBoolean("logged_in", true)
+            AppStorage.putString("cached_uid", userA)
+            AppStorage.putString("cached_username_$userA", "alice_a")
+            AppStorage.putString("pending_signup_username", "alice_pending")
+            AppStorage.putBoolean("notifications_enabled", false)
+            AppStorage.putInt("sb_row_seq", 245)
+            AppStorage.putBoolean("remember_pw", true)
+            AppStorage.putString("remembered_email", "alice@example.com")
+            backend.cacheProfile(
+                ProfileRow(
+                    id = userA,
+                    username = "alice_a",
+                    firstName = "Alice",
+                    email = "alice@example.com",
+                    preferredSwapMode = "Online",
+                    freeDays = listOf(1, 3)
+                )
+            )
+
+            // Logout with Remember me enabled & policy allowing email retention
+            backend.clearAuthCache(clearRememberedEmail = false, clearLocalPreferences = true)
+            assertNull(AppStorageSessionManager.loadSessionOrNull())
+            assertFalse(AppStorage.getBoolean("logged_in", false))
+            assertEquals("", AppStorage.getString("cached_uid", ""))
+            assertEquals("", AppStorage.getString("cached_profile_json", ""))
+            assertEquals("", AppStorage.getString("cached_username_$userA", ""))
+            assertEquals("", AppStorage.getString("pending_signup_username", ""))
+            assertTrue(AppStorage.getBoolean("notifications_enabled", false))
+            assertEquals(100, AppStorage.getInt("sb_row_seq", 0))
+            assertEquals("alice@example.com", AppStorage.getString("remembered_email", ""))
+
+            // Full clear (Remember me off / policy disallows / account deleted) clears email too
+            backend.clearAuthCache(clearRememberedEmail = true, clearLocalPreferences = true)
+            assertFalse(AppStorage.getBoolean("remember_pw", true))
+            assertEquals("", AppStorage.getString("remembered_email", ""))
+
+            // User B logs in on the same device and sees no User A data
+            AppStorageSessionManager.saveSession(
+                UserSession(
+                    accessToken = "token-b",
+                    refreshToken = "refresh-b",
+                    expiresIn = 3600L,
+                    tokenType = "bearer",
+                    user = UserInfo(aud = "authenticated", id = userB)
+                )
+            )
+            AppStorage.putBoolean("logged_in", true)
+            assertEquals(userB, AppStorageSessionManager.persistedUserId())
+            assertNull(backend.loadCachedProfile(userA))
+            assertNull(backend.loadCachedProfile(userB))
+            assertEquals("", AppStorage.getString("cached_username_$userA", ""))
+            assertEquals("", AppStorage.getString("remembered_email", ""))
+            assertTrue(AppStorage.getBoolean("notifications_enabled", false))
+
+            // Cleanup
+            backend.clearAuthCache(clearRememberedEmail = true, clearLocalPreferences = true)
+        }
     }
 }

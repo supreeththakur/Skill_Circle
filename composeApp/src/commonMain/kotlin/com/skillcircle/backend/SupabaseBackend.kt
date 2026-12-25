@@ -5,6 +5,7 @@ import com.skillcircle.model.SessionVerificationResult
 import com.skillcircle.model.avatarStoragePath
 import com.skillcircle.model.deduplicateCatalogItems
 import com.skillcircle.model.extractRolesForUser
+import com.skillcircle.model.DEFAULT_NOTIFICATIONS_ENABLED
 import com.skillcircle.model.isAuthRejectionMessage
 import com.skillcircle.model.isAuthRejectionStatusCode
 import com.skillcircle.model.isClientAllowedHistoryStatus
@@ -142,7 +143,10 @@ internal object AppStorageSessionManager : SessionManager {
     fun persistedUserId(): String? =
         loadStoredSessionSync()?.user?.id?.takeIf { it.isNotBlank() }
 
-    fun clearAllAuthCache() {
+    fun clearAllAuthCache(
+        clearRememberedEmail: Boolean = false,
+        clearLocalPreferences: Boolean = false
+    ) {
         val sessionUid = loadStoredSessionSync()?.user?.id.orEmpty()
         val cachedUid = AppStorage.getString("cached_uid", "")
         removeSecureToken(SESSION_STORAGE_KEY)
@@ -155,6 +159,14 @@ internal object AppStorageSessionManager : SessionManager {
         }
         if (cachedUid.isNotBlank() && cachedUid != sessionUid) {
             AppStorage.putString("cached_username_$cachedUid", "")
+        }
+        if (clearLocalPreferences) {
+            AppStorage.putBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED)
+            AppStorage.putInt("sb_row_seq", 100)
+        }
+        if (clearRememberedEmail) {
+            AppStorage.putBoolean("remember_pw", false)
+            AppStorage.putString("remembered_email", "")
         }
     }
 }
@@ -210,8 +222,14 @@ class SupabaseBackend {
             AppStorage.getString("cached_uid", "").isNotBlank() ||
             AppStorage.getString("cached_profile_json", "").isNotBlank()
 
-    fun clearAuthCache() {
-        AppStorageSessionManager.clearAllAuthCache()
+    fun clearAuthCache(
+        clearRememberedEmail: Boolean = false,
+        clearLocalPreferences: Boolean = false
+    ) {
+        AppStorageSessionManager.clearAllAuthCache(
+            clearRememberedEmail = clearRememberedEmail,
+            clearLocalPreferences = clearLocalPreferences
+        )
     }
 
     fun isAuthRejectionError(err: Throwable): Boolean =

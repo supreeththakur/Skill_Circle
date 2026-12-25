@@ -84,8 +84,21 @@ import com.skillcircle.model.computeAverageRating
 import com.skillcircle.model.computeReciprocalMatch
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.hasScheduleConflict
+import com.skillcircle.model.DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY
+import com.skillcircle.model.DEFAULT_DRAFT_GAP_DAYS
+import com.skillcircle.model.DEFAULT_DRAFT_TIMING
+import com.skillcircle.model.DEFAULT_DRAFT_TOTAL_DAYS
+import com.skillcircle.model.DEFAULT_LANGUAGE
+import com.skillcircle.model.DEFAULT_NOTIFICATIONS_ENABLED
+import com.skillcircle.model.DEFAULT_PREFERRED_SWAP_MODE
+import com.skillcircle.model.DEFAULT_REMEMBER_ME_ENABLED
+import com.skillcircle.model.DEFAULT_SELECTED_PLAN_ID
 import com.skillcircle.model.mapBackendNotificationToUi
 import com.skillcircle.model.parseAuthDeepLink
+import com.skillcircle.model.resetUserScopedCommunities
+import com.skillcircle.model.resetUserScopedWorkshops
+import com.skillcircle.model.resolveRememberedEmailForSave
+import com.skillcircle.model.resolveRememberedEmailOnLogout
 import com.skillcircle.model.resolveWorkshopAfterToggle
 import com.skillcircle.model.rollbackNotificationReadState
 import com.skillcircle.model.validateCommunityName
@@ -163,6 +176,7 @@ import com.skillcircle.model.shouldNotifyIncomingSwap
 import com.skillcircle.model.validateAvatarUploadBytes
 import com.skillcircle.model.shouldNotifySwapStatusUpdate
 import com.skillcircle.platform.AppStorage
+import com.skillcircle.platform.cancelLocalClassReminder
 import com.skillcircle.platform.cancelSystemNotificationForSwaps
 import com.skillcircle.platform.cancelSystemNotificationForThread
 import com.skillcircle.platform.currentEpochMillis
@@ -221,6 +235,7 @@ class SkillCircleStore {
     private val supabase = SupabaseBackend()
     private var realtimeJob: Job? = null
     private var chatFallbackPollJob: Job? = null
+    private var pendingSignOutJob: Job? = null
     private var activeRealtimeUid: String? = null
     private val knownMessageIds = mutableSetOf<String>()
     private val inFlightMessageIds = mutableSetOf<String>()
@@ -303,14 +318,21 @@ class SkillCircleStore {
     var toastMessage by mutableStateOf<String?>(null)
 
     var isLoggedIn by mutableStateOf(false)
-    var rememberPassword by mutableStateOf(AppStorage.getBoolean("remember_pw", true))
-    var notificationsEnabled by mutableStateOf(AppStorage.getBoolean("notifications_enabled", true))
-    var rememberedEmail by mutableStateOf(AppStorage.getString("remembered_email", ""))
+    var allowRememberedEmailPolicy by mutableStateOf(DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY)
+    var rememberPassword by mutableStateOf(AppStorage.getBoolean("remember_pw", DEFAULT_REMEMBER_ME_ENABLED))
+    var notificationsEnabled by mutableStateOf(AppStorage.getBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED))
+    var rememberedEmail by mutableStateOf(
+        resolveRememberedEmailForSave(
+            rememberMeEnabled = AppStorage.getBoolean("remember_pw", DEFAULT_REMEMBER_ME_ENABLED),
+            email = AppStorage.getString("remembered_email", ""),
+            allowRememberedEmailPolicy = DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY
+        )
+    )
     var isPremium by mutableStateOf(false)
         private set
-    var selectedPlanId by mutableStateOf("plan_3m")
+    var selectedPlanId by mutableStateOf(DEFAULT_SELECTED_PLAN_ID)
         private set
-    var selectedLanguage by mutableStateOf("English")
+    var selectedLanguage by mutableStateOf(DEFAULT_LANGUAGE)
 
     var swapsCount by mutableStateOf(0)
         private set
@@ -785,7 +807,42 @@ class SkillCircleStore {
         showToast("$action couldn't finish: $friendly")
     }
 
-    private fun clearUserSessionData() {
+    fun setRememberPasswordEnabled(enabled: Boolean) {
+        val allowed = enabled && allowRememberedEmailPolicy
+        rememberPassword = allowed
+        AppStorage.putBoolean("remember_pw", allowed)
+        if (!allowed) {
+            rememberedEmail = ""
+            AppStorage.putString("remembered_email", "")
+        }
+    }
+
+    fun prefillLoginEmail(): String =
+        resolveRememberedEmailForSave(
+            rememberMeEnabled = rememberPassword,
+            email = rememberedEmail,
+            allowRememberedEmailPolicy = allowRememberedEmailPolicy
+        )
+
+    private fun applyRememberedEmailPolicyOnSessionEnd(forceClear: Boolean = false) {
+        val outcome = resolveRememberedEmailOnLogout(
+            rememberMeEnabled = if (forceClear) false else rememberPassword,
+            currentEmail = rememberedEmail,
+            allowRememberedEmailPolicy = if (forceClear) false else allowRememberedEmailPolicy
+        )
+        rememberPassword = outcome.rememberMeEnabled
+        rememberedEmail = outcome.rememberedEmail
+        AppStorage.putBoolean("remember_pw", outcome.rememberMeEnabled)
+        AppStorage.putString("remembered_email", outcome.rememberedEmail)
+    }
+
+    private fun clearUserSessionData(
+        resetRememberedEmail: Boolean = false,
+        forceClearRememberedEmail: Boolean = false
+    ) {
+        threads.forEach { cancelSystemNotificationForThread(it.id) }
+        scheduledClasses.forEach { cancelLocalClassReminder(it.id) }
+        cancelSystemNotificationForSwaps()
         realtimeJob?.cancel()
         chatFallbackPollJob?.cancel()
         chatFallbackPollJob = null
@@ -812,6 +869,12 @@ class SkillCircleStore {
         inFlightCommunityIds.clear()
         inFlightInviteAcceptanceIds = emptySet()
         isSavingUsername = false
+        isAuthBusy = false
+        isSearchingDirectory = false
+        lastBackendError = null
+        pendingExpiredSessionNotice = false
+        isDrawerOpen = false
+        toastMessage = null
         profileMutationSeq = 0L
         inFlightProfileSyncCount = 0
         snapshotSyncSeq += 1
@@ -820,13 +883,18 @@ class SkillCircleStore {
         pendingOpenThreadId = null
         pendingOpenSwapTab = null
         directorySearchJob?.cancel()
+        directorySearchJob = null
         listStates.clear()
         scrollStates.clear()
+        lastBottomTabIndex = 0
+        tabSlideDirection = 1
         currentUserId = null
         isLoggedIn = false
         isPremium = false
-        selectedPlanId = "plan_3m"
-        selectedLanguage = "English"
+        selectedPlanId = DEFAULT_SELECTED_PLAN_ID
+        selectedLanguage = DEFAULT_LANGUAGE
+        notificationsEnabled = DEFAULT_NOTIFICATIONS_ENABLED
+        AppStorage.putBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED)
         swapsCount = 0
         likesCount = 0
         profileRating = 0f
@@ -839,8 +907,10 @@ class SkillCircleStore {
         threads.clear()
         scheduledClasses.clear()
         historyItems.clear()
+        starterCredits = WEEKLY_CREDITS_ALLOWANCE
         creditLedger.clear()
         hasSyncedCreditLedger = false
+        initWeeklyRolloutState(null)
         bookmarkedMentorIds.clear()
         bookmarkedCourseIds.clear()
         selectedRecipientThreadIds.clear()
@@ -858,16 +928,18 @@ class SkillCircleStore {
         reportTargetMentor = null
         // Reset user-scoped preferences & filters so the next account starts clean (#35)
         freeDays.clear()
-        preferredSwapMode = "Both"
+        preferredSwapMode = DEFAULT_PREFERRED_SWAP_MODE
         contactVisibility = ContactVisibility.ACCEPTED_SWAPS
         minExperienceFilter = 0
         minRatingFilter = 0f
         exploreFilter = ExploreFilterState()
         val tomorrow = currentLocalDate().plusDays(1)
+        draftTotalDays = DEFAULT_DRAFT_TOTAL_DAYS
+        draftGapDays = DEFAULT_DRAFT_GAP_DAYS
         draftMonthIndex = tomorrow.month - 1
         draftDayOfMonth = tomorrow.dayOfMonth
         draftYear = tomorrow.year
-        draftSelectedTiming = "4:00 - 6:00 pm"
+        draftSelectedTiming = DEFAULT_DRAFT_TIMING
         draftNote = ""
         activeCallThreadName = null
         selectedCourseModal = null
@@ -879,16 +951,12 @@ class SkillCircleStore {
         showPasswordResetModal = false
         showDeleteAccountConfirm = false
         adminReports.clear()
-        for (i in communities.indices) {
-            if (communities[i].joined) {
-                communities[i] = communities[i].copy(joined = false)
-            }
-        }
-        for (i in workshops.indices) {
-            if (workshops[i].joined || workshops[i].waitlisted) {
-                workshops[i] = workshops[i].copy(joined = false, waitlisted = false)
-            }
-        }
+        val resetCommunities = resetUserScopedCommunities(communities.toList())
+        communities.clear()
+        communities.addAll(resetCommunities)
+        val resetWorkshops = resetUserScopedWorkshops(workshops.toList(), SeedData.defaultWorkshops)
+        workshops.clear()
+        workshops.addAll(resetWorkshops)
         if (catalogSource == CatalogSource.REMOTE) {
             catalogSource = if (mentors.isNotEmpty() || courses.isNotEmpty() || communities.isNotEmpty()) {
                 CatalogSource.CACHED
@@ -900,6 +968,9 @@ class SkillCircleStore {
         backendIsAdmin = false
         adminSelectedTab = 0
         rateSheetClass = null
+        if (resetRememberedEmail) {
+            applyRememberedEmailPolicyOnSessionEnd(forceClear = forceClearRememberedEmail)
+        }
         updateAppBadgeCount(0)
     }
 
@@ -908,9 +979,9 @@ class SkillCircleStore {
         destinationRoute: AppRoute,
         showExpiredNotice: Boolean
     ) {
-        supabase.clearAuthCache()
+        clearUserSessionData(resetRememberedEmail = true, forceClearRememberedEmail = false)
+        supabase.clearAuthCache(clearLocalPreferences = true)
         prevUid?.let { AppStorage.putString("cached_username_$it", "") }
-        clearUserSessionData()
         unauthenticatedSplashRoute = destinationRoute
         backendStatus = BackendStatus.DISCONNECTED
         if (showExpiredNotice) {
@@ -1805,12 +1876,22 @@ class SkillCircleStore {
             notifications.clear()
             hasSyncedNotifications = false
             notificationsMutationSeq = 0L
+            blockedUserIds.clear()
+            reviewsByUserId.clear()
+            communityPostsById.clear()
+            completedCourseLessons.clear()
+            adminReports.clear()
+            reportTargetMentor = null
+            freeDays.clear()
+            preferredSwapMode = DEFAULT_PREFERRED_SWAP_MODE
+            contactVisibility = ContactVisibility.ACCEPTED_SWAPS
+            minExperienceFilter = 0
+            minRatingFilter = 0f
+            exploreFilter = ExploreFilterState()
             rateSheetClass = null
-            for (i in workshops.indices) {
-                if (workshops[i].joined) {
-                    workshops[i] = workshops[i].copy(joined = false)
-                }
-            }
+            val resetWorkshops = resetUserScopedWorkshops(workshops.toList(), SeedData.defaultWorkshops)
+            workshops.clear()
+            workshops.addAll(resetWorkshops)
             return
         }
 
@@ -2145,10 +2226,24 @@ class SkillCircleStore {
         if (isAuthBusy) return
         isAuthBusy = true
         backendStatus = BackendStatus.CONNECTING
+        val previousUid = currentUserId
+        val savedRememberFlag = rememberPassword && allowRememberedEmailPolicy
+        val emailToSave = resolveRememberedEmailForSave(
+            rememberMeEnabled = rememberPassword,
+            email = cleaned,
+            allowRememberedEmailPolicy = allowRememberedEmailPolicy
+        )
         backendScope.launch {
+            pendingSignOutJob?.join()
             val res = supabase.signIn(cleaned, password)
             isAuthBusy = false
             res.onSuccess { uid ->
+                if (previousUid != null || currentUserId != null ||
+                    swaps.isNotEmpty() || threads.isNotEmpty() ||
+                    freeDays.isNotEmpty() || workshops.any { it.joined || it.waitlisted }
+                ) {
+                    clearUserSessionData()
+                }
                 currentUserId = uid
                 isLoggedIn = true
                 unauthenticatedSplashRoute = AppRoute.Onboarding
@@ -2157,11 +2252,11 @@ class SkillCircleStore {
                 backendIsAdmin = false
                 adminSelectedTab = 0
                 lastBackendError = null
+                rememberPassword = savedRememberFlag
+                rememberedEmail = emailToSave
                 AppStorage.putBoolean("logged_in", true)
                 AppStorage.putString("cached_uid", uid)
-                AppStorage.putBoolean("remember_pw", rememberPassword)
-                val emailToSave = if (rememberPassword) cleaned else ""
-                rememberedEmail = emailToSave
+                AppStorage.putBoolean("remember_pw", savedRememberFlag)
                 AppStorage.putString("remembered_email", emailToSave)
                 initWeeklyRolloutState(uid)
                 hydrateUsernameFromLocalAndAuth(uid)
@@ -2234,6 +2329,8 @@ class SkillCircleStore {
             password = password
         )
         backendScope.launch {
+            pendingSignOutJob?.join()
+            val pendingProfile = userProfile
             val res = supabase.signUp(
                 emailInput = cleanedEmail,
                 passwordInput = password,
@@ -2245,6 +2342,12 @@ class SkillCircleStore {
             res.onSuccess { outcome ->
                 lastBackendError = null
                 if (outcome.hasActiveSession && outcome.userId != null) {
+                    if (currentUserId != null || swaps.isNotEmpty() || threads.isNotEmpty() ||
+                        freeDays.isNotEmpty() || workshops.any { it.joined || it.waitlisted }
+                    ) {
+                        clearUserSessionData()
+                        userProfile = pendingProfile
+                    }
                     currentUserId = outcome.userId
                     isLoggedIn = true
                     backendStatus = BackendStatus.CONNECTED
@@ -2269,8 +2372,13 @@ class SkillCircleStore {
                     navigate(AppRoute.PersonalDob(fromAccount = false))
                 } else {
                     backendStatus = BackendStatus.DISCONNECTED
-                    rememberedEmail = outcome.email
-                    AppStorage.putString("remembered_email", outcome.email)
+                    val emailToRemember = resolveRememberedEmailForSave(
+                        rememberMeEnabled = rememberPassword,
+                        email = outcome.email,
+                        allowRememberedEmailPolicy = allowRememberedEmailPolicy
+                    )
+                    rememberedEmail = emailToRemember
+                    AppStorage.putString("remembered_email", emailToRemember)
                     showToast("Confirmation email sent to ${outcome.email}. Verify your email, then log in.")
                     navigate(AppRoute.Login)
                 }
@@ -2508,19 +2616,15 @@ class SkillCircleStore {
 
     fun logout() {
         val prevUid = currentUserId
-        val keepEmail = rememberPassword
-        isDrawerOpen = false
-        clearUserSessionData()
-        supabase.clearAuthCache()
+        clearUserSessionData(resetRememberedEmail = true, forceClearRememberedEmail = false)
+        supabase.clearAuthCache(clearLocalPreferences = true)
         prevUid?.let { AppStorage.putString("cached_username_$it", "") }
-        if (!keepEmail) {
-            rememberedEmail = ""
-            AppStorage.putString("remembered_email", "")
-        }
         unauthenticatedSplashRoute = AppRoute.Onboarding
         pendingExpiredSessionNotice = false
         backendStatus = BackendStatus.DISCONNECTED
-        backendScope.launch {
+        val priorSignOut = pendingSignOutJob
+        pendingSignOutJob = backendScope.launch {
+            priorSignOut?.join()
             supabase.disconnectRealtime()
             supabase.signOut()
         }
@@ -4916,8 +5020,9 @@ class SkillCircleStore {
         backendScope.launch {
             supabase.deleteMyAccountData()
                 .onSuccess {
-                    clearUserSessionData()
-                    supabase.clearAuthCache()
+                    clearUserSessionData(resetRememberedEmail = true, forceClearRememberedEmail = true)
+                    supabase.clearAuthCache(clearRememberedEmail = true, clearLocalPreferences = true)
+                    AppStorage.putString("cached_username_$uid", "")
                     supabase.disconnectRealtime()
                     supabase.signOut()
                     replaceRoot(AppRoute.Onboarding)
