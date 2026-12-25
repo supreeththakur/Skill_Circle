@@ -50,6 +50,8 @@ import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.WorkshopItem
+import com.skillcircle.model.WorkshopJoinGuard
+import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.resolveSwapDisplayTime
 import com.skillcircle.platform.currentTimezoneLabel
 import com.skillcircle.platform.epochMillisToLocalDateTime
@@ -137,6 +139,7 @@ fun CommunityScreen(
             items(store.workshops, key = { it.id }) { workshop ->
                 WorkshopGlassCard(
                     workshop = workshop,
+                    availableCredits = store.timeCredits,
                     onToggleJoin = { store.toggleJoinWorkshop(workshop.id) }
                 )
             }
@@ -193,6 +196,7 @@ fun CommunityScreen(
 @Composable
 private fun WorkshopGlassCard(
     workshop: WorkshopItem,
+    availableCredits: Int,
     onToggleJoin: () -> Unit
 ) {
     val boxColor = when (workshop.toneIndex % 3) {
@@ -304,14 +308,20 @@ private fun WorkshopGlassCard(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    val isFull = !workshop.joined && workshop.filledSeats >= workshop.totalSeats
+                    val joinGuard = evaluateWorkshopJoinGuard(
+                        workshop = workshop,
+                        availableCredits = availableCredits,
+                        creditCost = workshop.creditCost
+                    )
+                    val isFull = joinGuard == WorkshopJoinGuard.ALREADY_FULL
+                    val needsCredits = joinGuard == WorkshopJoinGuard.INSUFFICIENT_CREDITS
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(
                                 when {
                                     workshop.joined -> SkillCircleColors.Success
-                                    isFull -> SkillCircleColors.Secondary
+                                    isFull || needsCredits -> SkillCircleColors.Secondary
                                     else -> SkillCircleColors.Ink
                                 }
                             )
@@ -323,7 +333,7 @@ private fun WorkshopGlassCard(
                             text = when {
                                 workshop.joined -> "Joined"
                                 workshop.waitlisted -> "Waitlisted"
-                                isFull -> "Waitlist"
+                                isFull -> "Full"
                                 else -> "Join"
                             },
                             fontSize = 13.sp,

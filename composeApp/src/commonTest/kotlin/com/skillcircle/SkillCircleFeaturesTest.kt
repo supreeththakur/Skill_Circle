@@ -23,6 +23,7 @@ import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.parseAuthDeepLink
 import com.skillcircle.model.parseIsoInstantToEpochMillis
 import com.skillcircle.model.resolveSwapDisplayTime
+import com.skillcircle.model.resolveWorkshopAfterToggle
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateDobAgeRange
 import com.skillcircle.model.validateEmail
@@ -35,6 +36,7 @@ import com.skillcircle.model.validatePhone
 import com.skillcircle.model.validateTextLength
 import com.skillcircle.model.validateUsernameFull
 import com.skillcircle.model.validateWorkLink
+import com.skillcircle.model.workshopJoinGuardMessage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -132,14 +134,60 @@ class SkillCircleFeaturesTest {
 
     @Test
     fun workshopJoinGuardBlocksFullAndZeroBalance() {
-        val open = WorkshopItem("w1", "Guitar Jam", "Host", "Sat", "Online", filledSeats = 5, totalSeats = 10, joined = false)
+        val open = WorkshopItem("w1", "Guitar Jam", "Host", "Sat", "Online", filledSeats = 5, totalSeats = 10, joined = false, creditCost = 1)
+        val multiCredit = open.copy(creditCost = 2)
+        val free = open.copy(creditCost = 0)
         val full = open.copy(filledSeats = 10)
-        val joined = open.copy(joined = true)
+        val overfilled = open.copy(filledSeats = 12)
+        val zeroSeats = open.copy(filledSeats = 0, totalSeats = 0)
+        val joined = full.copy(joined = true)
 
-        assertEquals(WorkshopJoinGuard.ALLOW_JOIN, evaluateWorkshopJoinGuard(open, availableCredits = 2))
-        assertEquals(WorkshopJoinGuard.INSUFFICIENT_CREDITS, evaluateWorkshopJoinGuard(open, availableCredits = 0))
-        assertEquals(WorkshopJoinGuard.ALREADY_FULL, evaluateWorkshopJoinGuard(full, availableCredits = 5))
-        assertEquals(WorkshopJoinGuard.ALLOW_LEAVE, evaluateWorkshopJoinGuard(joined, availableCredits = 0))
+        assertEquals(WorkshopJoinGuard.ALLOW_JOIN, evaluateWorkshopJoinGuard(open, availableCredits = 2, creditCost = open.creditCost))
+        assertEquals(WorkshopJoinGuard.ALLOW_JOIN, evaluateWorkshopJoinGuard(free, availableCredits = 0, creditCost = free.creditCost))
+        assertEquals(WorkshopJoinGuard.INSUFFICIENT_CREDITS, evaluateWorkshopJoinGuard(open, availableCredits = 0, creditCost = open.creditCost))
+        assertEquals(WorkshopJoinGuard.INSUFFICIENT_CREDITS, evaluateWorkshopJoinGuard(multiCredit, availableCredits = 1, creditCost = multiCredit.creditCost))
+        assertEquals(WorkshopJoinGuard.ALREADY_FULL, evaluateWorkshopJoinGuard(full, availableCredits = 5, creditCost = full.creditCost))
+        assertEquals(WorkshopJoinGuard.ALREADY_FULL, evaluateWorkshopJoinGuard(overfilled, availableCredits = 5, creditCost = overfilled.creditCost))
+        assertEquals(WorkshopJoinGuard.ALREADY_FULL, evaluateWorkshopJoinGuard(zeroSeats, availableCredits = 5, creditCost = zeroSeats.creditCost))
+        assertEquals(WorkshopJoinGuard.ALLOW_LEAVE, evaluateWorkshopJoinGuard(joined, availableCredits = 0, creditCost = joined.creditCost))
+
+        assertEquals("This workshop is full. No seats are currently available.", workshopJoinGuardMessage(WorkshopJoinGuard.ALREADY_FULL))
+        assertEquals("You need at least 1 time credit to join this workshop.", workshopJoinGuardMessage(WorkshopJoinGuard.INSUFFICIENT_CREDITS, creditCost = 1))
+        assertEquals("You need at least 2 time credits to join this workshop.", workshopJoinGuardMessage(WorkshopJoinGuard.INSUFFICIENT_CREDITS, creditCost = 2))
+        assertNull(workshopJoinGuardMessage(WorkshopJoinGuard.ALLOW_JOIN))
+        assertNull(workshopJoinGuardMessage(WorkshopJoinGuard.ALLOW_LEAVE))
+    }
+
+    @Test
+    fun workshopToggleResolutionHandlesAtomicServerResults() {
+        val open = WorkshopItem("w1", "Guitar Jam", "Host", "Sat", "Online", filledSeats = 5, totalSeats = 10, joined = false)
+
+        val joined = resolveWorkshopAfterToggle(open, joining = true, applied = true, duplicate = false, serverFilledSeats = 6, serverTotalSeats = 10)
+        assertTrue(joined.joined)
+        assertEquals(6, joined.filledSeats)
+
+        // Duplicate join must not double-increment seats
+        val dupJoin = resolveWorkshopAfterToggle(joined, joining = true, applied = false, duplicate = true, serverFilledSeats = 6, serverTotalSeats = 10)
+        assertTrue(dupJoin.joined)
+        assertEquals(6, dupJoin.filledSeats)
+
+        // Unconfirmed no-op result must not flip joined state or mutate seats
+        val rejected = resolveWorkshopAfterToggle(open, joining = true, applied = false, duplicate = false)
+        assertFalse(rejected.joined)
+        assertEquals(5, rejected.filledSeats)
+
+        // Leave restores seat from server count
+        val left = resolveWorkshopAfterToggle(joined, joining = false, applied = true, duplicate = false, serverFilledSeats = 5, serverTotalSeats = 10)
+        assertFalse(left.joined)
+        assertEquals(5, left.filledSeats)
+
+        // Fallback when server omits filled_seats still clamps safely
+        val clampedLeave = resolveWorkshopAfterToggle(open.copy(joined = true, filledSeats = 0), joining = false, applied = true, duplicate = false)
+        assertFalse(clampedLeave.joined)
+        assertEquals(0, clampedLeave.filledSeats)
+        val clampedJoin = resolveWorkshopAfterToggle(open.copy(filledSeats = 10), joining = true, applied = true, duplicate = false)
+        assertTrue(clampedJoin.joined)
+        assertEquals(10, clampedJoin.filledSeats)
     }
 
     @Test

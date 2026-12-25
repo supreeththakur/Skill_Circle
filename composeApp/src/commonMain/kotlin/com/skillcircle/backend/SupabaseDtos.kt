@@ -411,5 +411,7 @@ data class CreditRpcResult(
     val balance: Int = 0,
     @SerialName("week_start") val weekStart: String? = null,
     @SerialName("next_refill_at") val nextRefillAt: String? = null,
-    @SerialName("class_status") val classStatus: String? = null
+    @SerialName("class_status") val classStatus: String? = null,
+    @SerialName("filled_seats") val filledSeats: Int? = null,
+    @SerialName("total_seats") val totalSeats: Int? = null
 )

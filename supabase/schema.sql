@@ -1961,8 +1961,8 @@ create table if not exists public.credit_ledger (
         (entry_type = 'STARTER' and amount = 5)
         or (entry_type = 'WEEKLY_REFILL' and amount between 1 and 5)
         or (entry_type = 'CLASS_COMPLETED' and amount = 1)
-        or (entry_type = 'WORKSHOP_JOINED' and amount = -1)
-        or (entry_type = 'WORKSHOP_REFUND' and amount = 1)
+        or (entry_type = 'WORKSHOP_JOINED' and amount <= -1)
+        or (entry_type = 'WORKSHOP_REFUND' and amount >= 1)
     ),
     constraint credit_ledger_user_idempotency_unique unique (user_id, idempotency_key)
 );
@@ -3795,7 +3795,7 @@ create policy "Community members can create posts"
         )
     );
 
--- 13i. Real Workshops Backend with Capacity & Waitlist (#33, #66)
+-- 13i. Real Workshops Backend with Atomic Capacity & Credit Rules (#33, #66)
 create table if not exists public.workshops (
     id text primary key,
     title text not null check (char_length(title) between 3 and 80),
@@ -3811,7 +3811,37 @@ create table if not exists public.workshops (
     created_at timestamptz not null default now()
 );
 
+-- Allow multi-credit workshop costs and matching refunds in credit_ledger (#33)
+alter table public.credit_ledger drop constraint if exists credit_ledger_amount_sign_check;
+alter table public.credit_ledger add constraint credit_ledger_amount_sign_check check (
+    (entry_type = 'STARTER' and amount = 5)
+    or (entry_type = 'WEEKLY_REFILL' and amount between 1 and 5)
+    or (entry_type = 'CLASS_COMPLETED' and amount = 1)
+    or (entry_type = 'WORKSHOP_JOINED' and amount <= -1)
+    or (entry_type = 'WORKSHOP_REFUND' and amount >= 1)
+);
+
+-- Ensure workshops can never exceed total_seats (#33)
+update public.workshops
+set filled_seats = least(greatest(0, filled_seats), total_seats)
+where filled_seats < 0 or filled_seats > total_seats;
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'workshops_filled_le_total_check'
+          and conrelid = 'public.workshops'::regclass
+    ) then
+        alter table public.workshops
+            add constraint workshops_filled_le_total_check
+            check (filled_seats >= 0 and filled_seats <= total_seats);
+    end if;
+end $$;
+
 alter table public.workshops enable row level security;
+revoke update, delete, truncate on table public.workshops from public, anon, authenticated;
+grant select on table public.workshops to anon, authenticated;
 drop policy if exists "Workshops readable by everyone" on public.workshops;
 create policy "Workshops readable by everyone"
     on public.workshops for select
@@ -3821,7 +3851,7 @@ drop policy if exists "Authenticated users create workshops" on public.workshops
 create policy "Authenticated users create workshops"
     on public.workshops for insert
     to authenticated
-    with check ((select auth.uid()) = host_id);
+    with check ((select auth.uid()) = host_id and filled_seats = 0);
 
 create table if not exists public.workshop_attendees (
     workshop_id text not null references public.workshops(id) on delete cascade,
@@ -3833,6 +3863,8 @@ create table if not exists public.workshop_attendees (
 );
 
 alter table public.workshop_attendees enable row level security;
+revoke insert, update, delete, truncate on table public.workshop_attendees from public, anon, authenticated;
+grant select on table public.workshop_attendees to authenticated;
 drop policy if exists "Users read workshop attendance" on public.workshop_attendees;
 create policy "Users read workshop attendance"
     on public.workshop_attendees for select
@@ -3842,7 +3874,15 @@ create policy "Users read workshop attendance"
         or exists (select 1 from public.workshops w where w.id = workshop_id and w.host_id = (select auth.uid()))
     );
 
--- Strengthen join_workshop_credit to check workshop seat capacity atomically (#33, #66)
+-- Seed default catalog workshops idempotently so seat enforcement applies out of the box
+insert into public.workshops (id, title, host_name, date_time_label, location, filled_seats, total_seats, credit_cost, tone_index)
+values
+    ('ws_photography', 'Basics of Photography', 'by Karthik Hegde', 'Sat, 28 Nov · 11:00 am', 'In person · Tilakwadi', 12, 20, 1, 0),
+    ('ws_english', 'Spoken English Circle', 'by Priya Desai', 'Sun, 29 Nov · 6:00 pm', 'Online', 8, 15, 1, 1),
+    ('ws_cooking', 'Home Cooking: South Indian', 'by Lakshmi Rao', 'Wed, 2 Dec · 5:00 pm', 'In person · Shahapur', 5, 10, 1, 2)
+on conflict (id) do nothing;
+
+-- Strengthen join_workshop_credit to check workshop seat capacity and credit balance atomically (#33, #66)
 create or replace function public.join_workshop_credit(
     p_workshop_id text,
     p_title text default 'Workshop',
@@ -3862,6 +3902,9 @@ declare
     v_balance int;
     v_cost int := 1;
     v_seq int;
+    v_next_filled int := null;
+    v_total_seats int := null;
+    v_summary jsonb;
 begin
     if v_uid is null then
         raise exception 'Authentication required';
@@ -3870,6 +3913,7 @@ begin
         raise exception 'Workshop ID is required';
     end if;
 
+    -- Consistent lock ordering across join & leave prevents deadlocks
     perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_uid::text));
     perform public.ensure_starter_credits_internal(v_uid);
 
@@ -3877,6 +3921,8 @@ begin
     if found then
         v_has_ws := true;
         v_cost := greatest(0, coalesce(v_ws.credit_cost, 1));
+        v_next_filled := v_ws.filled_seats;
+        v_total_seats := v_ws.total_seats;
     end if;
 
     select *
@@ -3887,17 +3933,22 @@ begin
     for update;
 
     if found and v_reg.status = 'JOINED' then
-        return public.wallet_summary_json_internal(v_uid, false, true, 0, false);
+        v_summary := public.wallet_summary_json_internal(v_uid, false, true, 0, false);
+        if v_has_ws then
+            v_summary := v_summary || jsonb_build_object(
+                'filled_seats', v_ws.filled_seats,
+                'total_seats', v_ws.total_seats
+            );
+        end if;
+        return v_summary;
     end if;
 
+    -- Block full workshop cleanly before any seat, ledger, or history change
     if v_has_ws and v_ws.filled_seats >= v_ws.total_seats then
-        insert into public.workshop_attendees (workshop_id, user_id, status, updated_at)
-        values (v_clean_id, v_uid, 'WAITLISTED', now())
-        on conflict (workshop_id, user_id) do update
-        set status = 'WAITLISTED', updated_at = now();
-        raise exception 'Workshop is full. You have been added to the waitlist.';
+        raise exception 'Workshop is full. No seats are currently available.';
     end if;
 
+    -- Check balance atomically before claiming a seat or recording spent history
     select greatest(0, coalesce(sum(amount), 0))::int
       into v_balance
     from public.credit_ledger
@@ -3919,8 +3970,9 @@ begin
     end if;
 
     if v_has_ws then
+        v_next_filled := v_ws.filled_seats + 1;
         update public.workshops
-        set filled_seats = least(total_seats, filled_seats + 1)
+        set filled_seats = v_next_filled
         where id = v_clean_id;
         insert into public.workshop_attendees (workshop_id, user_id, status, updated_at)
         values (v_clean_id, v_uid, 'JOINED', now())
@@ -3944,11 +3996,157 @@ begin
             'Just now'
         )
         on conflict (user_id, idempotency_key) do nothing;
+
+        insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
+        values (
+            'hist_ws_join_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_seq::text,
+            v_uid,
+            left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 140),
+            left(btrim(coalesce(p_subtitle, '')), 200),
+            'Just now',
+            'Spent'
+        )
+        on conflict (id) do nothing;
     end if;
 
-    return public.wallet_summary_json_internal(v_uid, true, false, -v_cost, false);
+    v_summary := public.wallet_summary_json_internal(v_uid, true, false, -v_cost, false);
+    if v_has_ws then
+        v_summary := v_summary || jsonb_build_object(
+            'filled_seats', v_next_filled,
+            'total_seats', v_total_seats
+        );
+    end if;
+    return v_summary;
 end;
 $$;
+
+revoke execute on function public.join_workshop_credit(text, text, text) from public, anon;
+grant execute on function public.join_workshop_credit(text, text, text) to authenticated;
+
+-- Strengthen leave_workshop_credit to restore seat and refund exact credit paid atomically (#33, #66)
+create or replace function public.leave_workshop_credit(
+    p_workshop_id text,
+    p_title text default 'Workshop'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_id text := btrim(coalesce(p_workshop_id, ''));
+    v_ws public.workshops%rowtype;
+    v_has_ws boolean := false;
+    v_reg public.workshop_registrations%rowtype;
+    v_refund int := 0;
+    v_next_filled int := null;
+    v_total_seats int := null;
+    v_summary jsonb;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_id = '' then
+        raise exception 'Workshop ID is required';
+    end if;
+
+    -- Consistent lock ordering across join & leave prevents deadlocks
+    perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_uid::text));
+    perform public.ensure_starter_credits_internal(v_uid);
+
+    select * into v_ws from public.workshops where id = v_clean_id for update;
+    if found then
+        v_has_ws := true;
+        v_next_filled := v_ws.filled_seats;
+        v_total_seats := v_ws.total_seats;
+    end if;
+
+    select *
+      into v_reg
+    from public.workshop_registrations
+    where workshop_id = v_clean_id
+      and user_id = v_uid
+    for update;
+
+    if not found or v_reg.status <> 'JOINED' then
+        v_summary := public.wallet_summary_json_internal(v_uid, false, true, 0, false);
+        if v_has_ws then
+            v_summary := v_summary || jsonb_build_object(
+                'filled_seats', v_ws.filled_seats,
+                'total_seats', v_ws.total_seats
+            );
+        end if;
+        return v_summary;
+    end if;
+
+    -- Refund strictly the credits charged for this join cycle (0 for free workshops)
+    select coalesce(abs(amount), 0)::int
+      into v_refund
+    from public.credit_ledger
+    where user_id = v_uid
+      and entry_type = 'WORKSHOP_JOINED'
+      and idempotency_key = 'workshop_join:' || v_clean_id || ':' || v_uid::text || ':' || v_reg.join_count::text
+    limit 1;
+    v_refund := coalesce(v_refund, 0);
+
+    update public.workshop_registrations
+    set status = 'LEFT', updated_at = now()
+    where workshop_id = v_clean_id and user_id = v_uid;
+
+    if v_has_ws then
+        v_next_filled := greatest(0, v_ws.filled_seats - 1);
+        update public.workshops
+        set filled_seats = v_next_filled
+        where id = v_clean_id;
+        insert into public.workshop_attendees (workshop_id, user_id, status, updated_at)
+        values (v_clean_id, v_uid, 'LEFT', now())
+        on conflict (workshop_id, user_id) do update
+        set status = 'LEFT', updated_at = now();
+    end if;
+
+    if v_refund > 0 then
+        insert into public.credit_ledger (
+            id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+        )
+        values (
+            'ws_refund_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_reg.join_count::text,
+            v_uid,
+            'WORKSHOP_REFUND',
+            v_refund,
+            'workshop_refund:' || v_clean_id || ':' || v_uid::text || ':' || v_reg.join_count::text,
+            v_clean_id,
+            'Refund: ' || left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 130),
+            'Workshop registration cancelled',
+            'Just now'
+        )
+        on conflict (user_id, idempotency_key) do nothing;
+
+        insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
+        values (
+            'hist_ws_refund_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_reg.join_count::text,
+            v_uid,
+            'Refund: ' || left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 130),
+            'Workshop registration cancelled',
+            'Just now',
+            'Refunded'
+        )
+        on conflict (id) do nothing;
+    end if;
+
+    v_summary := public.wallet_summary_json_internal(v_uid, true, false, v_refund, false);
+    if v_has_ws then
+        v_summary := v_summary || jsonb_build_object(
+            'filled_seats', v_next_filled,
+            'total_seats', v_total_seats
+        );
+    end if;
+    return v_summary;
+end;
+$$;
+
+revoke execute on function public.leave_workshop_credit(text, text) from public, anon;
+grant execute on function public.leave_workshop_credit(text, text) to authenticated;
 
 -- 13j. Articles & Course Progress (#67)
 create table if not exists public.articles (

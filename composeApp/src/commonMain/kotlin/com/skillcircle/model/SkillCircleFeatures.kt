@@ -567,15 +567,49 @@ fun evaluateWorkshopJoinGuard(
     creditCost: Int = 1
 ): WorkshopJoinGuard {
     if (workshop.joined) return WorkshopJoinGuard.ALLOW_LEAVE
-    if (workshop.filledSeats >= workshop.totalSeats) return WorkshopJoinGuard.ALREADY_FULL
-    if (availableCredits < creditCost) return WorkshopJoinGuard.INSUFFICIENT_CREDITS
+    if (workshop.totalSeats <= 0 || workshop.filledSeats >= workshop.totalSeats) {
+        return WorkshopJoinGuard.ALREADY_FULL
+    }
+    val requiredCredits = creditCost.coerceAtLeast(0)
+    if (requiredCredits > 0 && availableCredits < requiredCredits) {
+        return WorkshopJoinGuard.INSUFFICIENT_CREDITS
+    }
     return WorkshopJoinGuard.ALLOW_JOIN
 }
 
 fun workshopJoinGuardMessage(guard: WorkshopJoinGuard, creditCost: Int = 1): String? = when (guard) {
     WorkshopJoinGuard.ALLOW_JOIN, WorkshopJoinGuard.ALLOW_LEAVE -> null
-    WorkshopJoinGuard.ALREADY_FULL -> "This workshop is full. Join the waitlist to be notified if a seat opens."
-    WorkshopJoinGuard.INSUFFICIENT_CREDITS -> "You need at least $creditCost time credit to join this workshop."
+    WorkshopJoinGuard.ALREADY_FULL -> "This workshop is full. No seats are currently available."
+    WorkshopJoinGuard.INSUFFICIENT_CREDITS -> {
+        val required = creditCost.coerceAtLeast(1)
+        val unit = if (required == 1) "credit" else "credits"
+        "You need at least $required time $unit to join this workshop."
+    }
+}
+
+fun resolveWorkshopAfterToggle(
+    current: WorkshopItem,
+    joining: Boolean,
+    applied: Boolean,
+    duplicate: Boolean,
+    serverFilledSeats: Int? = null,
+    serverTotalSeats: Int? = null
+): WorkshopItem {
+    val resolvedTotal = (serverTotalSeats ?: current.totalSeats).coerceAtLeast(1)
+    val confirmedMembership = applied || duplicate
+    val nextJoined = if (confirmedMembership) joining else current.joined
+    val nextSeats = when {
+        serverFilledSeats != null -> serverFilledSeats.coerceIn(0, resolvedTotal)
+        joining && applied -> (current.filledSeats + 1).coerceIn(0, resolvedTotal)
+        !joining && applied -> (current.filledSeats - 1).coerceIn(0, resolvedTotal)
+        else -> current.filledSeats.coerceIn(0, resolvedTotal)
+    }
+    return current.copy(
+        joined = nextJoined,
+        waitlisted = if (nextJoined) false else current.waitlisted,
+        filledSeats = nextSeats,
+        totalSeats = resolvedTotal
+    )
 }
 
 // ==================== REVIEWS (#60) ====================

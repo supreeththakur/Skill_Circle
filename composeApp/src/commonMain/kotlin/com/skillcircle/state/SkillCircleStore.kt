@@ -85,6 +85,7 @@ import com.skillcircle.model.computeReciprocalMatch
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.hasScheduleConflict
 import com.skillcircle.model.parseAuthDeepLink
+import com.skillcircle.model.resolveWorkshopAfterToggle
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateEmail
 import com.skillcircle.model.validateFutureScheduleProposal
@@ -767,6 +768,10 @@ class SkillCircleStore {
             msg.contains("swap_requests_no_self_request", ignoreCase = true) ||
                 msg.contains("cannot send a swap request to yourself", ignoreCase = true) ->
                 "You cannot send a swap request to yourself."
+            msg.contains("Workshop is full", ignoreCase = true) ->
+                "This workshop is full. No seats are currently available."
+            msg.contains("Insufficient time credits", ignoreCase = true) ->
+                "You don't have enough time credits to join this workshop."
             isDuplicateUsernameError(msg) ->
                 "That username is already taken. Please choose another."
             msg.contains("idx_swap_requests_unique_pending", ignoreCase = true) ||
@@ -4378,6 +4383,35 @@ class SkillCircleStore {
         }
     }
 
+    private fun refreshWorkshops(uid: String) {
+        backendScope.launch {
+            val remoteWorkshops = supabase.fetchWorkshops()
+            if (currentUserId != uid || remoteWorkshops.isEmpty()) return@launch
+            val joinedSet = runCatching { supabase.fetchJoinedWorkshopIds(uid) }
+                .getOrElse { workshops.filter { w -> w.joined }.mapTo(mutableSetOf()) { w -> w.id } }
+            if (currentUserId != uid) return@launch
+            workshops.clear()
+            workshops.addAll(
+                remoteWorkshops.map { w ->
+                    WorkshopItem(
+                        id = w.id,
+                        title = w.title,
+                        host = w.hostName,
+                        dateTime = w.dateTimeLabel,
+                        location = w.location,
+                        filledSeats = w.filledSeats.coerceIn(0, w.totalSeats.coerceAtLeast(1)),
+                        totalSeats = w.totalSeats.coerceAtLeast(1),
+                        toneIndex = w.toneIndex,
+                        joined = w.id in joinedSet,
+                        creditCost = w.creditCost.coerceAtLeast(0),
+                        hostId = w.hostId,
+                        communityId = w.communityId
+                    )
+                }
+            )
+        }
+    }
+
     fun toggleJoinWorkshop(workshopId: String) {
         val uid = requireSignedInUser() ?: return
         if (isCatalogReadOnly) {
@@ -4416,19 +4450,28 @@ class SkillCircleStore {
                     if (currentUserId != uid) return@onSuccess
                     val curIdx = workshops.indexOfFirst { it.id == workshopId }
                     if (curIdx >= 0) {
-                        val cur = workshops[curIdx]
-                        val nextSeats = when {
-                            joining && result.applied -> minOf(cur.totalSeats, cur.filledSeats + 1)
-                            !joining && result.applied -> maxOf(0, cur.filledSeats - 1)
-                            else -> cur.filledSeats
-                        }
-                        workshops[curIdx] = cur.copy(joined = joining, filledSeats = nextSeats)
+                        workshops[curIdx] = resolveWorkshopAfterToggle(
+                            current = workshops[curIdx],
+                            joining = joining,
+                            applied = result.applied,
+                            duplicate = result.duplicate,
+                            serverFilledSeats = result.filledSeats,
+                            serverTotalSeats = result.totalSeats
+                        )
                     }
                     refreshWalletFromServer(uid)
-                    showToast(
-                        if (joining) "Joined workshop: ${w.title}" else "Left ${w.title}"
-                    )
+                    if (result.filledSeats == null) {
+                        refreshWorkshops(uid)
+                    }
+                    when {
+                        joining && result.applied -> showToast("Joined workshop: ${w.title}")
+                        joining && result.duplicate -> showToast("Already joined: ${w.title}")
+                        !joining && result.applied -> showToast("Left ${w.title}")
+                        !joining && result.duplicate -> showToast("You're not registered for ${w.title}")
+                    }
                 }.onFailure { err ->
+                    refreshWalletFromServer(uid)
+                    refreshWorkshops(uid)
                     reportBackendError(if (joining) "Join workshop" else "Leave workshop", err)
                 }
             } finally {
@@ -4525,31 +4568,7 @@ class SkillCircleStore {
                 blockedUserIds.addAll(blocked)
             }
         }
-        backendScope.launch {
-            val remoteWorkshops = supabase.fetchWorkshops()
-            if (currentUserId == uid && remoteWorkshops.isNotEmpty()) {
-                val joinedSet = workshops.filter { it.joined }.map { it.id }.toSet()
-                workshops.clear()
-                workshops.addAll(
-                    remoteWorkshops.map { w ->
-                        WorkshopItem(
-                            id = w.id,
-                            title = w.title,
-                            host = w.hostName,
-                            dateTime = w.dateTimeLabel,
-                            location = w.location,
-                            filledSeats = w.filledSeats,
-                            totalSeats = w.totalSeats,
-                            toneIndex = w.toneIndex,
-                            joined = w.id in joinedSet,
-                            creditCost = w.creditCost,
-                            hostId = w.hostId,
-                            communityId = w.communityId
-                        )
-                    }
-                )
-            }
-        }
+        refreshWorkshops(uid)
         backendScope.launch {
             val progress = supabase.fetchCourseProgress(uid)
             if (currentUserId == uid) {
