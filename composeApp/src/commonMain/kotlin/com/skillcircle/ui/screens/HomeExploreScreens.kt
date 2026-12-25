@@ -96,7 +96,6 @@ import com.skillcircle.ui.icons.CalendarIcon
 import com.skillcircle.ui.icons.ChatBubbleOutlineIcon
 import com.skillcircle.ui.icons.CloseXIcon
 import com.skillcircle.ui.icons.FilterSlidersIcon
-import com.skillcircle.ui.icons.MicIcon
 import com.skillcircle.ui.icons.MoreDotsIcon
 import com.skillcircle.ui.icons.SearchLensIcon
 import com.skillcircle.ui.icons.SendPlaneIcon
@@ -848,7 +847,7 @@ fun SearchExploreScreen(
             }
         }
 
-        // Pill glass search bar with lens + mic
+        // Pill glass search bar with lens
         item {
             GlassTextField(
                 value = query,

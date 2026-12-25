@@ -79,11 +79,9 @@ import com.skillcircle.ui.icons.CheckIcon
 import com.skillcircle.ui.icons.ChevronBackIcon
 import com.skillcircle.ui.icons.CloseXIcon
 import com.skillcircle.ui.icons.MoreDotsIcon
-import com.skillcircle.ui.icons.PaperclipIcon
 import com.skillcircle.ui.icons.PlusIcon
 import com.skillcircle.ui.icons.SearchLensIcon
 import com.skillcircle.ui.icons.SendPlaneIcon
-import com.skillcircle.ui.icons.VideoCamIcon
 import kotlinx.coroutines.launch
 
 @Composable
@@ -381,12 +379,6 @@ fun ChatThreadScreen(
                         )
                     }
                 }
-                GlassIconButton(onClick = {
-                    store.showToast("In-app voice calls aren't available yet. Share a meeting link in chat.")
-                }) {
-                    VideoCamIcon(tint = SkillCircleColors.Ink, size = 19.dp)
-                }
-                Spacer(Modifier.width(8.dp))
                 Box {
                     GlassIconButton(onClick = { showMoreMenu = true }) {
                         MoreDotsIcon(tint = SkillCircleColors.Ink, size = 18.dp)

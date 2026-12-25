@@ -378,7 +378,6 @@ class SkillCircleStore {
     var showSettingsDialog by mutableStateOf(false)
     var showHelpDialog by mutableStateOf(false)
     var showPolicyDialog by mutableStateOf(false)
-    var activeCallThreadName by mutableStateOf<String?>(null)
     var rateSheetClass by mutableStateOf<ScheduledClass?>(null)
 
     // Filter state for Search/Swap (#62)
@@ -941,7 +940,6 @@ class SkillCircleStore {
         draftYear = tomorrow.year
         draftSelectedTiming = DEFAULT_DRAFT_TIMING
         draftNote = ""
-        activeCallThreadName = null
         selectedCourseModal = null
         selectedArticleModal = null
         showLanguageDialog = false
