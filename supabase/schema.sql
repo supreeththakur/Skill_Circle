@@ -170,6 +170,118 @@ create trigger on_auth_user_created
     after insert on auth.users
     for each row execute procedure public.handle_new_user();
 
+-- 1b. USER ROLES (Service-role managed; read-only for clients)
+-- Grant admin via SQL / service role only, e.g.:
+--   insert into public.user_roles (user_id, role) values ('<user-uuid>', 'admin') on conflict do nothing;
+create table if not exists public.user_roles (
+    user_id uuid not null references auth.users(id) on delete cascade,
+    role text not null,
+    granted_at timestamptz not null default now(),
+    primary key (user_id, role),
+    constraint user_roles_role_check check (role in ('user', 'admin'))
+);
+
+create index if not exists idx_user_roles_user_id on public.user_roles (user_id);
+
+alter table public.user_roles enable row level security;
+
+drop policy if exists "Users can view own roles" on public.user_roles;
+create policy "Users can view own roles"
+    on public.user_roles for select
+    to authenticated
+    using ((select auth.uid()) = user_id);
+
+revoke all on table public.user_roles from public, anon;
+revoke insert, update, delete, truncate on table public.user_roles from authenticated;
+grant select on table public.user_roles to authenticated;
+
+create or replace function public.enforce_user_roles_write_guard()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if current_user in ('anon', 'authenticated') then
+        raise exception 'User roles can only be modified by the service role';
+    end if;
+    return case when tg_op = 'DELETE' then old else new end;
+end;
+$$;
+
+revoke execute on function public.enforce_user_roles_write_guard() from public, anon, authenticated;
+
+drop trigger if exists trg_user_roles_write_guard on public.user_roles;
+create trigger trg_user_roles_write_guard
+    before insert or update or delete on public.user_roles
+    for each row execute procedure public.enforce_user_roles_write_guard();
+
+-- Trusted role check: evaluates service-role managed public.user_roles or backend JWT app_metadata only.
+-- Never trusts user_metadata, email substrings, or editable profile fields such as occupation.
+create or replace function public.is_current_user_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case
+        when (select auth.uid()) is null then false
+        else (
+            exists (
+                select 1
+                from public.user_roles ur
+                where ur.user_id = (select auth.uid())
+                  and ur.role = 'admin'
+            )
+            or lower(btrim(coalesce((select auth.jwt()) -> 'app_metadata' ->> 'role', ''))) = 'admin'
+            or exists (
+                select 1
+                from jsonb_array_elements_text(
+                    case
+                        when jsonb_typeof((select auth.jwt()) -> 'app_metadata' -> 'roles') = 'array'
+                            then (select auth.jwt()) -> 'app_metadata' -> 'roles'
+                        else '[]'::jsonb
+                    end
+                ) as r(val)
+                where lower(btrim(r.val)) = 'admin'
+            )
+        )
+    end;
+$$;
+
+revoke execute on function public.is_current_user_admin() from public, anon;
+grant execute on function public.is_current_user_admin() to authenticated;
+
+create or replace function public.get_current_user_roles()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_roles text[];
+begin
+    if v_uid is null then
+        return jsonb_build_object('is_admin', false, 'roles', '[]'::jsonb);
+    end if;
+
+    select coalesce(array_agg(distinct ur.role order by ur.role), '{}')
+      into v_roles
+    from public.user_roles ur
+    where ur.user_id = v_uid;
+
+    return jsonb_build_object(
+        'is_admin', public.is_current_user_admin(),
+        'roles', to_jsonb(v_roles)
+    );
+end;
+$$;
+
+revoke execute on function public.get_current_user_roles() from public, anon;
+grant execute on function public.get_current_user_roles() to authenticated;
+
 -- 2. MENTORS CATALOG (Public Read)
 create table if not exists public.mentors (
     id text primary key,

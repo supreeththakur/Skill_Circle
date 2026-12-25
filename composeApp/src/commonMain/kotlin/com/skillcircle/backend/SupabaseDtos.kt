@@ -229,6 +229,19 @@ data class CancelClassRpcResult(
 )
 
 @Serializable
+data class UserRoleRow(
+    @SerialName("user_id") val userId: String,
+    val role: String,
+    @SerialName("granted_at") val grantedAt: String? = null
+)
+
+@Serializable
+data class AdminRoleRpcResult(
+    @SerialName("is_admin") val isAdmin: Boolean = false,
+    val roles: List<String> = emptyList()
+)
+
+@Serializable
 data class CreditRpcResult(
     val applied: Boolean = false,
     val duplicate: Boolean = false,

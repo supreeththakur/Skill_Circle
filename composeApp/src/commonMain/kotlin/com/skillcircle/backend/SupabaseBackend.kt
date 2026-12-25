@@ -1,7 +1,10 @@
 package com.skillcircle.backend
 
+import com.skillcircle.model.extractRolesForUser
 import com.skillcircle.model.isClientAllowedHistoryStatus
+import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.platform.AppStorage
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
@@ -67,7 +70,9 @@ data class RemoteSnapshot(
     val historyLogs: List<HistoryLogRow> = emptyList(),
     val creditLedger: List<CreditLedgerRow> = emptyList(),
     val joinedWorkshopIds: Set<String> = emptySet(),
-    val members: List<MemberDirectoryRow> = emptyList()
+    val members: List<MemberDirectoryRow> = emptyList(),
+    val userRoles: Set<String> = emptySet(),
+    val isBackendAdmin: Boolean = false
 )
 
 private val backendJson = Json {
@@ -315,6 +320,7 @@ class SupabaseBackend {
         val history = fetchHistoryLogs(userId)
         val creditLedger = runCatching { fetchCreditLedger(userId) }.getOrDefault(emptyList())
         val joinedWorkshops = runCatching { fetchJoinedWorkshopIds(userId) }.getOrDefault(emptySet())
+        val (userRoles, isBackendAdmin) = fetchUserRoleStatus(userId)
 
         RemoteSnapshot(
             profile = profile,
@@ -331,8 +337,48 @@ class SupabaseBackend {
             historyLogs = history,
             creditLedger = creditLedger,
             joinedWorkshopIds = joinedWorkshops,
-            members = members
+            members = members,
+            userRoles = userRoles,
+            isBackendAdmin = isBackendAdmin
         )
+    }
+
+    /**
+     * Fetches the authenticated user's authoritative role status from the backend.
+     * Calls `get_current_user_roles()` (which checks `public.user_roles` and server-controlled
+     * JWT `app_metadata`), falls back to reading `public.user_roles` directly, and fails closed
+     * (`false`) on any error. Never reads `user_metadata`, email text, or editable profile fields.
+     */
+    suspend fun fetchUserRoleStatus(userId: String): Pair<Set<String>, Boolean> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptySet<String>() to false
+        val viaRpc = runCatching {
+            c.postgrest.rpc("get_current_user_roles").decodeAs<AdminRoleRpcResult>()
+        }.getOrNull()
+        if (viaRpc != null) {
+            val normalizedRoles = normalizeTrustedRoles(viaRpc.roles)
+            val resolvedAdmin = resolveHasAdminRole(
+                currentUserId = userId,
+                backendRoles = normalizedRoles,
+                rpcIsAdmin = viaRpc.isAdmin
+            )
+            return normalizedRoles to resolvedAdmin
+        }
+
+        val tableRoles = runCatching {
+            c.postgrest["user_roles"].select {
+                filter { eq("user_id", userId) }
+            }.decodeList<UserRoleRow>()
+        }.getOrNull() ?: return emptySet<String>() to false
+
+        val normalizedRoles = extractRolesForUser(
+            currentUserId = userId,
+            roleAssignments = tableRoles.map { it.userId to it.role }
+        )
+        val resolvedAdmin = resolveHasAdminRole(
+            currentUserId = userId,
+            backendRoles = normalizedRoles
+        )
+        return normalizedRoles to resolvedAdmin
     }
 
     suspend fun upsertProfile(row: ProfileRow): Result<Unit> = runCatching {

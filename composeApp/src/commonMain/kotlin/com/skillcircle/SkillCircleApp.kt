@@ -210,6 +210,7 @@ fun SkillCircleApp() {
                 store.selectBottomTab(tab)
             },
             onSelectAdminTab = { idx ->
+                if (!store.isAdmin) return@bindNativeAppleTabCallbacks
                 triggerSelectionHaptic()
                 store.adminSelectedTab = idx.coerceIn(0, 3)
             }

@@ -1,5 +1,6 @@
 package com.skillcircle
 
+import com.skillcircle.backend.AdminRoleRpcResult
 import com.skillcircle.backend.AppStorageSessionManager
 import com.skillcircle.backend.CancelClassRpcResult
 import com.skillcircle.backend.ChatMessageRow
@@ -14,6 +15,7 @@ import com.skillcircle.backend.ScheduledClassRow
 import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.backend.SwapRequestRow
+import com.skillcircle.backend.UserRoleRow
 import com.skillcircle.backend.WorkshopRegistrationRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
@@ -37,6 +39,7 @@ import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.classCompletionIdempotencyKey
 import com.skillcircle.model.evaluateClassCompletionGuard
 import com.skillcircle.model.extractCreditedClassIds
+import com.skillcircle.model.extractRolesForUser
 import com.skillcircle.model.filterActiveScheduledClasses
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
@@ -46,10 +49,12 @@ import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isRestrictedCreditHistoryStatus
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
+import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveChatRecipientId
+import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.model.resolveMessageSenderIsMe
 import com.skillcircle.model.resolveScheduledClassStatus
 import com.skillcircle.model.resolveSwapIsSentByMe
@@ -909,5 +914,73 @@ class SkillCircleTest {
         assertFalse(resolveMessageSenderIsMe(bob, msgFromAlice.senderId, msgFromAlice.userId, msgFromAlice.senderIsMe, false))
         assertFalse(resolveMessageSenderIsMe(alice, msgFromBob.senderId, msgFromBob.userId, msgFromBob.senderIsMe, false))
         assertTrue(resolveMessageSenderIsMe(bob, msgFromBob.senderId, msgFromBob.userId, msgFromBob.senderIsMe, false))
+    }
+
+    @Test
+    fun adminAccessRequiresTrustedBackendRoleAndRejectsNormalAccountOrProfileSpoofing() {
+        val alice = "11111111-1111-1111-1111-111111111111"
+        val bob = "22222222-2222-2222-2222-222222222222"
+
+        // Normal account with admin-like email and editable occupation set to "Admin" gets NO admin access
+        val spoofedProfile = UserProfile(
+            firstName = "Alice",
+            lastName = "Tester",
+            username = "alice_t",
+            email = "admin.alice@skillcircle.app",
+            occupation = "Admin"
+        )
+        assertEquals("Admin", spoofedProfile.occupation)
+        assertTrue(spoofedProfile.email.contains("admin"))
+        assertFalse(resolveHasAdminRole(currentUserId = alice))
+        assertFalse(resolveHasAdminRole(currentUserId = alice, backendRoles = setOf("user")))
+        assertFalse(resolveHasAdminRole(currentUserId = alice, rpcIsAdmin = false))
+        assertFalse(resolveHasAdminRole(currentUserId = alice, appMetadataRole = "user"))
+        assertFalse(resolveHasAdminRole(currentUserId = alice, appMetadataRoles = listOf("user")))
+
+        // Non-exact or unknown role strings are never accepted as admin
+        assertEquals(
+            setOf("user"),
+            normalizeTrustedRoles(listOf("USER", "super_admin", "admin_candidate", "not_admin", "owner", ""))
+        )
+        assertFalse(resolveHasAdminRole(currentUserId = alice, backendRoles = setOf("super_admin", "not_admin")))
+        assertFalse(resolveHasAdminRole(currentUserId = alice, appMetadataRole = "super_admin"))
+        assertFalse(resolveHasAdminRole(currentUserId = alice, appMetadataRoles = listOf("admin_candidate")))
+
+        // Role rows belonging to a different user are ignored
+        val bobAdminRows = listOf(bob to "admin", alice to "user")
+        val aliceRoles = extractRolesForUser(currentUserId = alice, roleAssignments = bobAdminRows)
+        assertEquals(setOf("user"), aliceRoles)
+        assertFalse(resolveHasAdminRole(currentUserId = alice, backendRoles = aliceRoles))
+
+        // Logged-out viewers fail closed even if stale role values are passed
+        assertFalse(resolveHasAdminRole(currentUserId = null, backendRoles = setOf("admin"), rpcIsAdmin = true))
+        assertFalse(resolveHasAdminRole(currentUserId = "   ", backendRoles = setOf("admin"), rpcIsAdmin = true))
+        assertTrue(extractRolesForUser(currentUserId = null, roleAssignments = listOf(alice to "admin")).isEmpty())
+
+        // Trusted backend sources grant admin strictly when exact 'admin' role or server RPC is true
+        val adminRolesForAlice = extractRolesForUser(
+            currentUserId = alice,
+            roleAssignments = listOf(alice to "  ADMIN ", alice to "user")
+        )
+        assertEquals(setOf("admin", "user"), adminRolesForAlice)
+        assertTrue(resolveHasAdminRole(currentUserId = alice, backendRoles = adminRolesForAlice))
+        assertTrue(resolveHasAdminRole(currentUserId = alice, rpcIsAdmin = true))
+        assertTrue(resolveHasAdminRole(currentUserId = alice, appMetadataRole = "admin"))
+        assertTrue(resolveHasAdminRole(currentUserId = alice, appMetadataRoles = listOf("user", "admin")))
+
+        // DTO serialization round-trips cleanly
+        val roleRow = UserRoleRow(userId = alice, role = "admin", grantedAt = "2026-12-25T12:00:00Z")
+        val encodedRoleRow = Json.encodeToString(roleRow)
+        assertTrue(encodedRoleRow.contains("\"user_id\":\"$alice\""))
+        assertTrue(encodedRoleRow.contains("\"role\":\"admin\""))
+        assertEquals(roleRow, tolerantJson.decodeFromString<UserRoleRow>(encodedRoleRow))
+
+        val normalRpc = tolerantJson.decodeFromString<AdminRoleRpcResult>("""{"is_admin":false,"roles":["user"]}""")
+        assertFalse(normalRpc.isAdmin)
+        assertEquals(listOf("user"), normalRpc.roles)
+
+        val adminRpc = tolerantJson.decodeFromString<AdminRoleRpcResult>("""{"is_admin":true,"roles":["admin"]}""")
+        assertTrue(adminRpc.isAdmin)
+        assertEquals(listOf("admin"), adminRpc.roles)
     }
 }

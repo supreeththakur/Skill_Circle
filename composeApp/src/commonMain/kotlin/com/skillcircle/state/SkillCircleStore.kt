@@ -66,8 +66,10 @@ import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
+import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.parseSwapSummary
+import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.model.resolveScheduledClassStatus
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.resolveBottomTabBackStack
@@ -291,11 +293,17 @@ class SkillCircleStore {
     val notifications = mutableStateListOf<UiNotification>()
     val adminReports = mutableStateListOf<AdminReportItem>().apply { addAll(SeedData.defaultAdminReports) }
 
+    var backendRoles by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var backendIsAdmin by mutableStateOf(false)
+        private set
+
     val isAdmin: Boolean
-        get() = currentUserId != null && (
-            userProfile.email.lowercase().contains("admin") ||
-                userProfile.occupation.equals("Admin", ignoreCase = true)
-            )
+        get() = resolveHasAdminRole(
+            currentUserId = currentUserId,
+            backendRoles = backendRoles,
+            rpcIsAdmin = backendIsAdmin
+        )
 
     val unreadNotificationsCount: Int
         get() {
@@ -663,6 +671,9 @@ class SkillCircleStore {
         selectedRecipientThreadIds.clear()
         notifications.clear()
         directoryUsers.clear()
+        backendRoles = emptySet()
+        backendIsAdmin = false
+        adminSelectedTab = 0
         rateSheetClass = null
         updateAppBadgeCount(0)
     }
@@ -1422,7 +1433,14 @@ class SkillCircleStore {
             }
         )
 
-        if (!hasAuthenticatedUser) return
+        if (!hasAuthenticatedUser) {
+            backendRoles = emptySet()
+            backendIsAdmin = false
+            return
+        }
+
+        backendRoles = normalizeTrustedRoles(snapshot.userRoles)
+        backendIsAdmin = snapshot.isBackendAdmin
 
         val remoteProfile = snapshot.profile
         if (remoteProfile != null) {
@@ -1565,6 +1583,10 @@ class SkillCircleStore {
 
     fun navigate(route: AppRoute) {
         isDrawerOpen = false
+        if (route == AppRoute.Admin && !isAdmin) {
+            showToast("Admin access is restricted.")
+            return
+        }
         if (backStack.lastOrNull() != route) {
             navTransitionKind = NavTransitionKind.PUSH
             backStack.add(route)
@@ -1644,6 +1666,9 @@ class SkillCircleStore {
             res.onSuccess { uid ->
                 currentUserId = uid
                 isLoggedIn = true
+                backendRoles = emptySet()
+                backendIsAdmin = false
+                adminSelectedTab = 0
                 lastBackendError = null
                 AppStorage.putBoolean("logged_in", true)
                 AppStorage.putString("cached_uid", uid)
@@ -3279,6 +3304,10 @@ class SkillCircleStore {
     }
 
     fun resolveAdminReport(reportId: String) {
+        if (!isAdmin) {
+            showToast("Admin access is restricted.")
+            return
+        }
         val idx = adminReports.indexOfFirst { it.id == reportId }
         if (idx >= 0) {
             adminReports[idx] = adminReports[idx].copy(resolved = true)

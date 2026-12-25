@@ -302,6 +302,54 @@ data class WorkshopItem(
     val joined: Boolean = false
 )
 
+const val ROLE_USER = "user"
+const val ROLE_ADMIN = "admin"
+
+/**
+ * Normalizes and filters role strings returned from the service-role managed `public.user_roles`
+ * table, accepting only exact canonical role names.
+ */
+fun normalizeTrustedRoles(rawRoles: Collection<String>): Set<String> =
+    rawRoles
+        .map { it.trim().lowercase() }
+        .filter { it == ROLE_USER || it == ROLE_ADMIN }
+        .toSet()
+
+/**
+ * Extracts validated role assignments belonging strictly to [currentUserId].
+ */
+fun extractRolesForUser(
+    currentUserId: String?,
+    roleAssignments: List<Pair<String, String>>
+): Set<String> {
+    if (currentUserId.isNullOrBlank()) return emptySet()
+    return normalizeTrustedRoles(
+        roleAssignments
+            .filter { (uid, _) -> uid == currentUserId }
+            .map { (_, role) -> role }
+    )
+}
+
+/**
+ * Determines whether the authenticated user has admin privileges strictly from trusted
+ * backend-controlled role sources (`public.user_roles`, server RPC, or JWT `app_metadata`).
+ * User-editable profile fields (such as `occupation`), `user_metadata`, and email text
+ * are never accepted.
+ */
+fun resolveHasAdminRole(
+    currentUserId: String?,
+    backendRoles: Set<String> = emptySet(),
+    rpcIsAdmin: Boolean = false,
+    appMetadataRole: String? = null,
+    appMetadataRoles: Collection<String> = emptyList()
+): Boolean {
+    if (currentUserId.isNullOrBlank()) return false
+    if (rpcIsAdmin) return true
+    if (backendRoles.any { it.trim().equals(ROLE_ADMIN, ignoreCase = true) }) return true
+    if (appMetadataRole?.trim()?.equals(ROLE_ADMIN, ignoreCase = true) == true) return true
+    return appMetadataRoles.any { it.trim().equals(ROLE_ADMIN, ignoreCase = true) }
+}
+
 data class AdminReportItem(
     val id: String,
     val initials: String,
