@@ -1090,12 +1090,20 @@ fun PersonalBioScreen(store: SkillCircleStore, fromAccount: Boolean) {
 @Composable
 fun UploadPicturesScreen(store: SkillCircleStore, fromAccount: Boolean) {
     val profile = store.userProfile
-    val launcher = rememberPhotoPicker { bmp, rawBytes, _ ->
-        if (bmp != null) {
-            store.setPrimaryCustomPhoto(bmp, -1, rawBytes)
-            store.showToast("Profile picture selected!")
+    val launcher = rememberPhotoPicker(
+        onImagePicked = { bmp, rawBytes, _ ->
+            if (bmp == null || rawBytes == null) {
+                store.showToast("Could not load selected image. Please try another photo.")
+                return@rememberPhotoPicker
+            }
+            if (store.setPrimaryCustomPhoto(bmp, -1, rawBytes)) {
+                store.showToast("Profile picture selected!")
+            }
+        },
+        onError = { message ->
+            store.showToast(message)
         }
-    }
+    )
 
     Column(
         modifier = Modifier

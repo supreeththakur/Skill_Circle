@@ -9,17 +9,40 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import com.skillcircle.model.AVATAR_INITIAL_JPEG_QUALITY
+import com.skillcircle.model.MAX_AVATAR_DIMENSION_PX
+import com.skillcircle.model.MAX_AVATAR_SOURCE_BYTES
+import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
+import com.skillcircle.model.calculateAvatarSampleSize
+import com.skillcircle.model.calculateAvatarTargetDimensions
+import com.skillcircle.model.isAllowedAvatarSourceMimeType
+import com.skillcircle.model.validateAvatarSourceSize
+import com.skillcircle.model.validateAvatarUploadBytes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -279,22 +302,286 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
     BackHandler(enabled = enabled, onBack = onBack)
 }
 
+private sealed interface DecodedAvatarResult {
+    data class Success(val bitmap: ImageBitmap, val jpegBytes: ByteArray, val label: String) : DecodedAvatarResult
+    data class Error(val message: String) : DecodedAvatarResult
+}
+
+private class BoundedInputStream(
+    delegate: InputStream,
+    private val maxBytes: Long
+) : FilterInputStream(delegate) {
+    private var bytesRead: Long = 0L
+    var exceeded: Boolean = false
+        private set
+
+    override fun read(): Int {
+        val value = super.read()
+        if (value != -1) {
+            bytesRead += 1L
+            checkLimit()
+        }
+        return value
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val count = super.read(b, off, len)
+        if (count > 0) {
+            bytesRead += count.toLong()
+            checkLimit()
+        }
+        return count
+    }
+
+    private fun checkLimit() {
+        if (bytesRead > maxBytes) {
+            exceeded = true
+            throw IOException("Image exceeds maximum allowed size")
+        }
+    }
+}
+
+private fun queryUriSizeBytes(context: Context, uri: Uri): Long? {
+    val afdSize = runCatching {
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+    }.getOrNull()
+    if (afdSize != null && afdSize >= 0L) return afdSize
+
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()?.takeIf { it >= 0L }
+}
+
+private fun readExifOrientation(context: Context, uri: Uri): Int = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { stream ->
+        BoundedInputStream(stream, MAX_AVATAR_SOURCE_BYTES.toLong()).use { bounded ->
+            ExifInterface(bounded).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }
+    } ?: ExifInterface.ORIENTATION_NORMAL
+}.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+            matrix.setRotate(180f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(-90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+        else -> return bitmap
+    }
+    return runCatching {
+        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }.getOrDefault(bitmap)
+}
+
+private fun processAvatarUri(context: Context, uri: Uri): DecodedAvatarResult {
+    val maxSourceBytes = MAX_AVATAR_SOURCE_BYTES.toLong()
+    val reportedMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+    if (reportedMime != null && !isAllowedAvatarSourceMimeType(reportedMime)) {
+        return DecodedAvatarResult.Error("Please choose a JPEG, PNG, WebP, or HEIC image.")
+    }
+
+    val reportedSize = queryUriSizeBytes(context, uri)
+    if (reportedSize != null) {
+        validateAvatarSourceSize(reportedSize)?.let { message ->
+            return DecodedAvatarResult.Error(message)
+        }
+    }
+
+    // Pass 1: decode image bounds only (no full pixel allocation).
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    var boundsExceeded = false
+    val boundsStreamOpened = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { rawStream ->
+            val bounded = BoundedInputStream(rawStream, maxSourceBytes)
+            try {
+                BitmapFactory.decodeStream(bounded, null, boundsOpts)
+            } finally {
+                boundsExceeded = bounded.exceeded
+            }
+            true
+        } ?: false
+    }.getOrDefault(false)
+
+    if (boundsExceeded) {
+        return DecodedAvatarResult.Error(
+            "Image is too large (max ${MAX_AVATAR_SOURCE_BYTES / (1024 * 1024)} MB). Please choose a smaller photo."
+        )
+    }
+    if (!boundsStreamOpened) {
+        return DecodedAvatarResult.Error("Could not open the selected file. Please try another photo.")
+    }
+    if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0 ||
+        !isAllowedAvatarSourceMimeType(boundsOpts.outMimeType)
+    ) {
+        return DecodedAvatarResult.Error("Selected file is not a supported image.")
+    }
+
+    // Pass 2: decode downsampled bitmap with retry on OutOfMemoryError.
+    var sampleSize = calculateAvatarSampleSize(
+        width = boundsOpts.outWidth,
+        height = boundsOpts.outHeight,
+        maxDimensionPx = MAX_AVATAR_DIMENSION_PX
+    )
+    var decoded: Bitmap? = null
+    for (attempt in 0..1) {
+        var decodeExceeded = false
+        try {
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            decoded = context.contentResolver.openInputStream(uri)?.use { rawStream ->
+                val bounded = BoundedInputStream(rawStream, maxSourceBytes)
+                try {
+                    BitmapFactory.decodeStream(bounded, null, opts)
+                } finally {
+                    decodeExceeded = bounded.exceeded
+                }
+            }
+            if (decodeExceeded) {
+                decoded?.recycle()
+                return DecodedAvatarResult.Error(
+                    "Image is too large (max ${MAX_AVATAR_SOURCE_BYTES / (1024 * 1024)} MB). Please choose a smaller photo."
+                )
+            }
+            break
+        } catch (_: OutOfMemoryError) {
+            decoded?.recycle()
+            decoded = null
+            if (attempt == 1) {
+                return DecodedAvatarResult.Error(
+                    "Image is too large to process on this device. Please choose a smaller photo."
+                )
+            }
+            sampleSize *= 2
+        } catch (_: IOException) {
+            decoded?.recycle()
+            decoded = null
+            if (decodeExceeded) {
+                return DecodedAvatarResult.Error(
+                    "Image is too large (max ${MAX_AVATAR_SOURCE_BYTES / (1024 * 1024)} MB). Please choose a smaller photo."
+                )
+            }
+            return DecodedAvatarResult.Error("Could not read the selected image. Please try another photo.")
+        }
+    }
+
+    val initialBitmap = decoded
+        ?: return DecodedAvatarResult.Error("Selected file could not be decoded as an image.")
+
+    // Scale to maximum profile size before rotating to minimize peak memory.
+    val (targetW, targetH) = calculateAvatarTargetDimensions(
+        width = initialBitmap.width,
+        height = initialBitmap.height,
+        maxDimensionPx = MAX_AVATAR_DIMENSION_PX
+    )
+    if (targetW <= 0 || targetH <= 0) {
+        initialBitmap.recycle()
+        return DecodedAvatarResult.Error("Selected image has invalid dimensions.")
+    }
+
+    val scaledBitmap = if (targetW != initialBitmap.width || targetH != initialBitmap.height) {
+        try {
+            Bitmap.createScaledBitmap(initialBitmap, targetW, targetH, true)
+        } catch (_: OutOfMemoryError) {
+            initialBitmap.recycle()
+            return DecodedAvatarResult.Error(
+                "Image is too large to resize on this device. Please choose a smaller photo."
+            )
+        }
+    } else {
+        initialBitmap
+    }
+    if (scaledBitmap !== initialBitmap) {
+        initialBitmap.recycle()
+    }
+
+    val orientation = readExifOrientation(context, uri)
+    val finalBitmap = applyExifOrientation(scaledBitmap, orientation)
+    if (finalBitmap !== scaledBitmap) {
+        scaledBitmap.recycle()
+    }
+
+    // Compress to JPEG, stepping down quality if needed to fit upload limit.
+    val qualities = intArrayOf(AVATAR_INITIAL_JPEG_QUALITY, 72, 60, 45)
+    var compressedBytes: ByteArray? = null
+    for (quality in qualities) {
+        val out = ByteArrayOutputStream()
+        val ok = finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        if (!ok) continue
+        val candidate = out.toByteArray()
+        compressedBytes = candidate
+        if (candidate.size <= MAX_AVATAR_UPLOAD_BYTES) {
+            break
+        }
+    }
+
+    val jpegBytes = compressedBytes
+    if (jpegBytes == null) {
+        finalBitmap.recycle()
+        return DecodedAvatarResult.Error("Could not compress selected image.")
+    }
+    validateAvatarUploadBytes(jpegBytes)?.let { message ->
+        finalBitmap.recycle()
+        return DecodedAvatarResult.Error(message)
+    }
+
+    return DecodedAvatarResult.Success(
+        bitmap = finalBitmap.asImageBitmap(),
+        jpegBytes = jpegBytes,
+        label = "avatar.jpg"
+    )
+}
+
 @Composable
-actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit {
+actual fun rememberPhotoPicker(
+    onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit,
+    onError: (String) -> Unit
+): () -> Unit {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentOnImagePicked by rememberUpdatedState(onImagePicked)
+    val currentOnError by rememberUpdatedState(onError)
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            val rawBytes = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }.getOrNull()
-            val bitmap = rawBytes?.let { bytes ->
-                runCatching {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }.getOrNull()
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    processAvatarUri(context.applicationContext, uri)
+                }
+                when (result) {
+                    is DecodedAvatarResult.Success -> {
+                        currentOnImagePicked(result.bitmap, result.jpegBytes, result.label)
+                    }
+                    is DecodedAvatarResult.Error -> {
+                        currentOnError(result.message)
+                    }
+                }
             }
-            onImagePicked(bitmap, rawBytes, uri.toString())
         }
     }
     return {

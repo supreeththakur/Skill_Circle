@@ -4,6 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import com.skillcircle.model.AVATAR_INITIAL_JPEG_QUALITY
+import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
+import com.skillcircle.model.validateAvatarUploadBytes
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
@@ -153,7 +156,8 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
 }
 
 private class IosPhotoPickerDelegate(
-    private val onResult: (ImageBitmap?, ByteArray?, String) -> Unit
+    private val onResult: (ImageBitmap?, ByteArray?, String) -> Unit,
+    private val onError: (String) -> Unit
 ) : NSObject(), UIImagePickerControllerDelegateProtocol, UINavigationControllerDelegateProtocol {
     override fun imagePickerController(
         picker: UIImagePickerController,
@@ -161,11 +165,19 @@ private class IosPhotoPickerDelegate(
     ) {
         val uiImage = didFinishPickingMediaWithInfo[UIImagePickerControllerOriginalImage] as? UIImage
         val bytes = uiImage?.toJpegBytes()
-        val bitmap = bytes?.let {
-            runCatching { SkiaImage.makeFromEncoded(it).toComposeImageBitmap() }.getOrNull()
+        val validationError = bytes?.let { validateAvatarUploadBytes(it) }
+        val bitmap = if (bytes != null && validationError == null) {
+            runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+        } else {
+            null
         }
         picker.dismissViewControllerAnimated(true) {
-            onResult(bitmap, bytes, "photo_picked")
+            when {
+                bytes == null -> onError("Selected file could not be read as an image.")
+                validationError != null -> onError(validationError)
+                bitmap == null -> onError("Selected file could not be decoded as an image.")
+                else -> onResult(bitmap, bytes, "avatar.jpg")
+            }
         }
     }
 
@@ -176,20 +188,29 @@ private class IosPhotoPickerDelegate(
 
 @OptIn(ExperimentalForeignApi::class)
 private fun UIImage.toJpegBytes(): ByteArray? {
-    val jpegData: NSData = UIImageJPEGRepresentation(this, 0.85) ?: return null
-    val bytes = ByteArray(jpegData.length.toInt())
-    if (bytes.isNotEmpty()) {
-        bytes.usePinned { pinned ->
-            jpegData.getBytes(pinned.addressOf(0), jpegData.length)
+    val qualities = doubleArrayOf(AVATAR_INITIAL_JPEG_QUALITY / 100.0, 0.72, 0.60, 0.45)
+    var lastBytes: ByteArray? = null
+    for (quality in qualities) {
+        val jpegData: NSData = UIImageJPEGRepresentation(this, quality) ?: continue
+        val bytes = ByteArray(jpegData.length.toInt())
+        if (bytes.isNotEmpty()) {
+            bytes.usePinned { pinned ->
+                jpegData.getBytes(pinned.addressOf(0), jpegData.length)
+            }
         }
+        lastBytes = bytes
+        if (bytes.size <= MAX_AVATAR_UPLOAD_BYTES) break
     }
-    return bytes
+    return lastBytes
 }
 
 private var activePickerDelegate: IosPhotoPickerDelegate? = null
 
 @Composable
-actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit {
+actual fun rememberPhotoPicker(
+    onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit,
+    onError: (String) -> Unit
+): () -> Unit {
     return remember {
         {
             var rootController: UIViewController? =
@@ -208,10 +229,16 @@ actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String)
                     sourceType =
                         UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary
                 }
-                val delegate = IosPhotoPickerDelegate { bmp, rawBytes, tag ->
-                    activePickerDelegate = null
-                    onImagePicked(bmp, rawBytes, tag)
-                }
+                val delegate = IosPhotoPickerDelegate(
+                    onResult = { bmp, rawBytes, tag ->
+                        activePickerDelegate = null
+                        onImagePicked(bmp, rawBytes, tag)
+                    },
+                    onError = { message ->
+                        activePickerDelegate = null
+                        onError(message)
+                    }
+                )
                 activePickerDelegate = delegate
                 picker.delegate = delegate
                 rootController.presentViewController(picker, animated = true, completion = null)

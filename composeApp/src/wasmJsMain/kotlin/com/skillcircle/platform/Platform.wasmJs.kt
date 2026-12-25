@@ -3,6 +3,8 @@ package com.skillcircle.platform
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
+import com.skillcircle.model.validateAvatarUploadBytes
 import kotlinx.browser.window
 import org.jetbrains.skia.Image as SkiaImage
 import kotlin.io.encoding.Base64
@@ -56,14 +58,27 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
 }
 
 @OptIn(ExperimentalWasmJsInterop::class)
-private fun jsTriggerPhotoPicker(onBase64: (String) -> Unit): Unit = js(
+private fun jsTriggerPhotoPicker(
+    maxBytes: Int,
+    onBase64: (String) -> Unit,
+    onError: (String) -> Unit
+): Unit = js(
     """{
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = 'image/*';
+        input.accept = 'image/jpeg,image/png,image/webp';
         input.onchange = () => {
             const file = input.files && input.files[0];
             if (!file) return;
+            const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+            if (file.type && !allowed.includes(file.type.toLowerCase())) {
+                onError('Only JPEG, PNG, and WebP profile images are allowed.');
+                return;
+            }
+            if (file.size > maxBytes) {
+                onError('Profile image must be 2 MB or smaller.');
+                return;
+            }
             const reader = new FileReader();
             reader.onload = () => {
                 const res = reader.result;
@@ -106,15 +121,38 @@ private fun jsNextSundayMidnightMs(): Double = js(
 
 @OptIn(ExperimentalEncodingApi::class)
 @Composable
-actual fun rememberPhotoPicker(onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit): () -> Unit {
+actual fun rememberPhotoPicker(
+    onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit,
+    onError: (String) -> Unit
+): () -> Unit {
     return {
-        jsTriggerPhotoPicker { b64 ->
-            val rawBytes = runCatching { Base64.decode(b64) }.getOrNull()
-            val bitmap = rawBytes?.let { bytes ->
-                runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
-            }
-            onImagePicked(bitmap, rawBytes, "web_photo")
-        }
+        jsTriggerPhotoPicker(
+            maxBytes = MAX_AVATAR_UPLOAD_BYTES,
+            onBase64 = { b64 ->
+                val maxBase64Length = ((MAX_AVATAR_UPLOAD_BYTES + 2) / 3) * 4 + 16
+                if (b64.length > maxBase64Length) {
+                    onError("Profile image must be ${MAX_AVATAR_UPLOAD_BYTES / (1024 * 1024)} MB or smaller.")
+                    return@jsTriggerPhotoPicker
+                }
+                val rawBytes = runCatching { Base64.decode(b64) }.getOrNull()
+                if (rawBytes == null) {
+                    onError("Selected file could not be read as an image.")
+                    return@jsTriggerPhotoPicker
+                }
+                val validationError = validateAvatarUploadBytes(rawBytes)
+                if (validationError != null) {
+                    onError(validationError)
+                    return@jsTriggerPhotoPicker
+                }
+                val bitmap = runCatching { SkiaImage.makeFromEncoded(rawBytes).toComposeImageBitmap() }.getOrNull()
+                if (bitmap == null) {
+                    onError("Selected file could not be decoded as an image.")
+                    return@jsTriggerPhotoPicker
+                }
+                onImagePicked(bitmap, rawBytes, "web_photo")
+            },
+            onError = onError
+        )
     }
 }
 

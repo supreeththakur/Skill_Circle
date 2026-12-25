@@ -98,6 +98,7 @@ import com.skillcircle.model.resolveThreadPartnerId
 import com.skillcircle.model.resolveThreadUnreadForUser
 import com.skillcircle.model.sanitizePublicCopy
 import com.skillcircle.model.shouldNotifyIncomingSwap
+import com.skillcircle.model.validateAvatarUploadBytes
 import com.skillcircle.model.shouldNotifySwapStatusUpdate
 import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.cancelSystemNotificationForSwaps
@@ -2158,7 +2159,14 @@ class SkillCircleStore {
         syncProfileToBackend()
     }
 
-    fun setPrimaryCustomPhoto(bitmap: ImageBitmap?, presetIndex: Int, rawBytes: ByteArray? = null) {
+    fun setPrimaryCustomPhoto(bitmap: ImageBitmap?, presetIndex: Int, rawBytes: ByteArray? = null): Boolean {
+        if (rawBytes != null) {
+            val validationError = validateAvatarUploadBytes(rawBytes)
+            if (validationError != null) {
+                showToast(validationError)
+                return false
+            }
+        }
         primaryPhotoBytes = rawBytes
         updateProfile {
             copy(
@@ -2166,7 +2174,7 @@ class SkillCircleStore {
                 primaryPhotoPresetIndex = presetIndex
             )
         }
-        val uid = currentUserId ?: return
+        val uid = currentUserId ?: return true
         if (rawBytes != null) {
             backendScope.launch {
                 supabase.uploadAvatar(uid, 1, rawBytes)
@@ -2177,9 +2185,17 @@ class SkillCircleStore {
                     .onFailure { reportBackendError("Avatar upload", it) }
             }
         }
+        return true
     }
 
-    fun setSecondaryCustomPhoto(bitmap: ImageBitmap?, presetIndex: Int, rawBytes: ByteArray? = null) {
+    fun setSecondaryCustomPhoto(bitmap: ImageBitmap?, presetIndex: Int, rawBytes: ByteArray? = null): Boolean {
+        if (rawBytes != null) {
+            val validationError = validateAvatarUploadBytes(rawBytes)
+            if (validationError != null) {
+                showToast(validationError)
+                return false
+            }
+        }
         secondaryPhotoBytes = rawBytes
         updateProfile {
             copy(
@@ -2187,7 +2203,7 @@ class SkillCircleStore {
                 secondaryPhotoPresetIndex = presetIndex
             )
         }
-        val uid = currentUserId ?: return
+        val uid = currentUserId ?: return true
         if (rawBytes != null) {
             backendScope.launch {
                 supabase.uploadAvatar(uid, 2, rawBytes)
@@ -2198,6 +2214,7 @@ class SkillCircleStore {
                     .onFailure { reportBackendError("Avatar upload", it) }
             }
         }
+        return true
     }
 
     private fun requireSignedInUser(): String? {

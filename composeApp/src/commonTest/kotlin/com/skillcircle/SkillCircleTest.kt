@@ -27,7 +27,19 @@ import com.skillcircle.backend.UserRoleRow
 import com.skillcircle.backend.WorkshopRegistrationRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.AvatarImageFormat
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.MAX_AVATAR_DIMENSION_PX
+import com.skillcircle.model.MAX_AVATAR_SOURCE_BYTES
+import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
+import com.skillcircle.model.avatarStoragePath
+import com.skillcircle.model.calculateAvatarSampleSize
+import com.skillcircle.model.calculateAvatarTargetDimensions
+import com.skillcircle.model.detectAvatarImageFormat
+import com.skillcircle.model.isAllowedAvatarSourceMimeType
+import com.skillcircle.model.requireValidAvatarUpload
+import com.skillcircle.model.validateAvatarSourceSize
+import com.skillcircle.model.validateAvatarUploadBytes
 import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ClassCompletionGuard
 import com.skillcircle.model.CreditEntryType
@@ -1741,5 +1753,123 @@ class SkillCircleTest {
             assertTrue(blankResult.isFailure)
             assertTrue(blankResult.exceptionOrNull() is IllegalArgumentException)
         }
+    }
+
+    @Test
+    fun avatarImageValidationRejectsOversizedAndNonImageFiles() {
+        val jpegHeader = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10)
+        val pngHeader = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D
+        )
+        val webpHeader = "RIFF1234WEBP".encodeToByteArray()
+
+        // Valid format detection & storage paths use matching extension
+        assertEquals(AvatarImageFormat.JPEG, detectAvatarImageFormat(jpegHeader))
+        assertEquals(AvatarImageFormat.PNG, detectAvatarImageFormat(pngHeader))
+        assertEquals(AvatarImageFormat.WEBP, detectAvatarImageFormat(webpHeader))
+        assertEquals("uid-1/avatar_1.jpg", avatarStoragePath("uid-1", 1, AvatarImageFormat.JPEG))
+        assertEquals("uid-1/avatar_1.png", avatarStoragePath("uid-1", 1, AvatarImageFormat.PNG))
+        assertEquals("uid-1/avatar_2.webp", avatarStoragePath("uid-1", 2, AvatarImageFormat.WEBP))
+
+        // Allowed source MIME types exclude SVG, PDF, HTML, and non-images
+        assertTrue(isAllowedAvatarSourceMimeType("image/jpeg"))
+        assertTrue(isAllowedAvatarSourceMimeType("image/JPG"))
+        assertTrue(isAllowedAvatarSourceMimeType("image/png; charset=binary"))
+        assertTrue(isAllowedAvatarSourceMimeType("image/webp"))
+        assertTrue(isAllowedAvatarSourceMimeType("image/heic"))
+        assertFalse(isAllowedAvatarSourceMimeType("image/svg+xml"))
+        assertFalse(isAllowedAvatarSourceMimeType("application/pdf"))
+        assertFalse(isAllowedAvatarSourceMimeType("text/plain"))
+        assertFalse(isAllowedAvatarSourceMimeType(null))
+
+        // Valid upload bytes pass
+        assertNull(validateAvatarUploadBytes(jpegHeader))
+        assertNull(validateAvatarUploadBytes(pngHeader))
+        assertNull(validateAvatarUploadBytes(webpHeader))
+        assertEquals(AvatarImageFormat.PNG, requireValidAvatarUpload(pngHeader))
+
+        // Non-image content (plain text, HTML, SVG, PDF, empty) rejected
+        val nonImages = listOf(
+            ByteArray(0),
+            "not an image".encodeToByteArray(),
+            "<svg xmlns='http://www.w3.org/2000/svg'></svg>".encodeToByteArray(),
+            "<html><body>hi</body></html>".encodeToByteArray(),
+            "%PDF-1.7 fake".encodeToByteArray(),
+            "GIF89a".encodeToByteArray()
+        )
+        nonImages.forEach { payload ->
+            assertNull(detectAvatarImageFormat(payload))
+            assertTrue(validateAvatarUploadBytes(payload) != null)
+        }
+
+        // Source and upload size limits enforced
+        assertTrue(validateAvatarSourceSize(0L) != null)
+        assertNull(validateAvatarSourceSize(MAX_AVATAR_SOURCE_BYTES.toLong()))
+        assertTrue(validateAvatarSourceSize(MAX_AVATAR_SOURCE_BYTES.toLong() + 1L) != null)
+
+        val oversizedJpeg = ByteArray(MAX_AVATAR_UPLOAD_BYTES + 1).apply {
+            this[0] = 0xFF.toByte()
+            this[1] = 0xD8.toByte()
+            this[2] = 0xFF.toByte()
+        }
+        assertTrue(validateAvatarUploadBytes(oversizedJpeg)?.contains("2 MB") == true)
+
+        // Direct uploadAvatar calls fail closed before network access on invalid/oversized payloads
+        val backend = SupabaseBackend()
+        runBlocking {
+            val emptyRes = backend.uploadAvatar("uid-1", 1, ByteArray(0))
+            assertTrue(emptyRes.isFailure)
+            assertTrue(emptyRes.exceptionOrNull() is IllegalArgumentException)
+
+            val nonImgRes = backend.uploadAvatar("uid-1", 1, "%PDF-1.7 fake".encodeToByteArray())
+            assertTrue(nonImgRes.isFailure)
+            assertTrue(nonImgRes.exceptionOrNull() is IllegalArgumentException)
+
+            val oversizedRes = backend.uploadAvatar("uid-1", 1, oversizedJpeg)
+            assertTrue(oversizedRes.isFailure)
+            assertTrue(oversizedRes.exceptionOrNull() is IllegalArgumentException)
+
+            val badSlotRes = backend.uploadAvatar("uid-1", 3, jpegHeader)
+            assertTrue(badSlotRes.isFailure)
+            assertTrue(badSlotRes.exceptionOrNull() is IllegalArgumentException)
+
+            val blankUidRes = backend.uploadAvatar("   ", 1, jpegHeader)
+            assertTrue(blankUidRes.isFailure)
+            assertTrue(blankUidRes.exceptionOrNull() is IllegalArgumentException)
+        }
+    }
+
+    @Test
+    fun avatarDownsamplingHandlesVeryLargeImagesWithoutCrash() {
+        val veryLargeCases = listOf(
+            12_000 to 12_000,
+            20_000 to 15_000,
+            65_536 to 65_536,
+            10_000 to 500,
+            500 to 10_000,
+            4_000 to 3_000
+        )
+        veryLargeCases.forEach { (w, h) ->
+            val sampleSize = calculateAvatarSampleSize(w, h, MAX_AVATAR_DIMENSION_PX)
+            assertTrue(sampleSize >= 1 && (sampleSize and (sampleSize - 1)) == 0, "Expected power-of-2 sampleSize, got $sampleSize")
+            assertTrue(
+                maxOf(w / sampleSize, h / sampleSize) <= MAX_AVATAR_DIMENSION_PX * 2,
+                "Decoded size for ${w}x${h} with sampleSize=$sampleSize should be bounded"
+            )
+            val (targetW, targetH) = calculateAvatarTargetDimensions(w, h, MAX_AVATAR_DIMENSION_PX)
+            assertTrue(targetW in 1..MAX_AVATAR_DIMENSION_PX)
+            assertTrue(targetH in 1..MAX_AVATAR_DIMENSION_PX)
+            assertEquals(MAX_AVATAR_DIMENSION_PX, maxOf(targetW, targetH))
+        }
+
+        // Smaller images are never upscaled
+        assertEquals(1, calculateAvatarSampleSize(512, 384, MAX_AVATAR_DIMENSION_PX))
+        assertEquals(512 to 384, calculateAvatarTargetDimensions(512, 384, MAX_AVATAR_DIMENSION_PX))
+        assertEquals(1024 to 1024, calculateAvatarTargetDimensions(1024, 1024, MAX_AVATAR_DIMENSION_PX))
+
+        // Invalid dimensions handled safely without crash
+        assertEquals(1, calculateAvatarSampleSize(0, -10))
+        assertEquals(0 to 0, calculateAvatarTargetDimensions(0, -10))
     }
 }

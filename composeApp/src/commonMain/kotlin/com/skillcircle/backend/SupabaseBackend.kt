@@ -1,6 +1,8 @@
 package com.skillcircle.backend
 
+import com.skillcircle.model.AvatarImageFormat
 import com.skillcircle.model.SessionVerificationResult
+import com.skillcircle.model.avatarStoragePath
 import com.skillcircle.model.extractRolesForUser
 import com.skillcircle.model.isAuthRejectionMessage
 import com.skillcircle.model.isAuthRejectionStatusCode
@@ -8,8 +10,10 @@ import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.requireValidAvatarUpload
 import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.platform.AppStorage
+import io.ktor.http.ContentType
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.SessionManager
@@ -588,10 +592,20 @@ class SupabaseBackend {
     }
 
     suspend fun uploadAvatar(userId: String, slot: Int, bytes: ByteArray): Result<String> = runCatching {
+        val cleanUserId = userId.trim()
+        require(cleanUserId.isNotEmpty()) { "Missing user ID for avatar upload." }
+        require(slot in 1..2) { "Invalid avatar slot." }
+        val format = requireValidAvatarUpload(bytes)
         val c = ensureClient()
-        val path = "$userId/avatar_$slot.jpg"
+        val path = avatarStoragePath(cleanUserId, slot, format)
+        val mimeContentType = when (format) {
+            AvatarImageFormat.JPEG -> ContentType.Image.JPEG
+            AvatarImageFormat.PNG -> ContentType.Image.PNG
+            AvatarImageFormat.WEBP -> ContentType("image", "webp")
+        }
         c.storage.from("avatars").upload(path, bytes) {
             upsert = true
+            contentType = mimeContentType
         }
         c.storage.from("avatars").publicUrl(path)
     }

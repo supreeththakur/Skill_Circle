@@ -1156,3 +1156,126 @@ fun calculateWeeklyRolloutStatus(
         progressFraction = progress
     )
 }
+
+const val MAX_AVATAR_DIMENSION_PX = 1024
+const val MAX_AVATAR_SOURCE_BYTES = 15 * 1024 * 1024 // 15 MB raw input cap
+const val MAX_AVATAR_UPLOAD_BYTES = 2 * 1024 * 1024 // 2 MB final uploaded file cap
+const val AVATAR_INITIAL_JPEG_QUALITY = 85
+
+val ALLOWED_AVATAR_UPLOAD_MIME_TYPES: Set<String> = setOf(
+    "image/jpeg",
+    "image/png",
+    "image/webp"
+)
+
+val ALLOWED_AVATAR_SOURCE_MIME_TYPES: Set<String> = setOf(
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "image/heif",
+    "image/heic"
+)
+
+enum class AvatarImageFormat(val mimeType: String, val extension: String) {
+    JPEG("image/jpeg", "jpg"),
+    PNG("image/png", "png"),
+    WEBP("image/webp", "webp")
+}
+
+fun isAllowedAvatarSourceMimeType(mimeType: String?): Boolean {
+    val normalized = mimeType?.trim()?.lowercase()?.substringBefore(';')?.trim().orEmpty()
+    return normalized in ALLOWED_AVATAR_SOURCE_MIME_TYPES
+}
+
+fun detectAvatarImageFormat(bytes: ByteArray): AvatarImageFormat? {
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() &&
+        bytes[1] == 0xD8.toByte() &&
+        bytes[2] == 0xFF.toByte()
+    ) {
+        return AvatarImageFormat.JPEG
+    }
+    if (bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() &&
+        bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() &&
+        bytes[3] == 0x47.toByte() &&
+        bytes[4] == 0x0D.toByte() &&
+        bytes[5] == 0x0A.toByte() &&
+        bytes[6] == 0x1A.toByte() &&
+        bytes[7] == 0x0A.toByte()
+    ) {
+        return AvatarImageFormat.PNG
+    }
+    if (bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() &&
+        bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() &&
+        bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() &&
+        bytes[9] == 'E'.code.toByte() &&
+        bytes[10] == 'B'.code.toByte() &&
+        bytes[11] == 'P'.code.toByte()
+    ) {
+        return AvatarImageFormat.WEBP
+    }
+    return null
+}
+
+fun validateAvatarSourceSize(sizeBytes: Long): String? = when {
+    sizeBytes <= 0L -> "Selected file is empty."
+    sizeBytes > MAX_AVATAR_SOURCE_BYTES.toLong() ->
+        "Image is too large (max ${MAX_AVATAR_SOURCE_BYTES / (1024 * 1024)} MB). Please choose a smaller photo."
+    else -> null
+}
+
+fun validateAvatarUploadBytes(bytes: ByteArray): String? {
+    if (bytes.isEmpty()) return "Selected image is empty."
+    if (bytes.size > MAX_AVATAR_UPLOAD_BYTES) {
+        return "Profile image must be ${MAX_AVATAR_UPLOAD_BYTES / (1024 * 1024)} MB or smaller."
+    }
+    if (detectAvatarImageFormat(bytes) == null) {
+        return "Only JPEG, PNG, and WebP profile images are allowed."
+    }
+    return null
+}
+
+fun requireValidAvatarUpload(bytes: ByteArray): AvatarImageFormat {
+    validateAvatarUploadBytes(bytes)?.let { message ->
+        throw IllegalArgumentException(message)
+    }
+    return detectAvatarImageFormat(bytes)
+        ?: throw IllegalArgumentException("Only JPEG, PNG, and WebP profile images are allowed.")
+}
+
+fun avatarStoragePath(userId: String, slot: Int, format: AvatarImageFormat): String =
+    "${userId.trim()}/avatar_$slot.${format.extension}"
+
+fun calculateAvatarSampleSize(
+    width: Int,
+    height: Int,
+    maxDimensionPx: Int = MAX_AVATAR_DIMENSION_PX
+): Int {
+    if (width <= 0 || height <= 0 || maxDimensionPx <= 0) return 1
+    var sampleSize = 1
+    val maxSide = maxOf(width, height)
+    while ((maxSide / sampleSize) > maxDimensionPx * 2 && sampleSize < (1 shl 29)) {
+        sampleSize *= 2
+    }
+    return sampleSize
+}
+
+fun calculateAvatarTargetDimensions(
+    width: Int,
+    height: Int,
+    maxDimensionPx: Int = MAX_AVATAR_DIMENSION_PX
+): Pair<Int, Int> {
+    if (width <= 0 || height <= 0 || maxDimensionPx <= 0) return 0 to 0
+    val maxSide = maxOf(width, height)
+    if (maxSide <= maxDimensionPx) return width to height
+    val scale = maxDimensionPx.toDouble() / maxSide.toDouble()
+    val targetW = (width * scale).toInt().coerceIn(1, maxDimensionPx)
+    val targetH = (height * scale).toInt().coerceIn(1, maxDimensionPx)
+    return targetW to targetH
+}
