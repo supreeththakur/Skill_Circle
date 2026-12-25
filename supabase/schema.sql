@@ -1374,6 +1374,7 @@ create table if not exists public.scheduled_classes (
     month_name text not null,
     day_of_month int not null,
     year int not null,
+    class_date date,
     timing_label text not null,
     total_days int not null default 30,
     gap_days int not null default 1,
@@ -1386,9 +1387,58 @@ create table if not exists public.scheduled_classes (
 );
 
 alter table public.scheduled_classes add column if not exists partner_id uuid references auth.users(id) on delete set null;
+alter table public.scheduled_classes add column if not exists class_date date;
 alter table public.scheduled_classes add column if not exists status text not null default 'scheduled';
 alter table public.scheduled_classes add column if not exists completed_at timestamptz;
 alter table public.scheduled_classes add column if not exists source_invite_message_id text references public.chat_messages(id) on delete set null;
+
+-- Helper: derive a real Gregorian date from (year, month_name, day_of_month) safely
+create or replace function public.parse_scheduled_class_date(
+    p_year int,
+    p_month_name text,
+    p_day int
+)
+returns date
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+    v_month int;
+    v_clean text := lower(btrim(coalesce(p_month_name, '')));
+begin
+    if p_year is null or p_year < 1900 or p_year > 2200 or p_day is null or p_day < 1 or p_day > 31 then
+        return null;
+    end if;
+    v_month := case left(v_clean, 3)
+        when 'jan' then 1
+        when 'feb' then 2
+        when 'mar' then 3
+        when 'apr' then 4
+        when 'may' then 5
+        when 'jun' then 6
+        when 'jul' then 7
+        when 'aug' then 8
+        when 'sep' then 9
+        when 'oct' then 10
+        when 'nov' then 11
+        when 'dec' then 12
+        else null
+    end;
+    if v_month is null then
+        return null;
+    end if;
+    return make_date(p_year, v_month, p_day);
+exception when others then
+    return null;
+end;
+$$;
+
+revoke execute on function public.parse_scheduled_class_date(int, text, int) from public, anon, authenticated;
+
+update public.scheduled_classes
+set class_date = public.parse_scheduled_class_date(year, month_name, day_of_month)
+where class_date is null;
 
 -- Backfill status and completed_at consistency for existing rows before adding constraints
 update public.scheduled_classes
@@ -1451,11 +1501,29 @@ begin
         if new.partner_id is not null and new.partner_id = new.user_id then
             raise exception 'partner_id must differ from user_id';
         end if;
+        if new.class_date is null then
+            new.class_date := public.parse_scheduled_class_date(new.year, new.month_name, new.day_of_month);
+        else
+            new.year := extract(year from new.class_date)::int;
+            new.day_of_month := extract(day from new.class_date)::int;
+            new.month_name := to_char(new.class_date, 'FMMonth');
+        end if;
         if current_user in ('anon', 'authenticated') then
             new.status := 'scheduled';
             new.completed_at := null;
         end if;
         return new;
+    end if;
+
+    if new.class_date is distinct from old.class_date and new.class_date is not null then
+        new.year := extract(year from new.class_date)::int;
+        new.day_of_month := extract(day from new.class_date)::int;
+        new.month_name := to_char(new.class_date, 'FMMonth');
+    elsif new.class_date is null
+       or new.year is distinct from old.year
+       or new.month_name is distinct from old.month_name
+       or new.day_of_month is distinct from old.day_of_month then
+        new.class_date := public.parse_scheduled_class_date(new.year, new.month_name, new.day_of_month);
     end if;
 
     if current_user in ('anon', 'authenticated') then
@@ -1480,6 +1548,7 @@ create trigger trg_scheduled_classes_invariants
 
 create index if not exists idx_scheduled_classes_user_id on public.scheduled_classes (user_id);
 create index if not exists idx_scheduled_classes_partner_id on public.scheduled_classes (partner_id);
+create index if not exists idx_scheduled_classes_class_date on public.scheduled_classes (class_date);
 create index if not exists idx_scheduled_classes_user_status on public.scheduled_classes (user_id, status);
 create index if not exists idx_scheduled_classes_partner_status on public.scheduled_classes (partner_id, status);
 create unique index if not exists idx_scheduled_classes_unique_source_invite
@@ -1519,6 +1588,7 @@ declare
     v_month_name text;
     v_day int;
     v_year int;
+    v_class_date date;
     v_timing text;
     v_total_days int;
     v_gap_days int;
@@ -1625,6 +1695,7 @@ begin
         p_year,
         extract(year from v_accepted_at at time zone 'UTC')::int
     )));
+    v_class_date := public.parse_scheduled_class_date(v_year, v_month_name, v_day);
     v_timing := left(coalesce(
         nullif(btrim(v_msg.schedule_timing_label), ''),
         nullif(btrim(p_timing_label), ''),
@@ -1656,6 +1727,7 @@ begin
         month_name,
         day_of_month,
         year,
+        class_date,
         timing_label,
         total_days,
         gap_days,
@@ -1673,6 +1745,7 @@ begin
         v_month_name,
         v_day,
         v_year,
+        v_class_date,
         v_timing,
         v_total_days,
         v_gap_days,

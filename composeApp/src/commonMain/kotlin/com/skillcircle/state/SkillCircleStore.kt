@@ -97,6 +97,7 @@ import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.model.resolvePostSplashRoute
+import com.skillcircle.model.resolveScheduledClassDateFromParts
 import com.skillcircle.model.resolveScheduledClassStatus
 import com.skillcircle.model.resolveSessionRestoreDecision
 import com.skillcircle.model.shouldDisplayMemberInExplore
@@ -120,6 +121,7 @@ import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.cancelSystemNotificationForSwaps
 import com.skillcircle.platform.cancelSystemNotificationForThread
 import com.skillcircle.platform.currentEpochMillis
+import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.currentSundayWindowBoundsMs
 import com.skillcircle.platform.currentTimestampLabel
 import com.skillcircle.platform.isAppInForeground
@@ -288,15 +290,16 @@ class SkillCircleStore {
     val bookmarkedCourseIds = mutableStateListOf<String>()
 
     // Schedule builder draft state
+    private val initialDraftDate = currentLocalDate()
     var draftTotalDays by mutableStateOf(30)
     var draftGapDays by mutableStateOf(1)
     var draftSelectedTiming by mutableStateOf("4:00 - 6:00 pm")
     var draftNote by mutableStateOf(
         "Kindly consider accepting the proposed time for the class, as it aligns with my availability and would be convenient for both of us."
     )
-    var draftMonthIndex by mutableStateOf(6) // July (0-based)
-    var draftDayOfMonth by mutableStateOf(31)
-    var draftYear by mutableStateOf(2023)
+    var draftMonthIndex by mutableStateOf(initialDraftDate.month - 1) // 0-based
+    var draftDayOfMonth by mutableStateOf(initialDraftDate.dayOfMonth)
+    var draftYear by mutableStateOf(initialDraftDate.year)
     val selectedRecipientThreadIds = mutableStateListOf<String>()
 
     // Active modal sheets / dialogs
@@ -461,11 +464,17 @@ class SkillCircleStore {
                 resolvedOtherUserName = otherMentorName,
                 fallbackThreadTitle = threadTitle
             )
-            ScheduledClass(
-                id = sc.id,
+            val resolvedDate = resolveScheduledClassDateFromParts(
+                year = sc.year,
                 monthName = sc.monthName,
                 dayOfMonth = sc.dayOfMonth,
-                year = sc.year,
+                isoDate = sc.classDate
+            )
+            ScheduledClass(
+                id = sc.id,
+                monthName = resolvedDate?.monthName ?: sc.monthName,
+                dayOfMonth = resolvedDate?.dayOfMonth ?: sc.dayOfMonth,
+                year = resolvedDate?.year ?: sc.year,
                 timingLabel = sc.timingLabel,
                 totalDays = sc.totalDays,
                 gapDays = sc.gapDays,
@@ -476,7 +485,8 @@ class SkillCircleStore {
                 partnerId = sc.partnerId,
                 sourceInviteMessageId = sc.sourceInviteMessageId,
                 status = if (sc.id in creditedClassIds) ScheduledClassStatus.COMPLETED else resolvedStatus,
-                completedAt = sc.completedAt
+                completedAt = sc.completedAt,
+                classDate = resolvedDate?.toIsoDateString() ?: sc.classDate
             )
         }
         completedClassIds.addAll(creditedClassIds)
@@ -3589,11 +3599,17 @@ class SkillCircleStore {
                         val resolvedStatus = resolveScheduledClassStatus(row.status, row.completedAt)
                         val otherUserId = if (row.userId == uid) row.partnerId else row.userId
                         val otherName = otherUserId?.let { getMentor(it)?.name }
-                        val mappedClass = ScheduledClass(
-                            id = row.id,
+                        val resolvedDate = resolveScheduledClassDateFromParts(
+                            year = row.year,
                             monthName = row.monthName,
                             dayOfMonth = row.dayOfMonth,
-                            year = row.year,
+                            isoDate = row.classDate
+                        )
+                        val mappedClass = ScheduledClass(
+                            id = row.id,
+                            monthName = resolvedDate?.monthName ?: row.monthName,
+                            dayOfMonth = resolvedDate?.dayOfMonth ?: row.dayOfMonth,
+                            year = resolvedDate?.year ?: row.year,
                             timingLabel = row.timingLabel,
                             totalDays = row.totalDays,
                             gapDays = row.gapDays,
@@ -3611,7 +3627,8 @@ class SkillCircleStore {
                             partnerId = row.partnerId,
                             sourceInviteMessageId = row.sourceInviteMessageId ?: messageId,
                             status = resolvedStatus,
-                            completedAt = row.completedAt
+                            completedAt = row.completedAt,
+                            classDate = resolvedDate?.toIsoDateString() ?: row.classDate
                         )
                         if (isActiveScheduledClass(mappedClass) && mappedClass.id !in completedClassIds && mappedClass.id !in cancelledClassIds) {
                             val existingClassIdx = scheduledClasses.indexOfFirst { it.id == mappedClass.id }
@@ -3649,17 +3666,23 @@ class SkillCircleStore {
         onSuccess: (() -> Unit)? = null
     ) {
         val uid = requireSignedInUser() ?: return
+        val resolvedDate = resolveScheduledClassDateFromParts(
+            year = year,
+            monthName = monthName,
+            dayOfMonth = dayOfMonth
+        )
         val newClass = ScheduledClass(
             id = nextRemoteId("custom", uid),
-            monthName = monthName,
-            dayOfMonth = dayOfMonth,
-            year = year,
+            monthName = resolvedDate?.monthName ?: monthName,
+            dayOfMonth = resolvedDate?.dayOfMonth ?: dayOfMonth,
+            year = resolvedDate?.year ?: year,
             timingLabel = timingLabel.ifBlank { "4:00 - 6:00 pm" },
             totalDays = 1,
             gapDays = 0,
             note = topic,
             partnerName = partnerName,
-            topic = topic.ifBlank { "Custom Skill Swap" }
+            topic = topic.ifBlank { "Custom Skill Swap" },
+            classDate = resolvedDate?.toIsoDateString()
         )
         scheduledClasses.add(0, newClass)
         val syncJob = backendScope.launch {
@@ -3677,7 +3700,8 @@ class SkillCircleStore {
                         gapDays = newClass.gapDays,
                         note = newClass.note,
                         partnerName = newClass.partnerName,
-                        topic = newClass.topic
+                        topic = newClass.topic,
+                        classDate = newClass.classDate
                     )
                 ).onSuccess {
                     if (currentUserId != uid) return@onSuccess

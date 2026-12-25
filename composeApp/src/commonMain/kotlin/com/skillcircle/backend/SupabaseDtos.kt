@@ -302,7 +302,8 @@ data class ScheduledClassRow(
     val topic: String,
     val status: String = "scheduled",
     @SerialName("completed_at") val completedAt: String? = null,
-    @SerialName("source_invite_message_id") val sourceInviteMessageId: String? = null
+    @SerialName("source_invite_message_id") val sourceInviteMessageId: String? = null,
+    @SerialName("class_date") val classDate: String? = null
 )
 
 @Serializable

@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.skillcircle.model.AVATAR_INITIAL_JPEG_QUALITY
+import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
 import com.skillcircle.model.validateAvatarUploadBytes
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -13,7 +14,9 @@ import kotlinx.cinterop.usePinned
 import org.jetbrains.skia.Image as SkiaImage
 import platform.Foundation.NSCalendar
 import platform.Foundation.NSCalendarUnitDay
+import platform.Foundation.NSCalendarUnitMonth
 import platform.Foundation.NSCalendarUnitWeekday
+import platform.Foundation.NSCalendarUnitYear
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
@@ -255,6 +258,19 @@ actual fun currentTimestampLabel(): String {
 }
 
 actual fun currentEpochMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
+
+actual fun currentLocalDate(): CalendarDate {
+    val cal = NSCalendar.currentCalendar
+    val components = cal.components(
+        NSCalendarUnitYear or NSCalendarUnitMonth or NSCalendarUnitDay,
+        fromDate = NSDate()
+    )
+    return CalendarDate(
+        year = components.year.toInt(),
+        month = components.month.toInt(),
+        dayOfMonth = components.day.toInt()
+    )
+}
 
 actual fun currentSundayWindowBoundsMs(): Pair<Long, Long> {
     val cal = NSCalendar.currentCalendar

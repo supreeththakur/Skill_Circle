@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import com.skillcircle.model.AVATAR_INITIAL_JPEG_QUALITY
+import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.MAX_AVATAR_DIMENSION_PX
 import com.skillcircle.model.MAX_AVATAR_SOURCE_BYTES
 import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
@@ -594,6 +595,15 @@ actual fun currentTimestampLabel(): String {
 }
 
 actual fun currentEpochMillis(): Long = System.currentTimeMillis()
+
+actual fun currentLocalDate(): CalendarDate {
+    val cal = Calendar.getInstance()
+    return CalendarDate(
+        year = cal.get(Calendar.YEAR),
+        month = cal.get(Calendar.MONTH) + 1,
+        dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
+    )
+}
 
 actual fun currentSundayWindowBoundsMs(): Pair<Long, Long> {
     val cal = Calendar.getInstance().apply {

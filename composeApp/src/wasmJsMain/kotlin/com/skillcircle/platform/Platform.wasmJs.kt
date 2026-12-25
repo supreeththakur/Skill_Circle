@@ -3,7 +3,9 @@ package com.skillcircle.platform
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
+import com.skillcircle.model.parseIsoLocalDate
 import com.skillcircle.model.validateAvatarUploadBytes
 import kotlinx.browser.window
 import org.jetbrains.skia.Image as SkiaImage
@@ -100,6 +102,17 @@ private fun jsCurrentHHMM(): String = js("new Date().toTimeString().slice(0, 5)"
 private fun jsDateNowMs(): Double = js("Date.now()")
 
 @OptIn(ExperimentalWasmJsInterop::class)
+private fun jsCurrentLocalDateIso(): String = js(
+    """(() => {
+        const d = new Date();
+        const y = String(d.getFullYear()).padStart(4, '0');
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return y + '-' + m + '-' + day;
+    })()"""
+)
+
+@OptIn(ExperimentalWasmJsInterop::class)
 private fun jsLastSundayMidnightMs(): Double = js(
     """(() => {
         const d = new Date();
@@ -159,6 +172,9 @@ actual fun rememberPhotoPicker(
 actual fun currentTimestampLabel(): String = jsCurrentHHMM()
 
 actual fun currentEpochMillis(): Long = jsDateNowMs().toLong()
+
+actual fun currentLocalDate(): CalendarDate =
+    parseIsoLocalDate(jsCurrentLocalDateIso()) ?: CalendarDate(2026, 1, 1)
 
 actual fun currentSundayWindowBoundsMs(): Pair<Long, Long> =
     jsLastSundayMidnightMs().toLong() to jsNextSundayMidnightMs().toLong()

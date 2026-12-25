@@ -57,8 +57,11 @@ import com.skillcircle.model.Mentor
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapRequestGuard
 import com.skillcircle.model.isExactUsernameQuery
+import com.skillcircle.model.resolveScheduledClassDate
+import com.skillcircle.model.selectNextUpcomingClass
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.swapRequestGuardMessage
+import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.backend.BackendStatus
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -155,7 +158,10 @@ fun HomeScreen(
 ) {
     var activeJoinClass by remember { mutableStateOf<ScheduledClass?>(null) }
     val firstName = store.userProfile.firstName.trim().ifBlank { "Friend" }
-    val nextClass = store.scheduledClasses.firstOrNull()
+    val today = remember { currentLocalDate() }
+    val allClasses = store.scheduledClasses.toList()
+    val nextClass = remember(allClasses, today) { selectNextUpcomingClass(allClasses, today) }
+    val nextClassDate = remember(nextClass) { nextClass?.let(::resolveScheduledClassDate) }
     val nextWorkshop = store.workshops.firstOrNull()
 
     LazyColumn(
@@ -353,14 +359,14 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.Center
                         ) {
                             Text(
-                                text = (nextClass?.monthName?.take(3) ?: "NOW").uppercase(),
+                                text = (nextClassDate?.shortMonthName ?: today.shortMonthName).uppercase(),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White.copy(alpha = 0.65f),
                                 letterSpacing = 0.6.sp
                             )
                             Text(
-                                text = "${nextClass?.dayOfMonth ?: 24}",
+                                text = "${nextClassDate?.dayOfMonth ?: today.dayOfMonth}",
                                 fontSize = 21.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White

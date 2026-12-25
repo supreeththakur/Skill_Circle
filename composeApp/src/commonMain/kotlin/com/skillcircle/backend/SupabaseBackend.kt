@@ -1241,27 +1241,42 @@ class SupabaseBackend {
             }
         }.recoverCatching { err ->
             if (isMissingColumnError(err)) {
-                val noStatusPayload = encodeWithoutNulls(
+                val noClassDatePayload = encodeWithoutNulls(
                     fullJson,
-                    dropKeys = setOf("status", "completed_at", "source_invite_message_id")
+                    dropKeys = setOf("completed_at", "source_invite_message_id", "class_date")
                 )
                 runCatching {
-                    c.postgrest["scheduled_classes"].upsert(noStatusPayload) {
+                    c.postgrest["scheduled_classes"].upsert(noClassDatePayload) {
                         onConflict = "id"
                         ignoreDuplicates = true
                     }
-                }.recoverCatching { legacyErr ->
-                    if (isMissingColumnError(legacyErr)) {
-                        val legacyPayload = encodeWithoutNulls(
+                }.recoverCatching { statusErr ->
+                    if (isMissingColumnError(statusErr)) {
+                        val noStatusPayload = encodeWithoutNulls(
                             fullJson,
-                            dropKeys = setOf("partner_id", "status", "completed_at", "source_invite_message_id")
+                            dropKeys = setOf("status", "completed_at", "source_invite_message_id", "class_date")
                         )
-                        c.postgrest["scheduled_classes"].upsert(legacyPayload) {
-                            onConflict = "id"
-                            ignoreDuplicates = true
-                        }
+                        runCatching {
+                            c.postgrest["scheduled_classes"].upsert(noStatusPayload) {
+                                onConflict = "id"
+                                ignoreDuplicates = true
+                            }
+                        }.recoverCatching { legacyErr ->
+                            if (isMissingColumnError(legacyErr)) {
+                                val legacyPayload = encodeWithoutNulls(
+                                    fullJson,
+                                    dropKeys = setOf("partner_id", "status", "completed_at", "source_invite_message_id", "class_date")
+                                )
+                                c.postgrest["scheduled_classes"].upsert(legacyPayload) {
+                                    onConflict = "id"
+                                    ignoreDuplicates = true
+                                }
+                            } else {
+                                throw legacyErr
+                            }
+                        }.getOrThrow()
                     } else {
-                        throw legacyErr
+                        throw statusErr
                     }
                 }.getOrThrow()
             } else {

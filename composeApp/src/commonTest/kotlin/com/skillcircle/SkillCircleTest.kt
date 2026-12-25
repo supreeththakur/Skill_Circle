@@ -32,7 +32,20 @@ import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.AvatarImageFormat
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.CatalogSource
+import com.skillcircle.model.PastClassPolicy
+import com.skillcircle.model.currentWeekDates
+import com.skillcircle.model.datesWithScheduledClassesInWeek
+import com.skillcircle.model.filterScheduledClassesForDate
+import com.skillcircle.model.formatStartTimeDisplay
+import com.skillcircle.model.formatWeekHeader
+import com.skillcircle.model.isPastScheduledClass
+import com.skillcircle.model.parseIsoLocalDate
+import com.skillcircle.model.parseStartTimeMinutes
+import com.skillcircle.model.resolveScheduledClassDate
+import com.skillcircle.model.selectNextUpcomingClass
+import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.Course
 import com.skillcircle.model.MAX_AVATAR_DIMENSION_PX
@@ -2330,5 +2343,223 @@ class SkillCircleTest {
         assertEquals(CatalogSource.SEED_FALLBACK, fallback.source)
         assertTrue(isCatalogSourceReadOnly(fallback.source))
         assertTrue(fallback.communities.none { it.joined })
+    }
+
+    @Test
+    fun calendarDateGeneratesCurrentWeekAndHandlesBoundaries() {
+        val today = currentLocalDate()
+        assertTrue(today.isValid(), "Device local date must be valid: $today")
+
+        // Known Friday: 25 Dec 2026
+        val christmas2026 = CalendarDate(2026, 12, 25)
+        assertTrue(christmas2026.isValid())
+        assertEquals("2026-12-25", christmas2026.toIsoDateString())
+        assertEquals(4, christmas2026.dayOfWeekMonday0()) // Friday
+        assertEquals("Friday, 25 December", christmas2026.formatFullDayTitle(referenceYear = 2026))
+        val decWeek = currentWeekDates(christmas2026)
+        assertEquals(7, decWeek.size)
+        assertEquals(CalendarDate(2026, 12, 21), decWeek.first())
+        assertEquals(CalendarDate(2026, 12, 27), decWeek.last())
+        assertEquals("December 2026", formatWeekHeader(decWeek))
+
+        // Cross-month week (Nov -> Dec 2026)
+        val crossMonthWeek = currentWeekDates(CalendarDate(2026, 12, 1))
+        assertEquals(CalendarDate(2026, 11, 30), crossMonthWeek.first())
+        assertEquals(CalendarDate(2026, 12, 6), crossMonthWeek.last())
+        assertEquals("Nov – Dec 2026", formatWeekHeader(crossMonthWeek))
+
+        // Cross-year week (Dec 2026 -> Jan 2027)
+        val crossYearWeek = currentWeekDates(CalendarDate(2026, 12, 30))
+        assertEquals(CalendarDate(2026, 12, 28), crossYearWeek.first())
+        assertEquals(CalendarDate(2027, 1, 3), crossYearWeek.last())
+        assertEquals("Dec 2026 – Jan 2027", formatWeekHeader(crossYearWeek))
+        assertEquals(
+            "Friday, 1 January 2027",
+            CalendarDate(2027, 1, 1).formatFullDayTitle(referenceYear = 2026)
+        )
+
+        // Leap year & epoch day round-trip
+        assertTrue(CalendarDate(2024, 2, 29).isValid())
+        assertTrue(CalendarDate(2000, 2, 29).isValid())
+        assertFalse(CalendarDate(1900, 2, 29).isValid())
+        assertFalse(CalendarDate(2026, 2, 29).isValid())
+        assertEquals(CalendarDate(2024, 2, 29), CalendarDate(2024, 2, 28).plusDays(1))
+        assertEquals(CalendarDate(2024, 3, 1), CalendarDate(2024, 2, 29).plusDays(1))
+        assertEquals(CalendarDate(2026, 12, 31), CalendarDate(2027, 1, 1).plusDays(-1))
+
+        // ISO parsing accepts date and timestamp prefix, rejects invalid values
+        assertEquals(CalendarDate(2026, 12, 25), parseIsoLocalDate("2026-12-25"))
+        assertEquals(CalendarDate(2026, 12, 25), parseIsoLocalDate("2026-12-25T14:30:00Z"))
+        assertNull(parseIsoLocalDate("2026-02-29"))
+        assertNull(parseIsoLocalDate("2026-13-01"))
+        assertNull(parseIsoLocalDate("not-a-date"))
+        assertNull(parseIsoLocalDate(null))
+    }
+
+    @Test
+    fun scheduledClassDateStoresIsoDateAndResolvesLegacyFields() {
+        val withDate = ScheduledClassRow(
+            id = "cls_iso",
+            userId = "11111111-1111-1111-1111-111111111111",
+            monthName = "December",
+            dayOfMonth = 25,
+            year = 2026,
+            timingLabel = "4:00 - 6:00 pm",
+            partnerName = "Bob",
+            topic = "Guitar",
+            classDate = "2026-12-25"
+        )
+        val encoded = Json.encodeToString(withDate)
+        assertTrue(encoded.contains("\"class_date\":\"2026-12-25\""))
+        assertEquals(withDate, tolerantJson.decodeFromString<ScheduledClassRow>(encoded))
+
+        val legacyJson = """
+            {"id":"cls_leg","user_id":"11111111-1111-1111-1111-111111111111","month_name":"December","day_of_month":26,"year":2026,"timing_label":"9:00 - 11:00 am","partner_name":"Bob","topic":"Piano"}
+        """.trimIndent()
+        val decodedLegacy = tolerantJson.decodeFromString<ScheduledClassRow>(legacyJson)
+        assertNull(decodedLegacy.classDate)
+
+        // classDate takes precedence over stale legacy columns
+        val overridden = ScheduledClass(
+            id = "cls_override",
+            monthName = "July",
+            dayOfMonth = 1,
+            year = 2023,
+            timingLabel = "9:00 - 11:00 am",
+            totalDays = 1,
+            gapDays = 0,
+            note = "",
+            partnerName = "Bob",
+            topic = "Guitar",
+            classDate = "2026-12-25"
+        )
+        assertEquals(CalendarDate(2026, 12, 25), resolveScheduledClassDate(overridden))
+
+        // Legacy class without classDate resolves from monthName/day/year
+        val legacy = overridden.copy(classDate = null, monthName = "December", dayOfMonth = 26, year = 2026)
+        assertEquals(CalendarDate(2026, 12, 26), resolveScheduledClassDate(legacy))
+
+        // Invalid date resolves to null safely
+        val invalid = overridden.copy(classDate = null, monthName = "February", dayOfMonth = 30, year = 2026)
+        assertNull(resolveScheduledClassDate(invalid))
+    }
+
+    @Test
+    fun timetableFiltersByRealDateHandlesPastClassesAndReturnsEmptyState() {
+        val today = CalendarDate(2026, 12, 25) // Friday
+        val week = currentWeekDates(today)
+        val mon = CalendarDate(2026, 12, 21)
+        val tue = CalendarDate(2026, 12, 22)
+        val sat = CalendarDate(2026, 12, 26)
+        val sun = CalendarDate(2026, 12, 27)
+
+        // New user with zero classes always sees empty state (no seed fallback)
+        assertTrue(filterScheduledClassesForDate(emptyList(), today, today).isEmpty())
+        assertTrue(datesWithScheduledClassesInWeek(emptyList(), week, today).isEmpty())
+        assertNull(selectNextUpcomingClass(emptyList(), today))
+
+        val pastOld = ScheduledClass(
+            id = "old_2023",
+            monthName = "July",
+            dayOfMonth = 1,
+            year = 2023,
+            timingLabel = "4:00 - 6:00 pm",
+            totalDays = 1,
+            gapDays = 0,
+            note = "",
+            partnerName = "Robbie",
+            topic = "Old Session",
+            classDate = "2023-07-01"
+        )
+        val pastThisWeek = pastOld.copy(
+            id = "mon_past",
+            monthName = "December",
+            dayOfMonth = 21,
+            year = 2026,
+            topic = "Monday Lesson",
+            classDate = "2026-12-21"
+        )
+        val todayAfternoon = pastOld.copy(
+            id = "fri_pm",
+            monthName = "December",
+            dayOfMonth = 25,
+            year = 2026,
+            timingLabel = "4:00 - 6:00 pm",
+            topic = "Afternoon Swap",
+            classDate = "2026-12-25"
+        )
+        val todayMorning = pastOld.copy(
+            id = "fri_am",
+            monthName = "December",
+            dayOfMonth = 25,
+            year = 2026,
+            timingLabel = "9:00 - 11:00 am",
+            topic = "Morning Practice",
+            classDate = "2026-12-25"
+        )
+        val satFuture = pastOld.copy(
+            id = "sat_future",
+            monthName = "December",
+            dayOfMonth = 26,
+            year = 2026,
+            timingLabel = "11:30 am - 1:30 pm",
+            topic = "Weekend Jam",
+            classDate = "2026-12-26"
+        )
+        val satCompleted = satFuture.copy(
+            id = "sat_done",
+            status = ScheduledClassStatus.COMPLETED,
+            completedAt = "2026-12-25T10:00:00Z"
+        )
+        val invalidDateCls = pastOld.copy(
+            id = "bad_date",
+            monthName = "Nope",
+            dayOfMonth = 99,
+            year = 2026,
+            classDate = null
+        )
+
+        val all = listOf(pastOld, pastThisWeek, todayAfternoon, todayMorning, satFuture, satCompleted, invalidDateCls)
+
+        // Filtering by day returns only matching active classes, sorted chronologically
+        assertEquals(listOf("fri_am", "fri_pm"), filterScheduledClassesForDate(all, today, today).map { it.id })
+        assertEquals(listOf("sat_future"), filterScheduledClassesForDate(all, sat, today).map { it.id })
+        assertTrue(filterScheduledClassesForDate(all, tue, today).isEmpty())
+        assertTrue(filterScheduledClassesForDate(all, sun, today).isEmpty())
+
+        // Past class rule: INCLUDE_ALL shows on its own past date; EXCLUDE_PAST hides it
+        assertTrue(isPastScheduledClass(pastThisWeek, today))
+        assertFalse(isPastScheduledClass(todayMorning, today))
+        assertFalse(isPastScheduledClass(satFuture, today))
+        assertEquals(
+            listOf("mon_past"),
+            filterScheduledClassesForDate(all, mon, today, PastClassPolicy.INCLUDE_ALL).map { it.id }
+        )
+        assertTrue(
+            filterScheduledClassesForDate(all, mon, today, PastClassPolicy.EXCLUDE_PAST).isEmpty()
+        )
+
+        // Week dots match active class rules
+        assertEquals(
+            setOf(mon, today, sat),
+            datesWithScheduledClassesInWeek(all, week, today, PastClassPolicy.INCLUDE_ALL)
+        )
+        assertEquals(
+            setOf(today, sat),
+            datesWithScheduledClassesInWeek(all, week, today, PastClassPolicy.EXCLUDE_PAST)
+        )
+
+        // Home "Next class" skips past/completed/invalid classes and selects earliest upcoming
+        assertEquals("fri_am", selectNextUpcomingClass(all, today)?.id)
+        assertEquals("sat_future", selectNextUpcomingClass(listOf(pastOld, pastThisWeek, satFuture, satCompleted), today)?.id)
+        assertNull(selectNextUpcomingClass(listOf(pastOld, pastThisWeek, satCompleted, invalidDateCls), today))
+
+        // Time formatting & sort order handle AM/PM ranges properly
+        assertEquals("9:00 am", formatStartTimeDisplay("9:00 - 11:00 am"))
+        assertEquals("4:00 pm", formatStartTimeDisplay("4:00 - 6:00 pm"))
+        assertEquals("11:30 am", formatStartTimeDisplay("11:30 am - 1:30 pm"))
+        assertEquals("14:30", formatStartTimeDisplay("14:30 - 15:30"))
+        assertTrue(parseStartTimeMinutes("9:00 - 11:00 am") < parseStartTimeMinutes("11:30 am - 1:30 pm"))
+        assertTrue(parseStartTimeMinutes("11:30 am - 1:30 pm") < parseStartTimeMinutes("4:00 - 6:00 pm"))
     }
 }

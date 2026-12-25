@@ -333,7 +333,8 @@ data class ScheduledClass(
     val partnerId: String? = null,
     val sourceInviteMessageId: String? = null,
     val status: ScheduledClassStatus = ScheduledClassStatus.SCHEDULED,
-    val completedAt: String? = null
+    val completedAt: String? = null,
+    val classDate: String? = null
 )
 
 data class HistoryItem(
@@ -1417,3 +1418,312 @@ fun <M, C, G> resolveOfflineCatalogFallback(
         source = if (hasSeed) CatalogSource.SEED_FALLBACK else CatalogSource.EMPTY
     )
 }
+
+val MONTH_NAMES: List<String> = listOf(
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+)
+
+val WEEKDAY_SHORT_NAMES_MON_FIRST: List<String> = listOf(
+    "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"
+)
+
+val WEEKDAY_FULL_NAMES_MON_FIRST: List<String> = listOf(
+    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"
+)
+
+fun isGregorianLeapYear(year: Int): Boolean =
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+
+fun daysInGregorianMonth(year: Int, month1Based: Int): Int = when (month1Based) {
+    1, 3, 5, 7, 8, 10, 12 -> 31
+    4, 6, 9, 11 -> 30
+    2 -> if (isGregorianLeapYear(year)) 29 else 28
+    else -> 0
+}
+
+fun monthNameToNumber(monthName: String?): Int? {
+    val clean = monthName?.trim()?.lowercase().orEmpty()
+    if (clean.isEmpty()) return null
+    val exactIdx = MONTH_NAMES.indexOfFirst { it.lowercase() == clean }
+    if (exactIdx >= 0) return exactIdx + 1
+    if (clean.length >= 3) {
+        val prefix = clean.take(3)
+        val prefixIdx = MONTH_NAMES.indexOfFirst { it.lowercase().startsWith(prefix) }
+        if (prefixIdx >= 0) return prefixIdx + 1
+    }
+    return null
+}
+
+private fun padTwoDigits(value: Int): String = if (value < 10) "0$value" else "$value"
+private fun padFourDigits(value: Int): String = when {
+    value < 10 -> "000$value"
+    value < 100 -> "00$value"
+    value < 1000 -> "0$value"
+    else -> "$value"
+}
+
+/**
+ * Timezone-free Gregorian calendar date (month is 1..12, dayOfMonth is 1..31).
+ */
+data class CalendarDate(
+    val year: Int,
+    val month: Int,
+    val dayOfMonth: Int
+) : Comparable<CalendarDate> {
+    val monthName: String
+        get() = MONTH_NAMES.getOrElse(month - 1) { "January" }
+
+    val shortMonthName: String
+        get() = monthName.take(3)
+
+    fun isValid(): Boolean =
+        year in 1900..2200 &&
+            month in 1..12 &&
+            dayOfMonth in 1..daysInGregorianMonth(year, month)
+
+    fun toIsoDateString(): String =
+        "${padFourDigits(year)}-${padTwoDigits(month)}-${padTwoDigits(dayOfMonth)}"
+
+    /**
+     * Converts this Gregorian date to days since 1970-01-01 (Howard Hinnant's civil algorithm).
+     */
+    fun toEpochDay(): Long {
+        val y = year.toLong() - if (month <= 2) 1L else 0L
+        val era = (if (y >= 0L) y else y - 399L) / 400L
+        val yoe = y - era * 400L
+        val m = month.toLong()
+        val doy = (153L * (m + if (m > 2L) -3L else 9L) + 2L) / 5L + dayOfMonth.toLong() - 1L
+        val doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+        return era * 146097L + doe - 719468L
+    }
+
+    fun plusDays(days: Int): CalendarDate = fromEpochDay(toEpochDay() + days.toLong())
+
+    /**
+     * Returns weekday index where Monday = 0, Tuesday = 1, ..., Sunday = 6.
+     */
+    fun dayOfWeekMonday0(): Int =
+        (((toEpochDay() + 3L) % 7L) + 7L).toInt() % 7
+
+    val shortDayName: String
+        get() = WEEKDAY_SHORT_NAMES_MON_FIRST[dayOfWeekMonday0()]
+
+    val fullDayName: String
+        get() = WEEKDAY_FULL_NAMES_MON_FIRST[dayOfWeekMonday0()]
+
+    fun formatFullDayTitle(referenceYear: Int? = null): String =
+        if (referenceYear != null && year != referenceYear) {
+            "$fullDayName, $dayOfMonth $monthName $year"
+        } else {
+            "$fullDayName, $dayOfMonth $monthName"
+        }
+
+    fun formatMonthYearHeader(): String = "$monthName $year"
+
+    override fun compareTo(other: CalendarDate): Int {
+        if (year != other.year) return year.compareTo(other.year)
+        if (month != other.month) return month.compareTo(other.month)
+        return dayOfMonth.compareTo(other.dayOfMonth)
+    }
+
+    companion object {
+        fun fromEpochDay(epochDay: Long): CalendarDate {
+            val z = epochDay + 719468L
+            val era = (if (z >= 0L) z else z - 146096L) / 146097L
+            val doe = z - era * 146097L
+            val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+            val y = yoe + era * 400L
+            val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+            val mp = (5L * doy + 2L) / 153L
+            val d = doy - (153L * mp + 2L) / 5L + 1L
+            val m = mp + if (mp < 10L) 3L else -9L
+            val finalYear = y + if (m <= 2L) 1L else 0L
+            return CalendarDate(
+                year = finalYear.toInt(),
+                month = m.toInt(),
+                dayOfMonth = d.toInt()
+            )
+        }
+    }
+}
+
+/**
+ * Parses an ISO date ("YYYY-MM-DD") or ISO timestamp prefix ("YYYY-MM-DDT...") into a validated [CalendarDate].
+ */
+fun parseIsoLocalDate(raw: String?): CalendarDate? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.length < 10) return null
+    val datePart = clean.take(10)
+    if (datePart[4] != '-' || datePart[7] != '-') return null
+    val year = datePart.substring(0, 4).toIntOrNull() ?: return null
+    val month = datePart.substring(5, 7).toIntOrNull() ?: return null
+    val day = datePart.substring(8, 10).toIntOrNull() ?: return null
+    return CalendarDate(year, month, day).takeIf { it.isValid() }
+}
+
+/**
+ * Returns the 7 dates (Monday through Sunday) for the calendar week containing [anchor].
+ */
+fun currentWeekDates(anchor: CalendarDate): List<CalendarDate> {
+    val monday = anchor.plusDays(-anchor.dayOfWeekMonday0())
+    return List(7) { offset -> monday.plusDays(offset) }
+}
+
+/**
+ * Formats the header for a week strip (e.g., "December 2026", "Nov – Dec 2026", or "Dec 2026 – Jan 2027").
+ */
+fun formatWeekHeader(weekDates: List<CalendarDate>): String {
+    if (weekDates.isEmpty()) return ""
+    val first = weekDates.first()
+    val last = weekDates.last()
+    return when {
+        first.year == last.year && first.month == last.month -> first.formatMonthYearHeader()
+        first.year == last.year -> "${first.shortMonthName} – ${last.shortMonthName} ${last.year}"
+        else -> "${first.shortMonthName} ${first.year} – ${last.shortMonthName} ${last.year}"
+    }
+}
+
+fun resolveScheduledClassDateFromParts(
+    year: Int,
+    monthName: String?,
+    dayOfMonth: Int,
+    isoDate: String? = null
+): CalendarDate? =
+    parseIsoLocalDate(isoDate)
+        ?: monthNameToNumber(monthName)?.let { month ->
+            CalendarDate(year = year, month = month, dayOfMonth = dayOfMonth)
+                .takeIf { it.isValid() }
+        }
+
+fun resolveScheduledClassDate(cls: ScheduledClass): CalendarDate? =
+    resolveScheduledClassDateFromParts(
+        year = cls.year,
+        monthName = cls.monthName,
+        dayOfMonth = cls.dayOfMonth,
+        isoDate = cls.classDate
+    )
+
+fun parseStartTimeMinutes(timingLabel: String): Int {
+    val trimmed = timingLabel.trim()
+    val startPart = trimmed.substringBefore("-").trim()
+    val endPart = if (trimmed.contains("-")) trimmed.substringAfter("-").trim() else ""
+    val lowerStart = startPart.lowercase()
+    val lowerEnd = endPart.lowercase()
+    val hasStartAm = lowerStart.contains("am")
+    val hasStartPm = lowerStart.contains("pm")
+    val is24Hour = !hasStartAm && !hasStartPm && !lowerEnd.contains("am") && !lowerEnd.contains("pm")
+    val numericPart = lowerStart.replace("am", "").replace("pm", "").trim()
+    val hourRaw = numericPart.substringBefore(":").trim().toIntOrNull() ?: return 24 * 60
+    val minute = if (numericPart.contains(":")) {
+        numericPart.substringAfter(":").trim().take(2).toIntOrNull()?.coerceIn(0, 59) ?: 0
+    } else {
+        0
+    }
+    if (is24Hour && hourRaw in 0..23) {
+        return hourRaw * 60 + minute
+    }
+    val useAm = hasStartAm || (!hasStartPm && lowerEnd.contains("am") && hourRaw < 12)
+    val hour24 = when {
+        useAm -> if (hourRaw == 12) 0 else hourRaw.coerceIn(0, 11)
+        hourRaw == 12 -> 12
+        hourRaw in 1..11 -> hourRaw + 12
+        else -> hourRaw.coerceIn(0, 23)
+    }
+    return hour24 * 60 + minute
+}
+
+fun formatStartTimeDisplay(timingLabel: String): String {
+    val trimmed = timingLabel.trim()
+    val startPart = trimmed.substringBefore("-").trim()
+    if (startPart.isEmpty()) return ""
+    val lowerStart = startPart.lowercase()
+    if (lowerStart.contains("am") || lowerStart.contains("pm")) return startPart
+    val lowerEnd = if (trimmed.contains("-")) trimmed.substringAfter("-").trim().lowercase() else ""
+    val hourRaw = startPart.substringBefore(":").trim().toIntOrNull()
+    val suffix = when {
+        hourRaw != null && hourRaw > 12 -> return startPart // already 24h
+        lowerEnd.contains("am") -> "am"
+        lowerEnd.contains("pm") -> "pm"
+        else -> "pm"
+    }
+    return "$startPart $suffix"
+}
+
+enum class PastClassPolicy {
+    /** Keeps past uncompleted scheduled classes on their own past date (for review/completion). */
+    INCLUDE_ALL,
+    /** Hides scheduled classes whose real date is strictly before today. */
+    EXCLUDE_PAST
+}
+
+fun isPastScheduledClass(cls: ScheduledClass, today: CalendarDate): Boolean {
+    val date = resolveScheduledClassDate(cls) ?: return false
+    return date < today
+}
+
+/**
+ * Filters scheduled classes to active classes matching [selectedDate] strictly by real calendar date,
+ * applying [pastPolicy] relative to [today], sorted chronologically by start time.
+ * Never falls back to seed classes when the list is empty.
+ */
+fun filterScheduledClassesForDate(
+    classes: List<ScheduledClass>,
+    selectedDate: CalendarDate,
+    today: CalendarDate,
+    pastPolicy: PastClassPolicy = PastClassPolicy.INCLUDE_ALL
+): List<ScheduledClass> =
+    filterActiveScheduledClasses(classes)
+        .filter { cls ->
+            val clsDate = resolveScheduledClassDate(cls) ?: return@filter false
+            if (clsDate != selectedDate) return@filter false
+            if (pastPolicy == PastClassPolicy.EXCLUDE_PAST && clsDate < today) return@filter false
+            true
+        }
+        .sortedWith(
+            compareBy<ScheduledClass> { parseStartTimeMinutes(it.timingLabel) }
+                .thenBy { it.topic.lowercase() }
+                .thenBy { it.id }
+        )
+
+/**
+ * Returns the subset of dates in [weekDates] that have at least one active matching class
+ * under the same [pastPolicy] rule used by [filterScheduledClassesForDate].
+ */
+fun datesWithScheduledClassesInWeek(
+    classes: List<ScheduledClass>,
+    weekDates: List<CalendarDate>,
+    today: CalendarDate,
+    pastPolicy: PastClassPolicy = PastClassPolicy.INCLUDE_ALL
+): Set<CalendarDate> {
+    if (weekDates.isEmpty()) return emptySet()
+    val weekSet = weekDates.toSet()
+    return filterActiveScheduledClasses(classes)
+        .mapNotNull { resolveScheduledClassDate(it) }
+        .filter { date ->
+            date in weekSet && (pastPolicy != PastClassPolicy.EXCLUDE_PAST || date >= today)
+        }
+        .toSet()
+}
+
+/**
+ * Selects the earliest upcoming active scheduled class on or after [today].
+ * Past classes (date < today), completed, cancelled, and undated classes are excluded.
+ */
+fun selectNextUpcomingClass(
+    classes: List<ScheduledClass>,
+    today: CalendarDate
+): ScheduledClass? =
+    filterActiveScheduledClasses(classes)
+        .mapNotNull { cls ->
+            val date = resolveScheduledClassDate(cls) ?: return@mapNotNull null
+            if (date < today) return@mapNotNull null
+            cls to date
+        }
+        .sortedWith(
+            compareBy<Pair<ScheduledClass, CalendarDate>> { it.second }
+                .thenBy { parseStartTimeMinutes(it.first.timingLabel) }
+                .thenBy { it.first.id }
+        )
+        .firstOrNull()
+        ?.first

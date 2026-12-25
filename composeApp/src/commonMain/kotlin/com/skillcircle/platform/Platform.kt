@@ -2,6 +2,7 @@ package com.skillcircle.platform
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.ImageBitmap
+import com.skillcircle.model.CalendarDate
 
 expect object AppStorage {
     fun getString(key: String, default: String = ""): String
@@ -25,6 +26,8 @@ expect fun rememberPhotoPicker(
 expect fun currentTimestampLabel(): String
 
 expect fun currentEpochMillis(): Long
+
+expect fun currentLocalDate(): CalendarDate
 
 expect fun currentSundayWindowBoundsMs(): Pair<Long, Long>
 

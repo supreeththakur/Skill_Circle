@@ -57,14 +57,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.PastClassPolicy
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.UiNotification
 import com.skillcircle.model.WEEKLY_CREDITS_ALLOWANCE
+import com.skillcircle.model.currentWeekDates
+import com.skillcircle.model.datesWithScheduledClassesInWeek
+import com.skillcircle.model.filterScheduledClassesForDate
+import com.skillcircle.model.formatStartTimeDisplay
+import com.skillcircle.model.formatWeekHeader
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
+import com.skillcircle.model.isPastScheduledClass
 import com.skillcircle.model.isValidUsername
+import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.usesNativeAppleChrome
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -108,30 +116,34 @@ fun TimeTableScreen(
     store: SkillCircleStore,
     modifier: Modifier = Modifier
 ) {
-    val weekDays = listOf(
-        "Mon" to 23, "Tue" to 24, "Wed" to 25, "Thu" to 26,
-        "Fri" to 27, "Sat" to 28, "Sun" to 29
-    )
-    var selectedDayIdx by remember { mutableIntStateOf(1) } // Tue 24 default
+    val today = remember { currentLocalDate() }
+    val weekDates = remember(today) { currentWeekDates(today) }
+    var selectedDayIdx by remember(today) { mutableIntStateOf(today.dayOfWeekMonday0()) }
+    val selectedDate = weekDates.getOrElse(selectedDayIdx) { today }
     var joinDialogClass by remember { mutableStateOf<ScheduledClass?>(null) }
 
-    val dayClasses = remember(store.scheduledClasses.toList(), store.isLoggedIn, store.currentUserId) {
-        if (store.scheduledClasses.isNotEmpty() || store.isLoggedIn || store.currentUserId != null) {
-            store.scheduledClasses.toList()
-        } else {
-            SeedData.initialScheduledClasses
-        }
+    val allScheduledClasses = store.scheduledClasses.toList()
+    val weekDatesWithClasses = remember(allScheduledClasses, weekDates, today) {
+        datesWithScheduledClassesInWeek(
+            classes = allScheduledClasses,
+            weekDates = weekDates,
+            today = today,
+            pastPolicy = PastClassPolicy.INCLUDE_ALL
+        )
     }
-
-    val fullDayTitle = when (selectedDayIdx) {
-        0 -> "Monday, 23 November"
-        1 -> "Tuesday, 24 November"
-        2 -> "Wednesday, 25 November"
-        3 -> "Thursday, 26 November"
-        4 -> "Friday, 27 November"
-        5 -> "Saturday, 28 November"
-        else -> "Sunday, 29 November"
+    val dayClasses = remember(allScheduledClasses, selectedDate, today) {
+        filterScheduledClassesForDate(
+            classes = allScheduledClasses,
+            selectedDate = selectedDate,
+            today = today,
+            pastPolicy = PastClassPolicy.INCLUDE_ALL
+        )
     }
+    val weekHeader = remember(weekDates) { formatWeekHeader(weekDates) }
+    val fullDayTitle = remember(selectedDate, today.year) {
+        selectedDate.formatFullDayTitle(referenceYear = today.year)
+    }
+    val isSelectedDatePast = selectedDate < today
 
     LazyColumn(
         state = store.listStateFor("timetable"),
@@ -162,7 +174,7 @@ fun TimeTableScreen(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "November 2026",
+                    text = weekHeader,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = SkillCircleColors.Secondary
@@ -180,9 +192,9 @@ fun TimeTableScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    weekDays.forEachIndexed { idx, (dayLabel, dateNum) ->
+                    weekDates.forEachIndexed { idx, date ->
                         val selected = idx == selectedDayIdx
-                        val hasDot = idx == 2 || idx == 5
+                        val hasDot = date in weekDatesWithClasses
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -193,14 +205,14 @@ fun TimeTableScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = dayLabel,
+                                text = date.shortDayName,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (selected) Color.White.copy(alpha = 0.72f) else SkillCircleColors.Secondary
                             )
                             Spacer(Modifier.height(5.dp))
                             Text(
-                                text = "$dateNum",
+                                text = "${date.dayOfMonth}",
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (selected) Color.White else SkillCircleColors.Ink
@@ -241,13 +253,17 @@ fun TimeTableScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "No scheduled classes",
+                            text = if (isSelectedDatePast) "No classes on this day" else "No scheduled classes",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = SkillCircleColors.Ink
                         )
                         Text(
-                            text = "Completed and cancelled classes stay cleared after sync. Tap + to schedule a new session.",
+                            text = if (isSelectedDatePast) {
+                                "Completed and cancelled classes stay cleared after sync. There are no uncompleted classes from $fullDayTitle."
+                            } else {
+                                "You have no classes scheduled for $fullDayTitle. Tap + to schedule a new session."
+                            },
                             fontSize = 13.sp,
                             color = SkillCircleColors.Secondary
                         )
@@ -256,20 +272,21 @@ fun TimeTableScreen(
             }
         }
         itemsIndexed(dayClasses, key = { _, cls -> cls.id }) { index, cls ->
-            val kind = when (index % 3) {
-                0 -> "Teaching"
-                1 -> "Learning"
+            val isPast = isPastScheduledClass(cls, today)
+            val kind = when {
+                isPast -> "Past"
+                index % 3 == 0 -> "Teaching"
+                index % 3 == 1 -> "Learning"
                 else -> "Workshop"
             }
             val (tagBg, tagFg) = when (kind) {
+                "Past" -> SkillCircleColors.Base to SkillCircleColors.Secondary
                 "Teaching" -> SkillCircleColors.TagPeachBg to SkillCircleColors.TagPeachText
                 "Learning" -> SkillCircleColors.TagBlueBg to SkillCircleColors.TagBlueText
                 else -> SkillCircleColors.TagMintBg to SkillCircleColors.TagMintText
             }
-            val startHour = cls.timingLabel.substringBefore("-").trim().let {
-                if (it.contains("am", ignoreCase = true) || it.contains("pm", ignoreCase = true)) it
-                else "$it pm"
-            }
+            val startHour = formatStartTimeDisplay(cls.timingLabel)
+            val showMarkCompleted = isPast || (selectedDate == today && index == 0)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -287,7 +304,7 @@ fun TimeTableScreen(
                     cornerRadius = 22.dp,
                     contentPadding = PaddingValues(16.dp),
                     onClick = {
-                        if (index == 0) store.rateSheetClass = cls else joinDialogClass = cls
+                        if (showMarkCompleted) store.rateSheetClass = cls else joinDialogClass = cls
                     }
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -301,7 +318,7 @@ fun TimeTableScreen(
                                 backgroundColor = tagBg,
                                 textColor = tagFg
                             )
-                            if (index == 0) {
+                            if (showMarkCompleted) {
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
