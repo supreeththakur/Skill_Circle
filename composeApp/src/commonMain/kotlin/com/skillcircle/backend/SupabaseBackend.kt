@@ -62,6 +62,7 @@ data class RemoteSnapshot(
     val threads: List<ChatThreadRow> = emptyList(),
     val messages: List<ChatMessageRow> = emptyList(),
     val scheduledClasses: List<ScheduledClassRow> = emptyList(),
+    val confirmedClassIds: Set<String> = emptySet(),
     val bookmarks: List<BookmarkRow> = emptyList(),
     val historyLogs: List<HistoryLogRow> = emptyList(),
     val creditLedger: List<CreditLedgerRow> = emptyList(),
@@ -305,6 +306,7 @@ class SupabaseBackend {
         val messages = fetchChatMessages(userId, threads.map { it.id })
 
         val classes = fetchScheduledClasses(userId)
+        val confirmedClassIds = runCatching { fetchUserConfirmedClassIds(userId) }.getOrDefault(emptySet())
 
         val bookmarks = c.postgrest["bookmarks"].select {
             filter { eq("user_id", userId) }
@@ -324,6 +326,7 @@ class SupabaseBackend {
             threads = threads,
             messages = messages,
             scheduledClasses = classes,
+            confirmedClassIds = confirmedClassIds,
             bookmarks = bookmarks,
             historyLogs = history,
             creditLedger = creditLedger,
@@ -838,21 +841,59 @@ class SupabaseBackend {
 
     suspend fun upsertScheduledClass(row: ScheduledClassRow): Result<Unit> = runCatching {
         val c = ensureClient()
-        val fullJson = backendJson.encodeToJsonElement(ScheduledClassRow.serializer(), row).jsonObject
+        val normalized = row.copy(status = "scheduled")
+        val fullJson = backendJson.encodeToJsonElement(ScheduledClassRow.serializer(), normalized).jsonObject
         val payload = encodeWithoutNulls(fullJson, dropKeys = setOf("completed_at"))
         runCatching {
-            c.postgrest["scheduled_classes"].upsert(payload)
+            c.postgrest["scheduled_classes"].upsert(payload) {
+                onConflict = "id"
+                ignoreDuplicates = true
+            }
         }.recoverCatching { err ->
             if (isMissingColumnError(err)) {
-                val legacyPayload = encodeWithoutNulls(
+                val noStatusPayload = encodeWithoutNulls(
                     fullJson,
-                    dropKeys = setOf("partner_id", "completed_at")
+                    dropKeys = setOf("status", "completed_at")
                 )
-                c.postgrest["scheduled_classes"].upsert(legacyPayload)
+                runCatching {
+                    c.postgrest["scheduled_classes"].upsert(noStatusPayload) {
+                        onConflict = "id"
+                        ignoreDuplicates = true
+                    }
+                }.recoverCatching { legacyErr ->
+                    if (isMissingColumnError(legacyErr)) {
+                        val legacyPayload = encodeWithoutNulls(
+                            fullJson,
+                            dropKeys = setOf("partner_id", "status", "completed_at")
+                        )
+                        c.postgrest["scheduled_classes"].upsert(legacyPayload) {
+                            onConflict = "id"
+                            ignoreDuplicates = true
+                        }
+                    } else {
+                        throw legacyErr
+                    }
+                }.getOrThrow()
             } else {
                 throw err
             }
         }.getOrThrow()
+    }
+
+    suspend fun fetchUserConfirmedClassIds(userId: String): Set<String> {
+        val c = ensureClient()
+        return c.postgrest["class_completions"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<ClassCompletionRow>()
+            .mapTo(mutableSetOf()) { it.classId }
+    }
+
+    suspend fun cancelScheduledClass(classId: String): Result<CancelClassRpcResult> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "cancel_scheduled_class",
+            buildJsonObject { put("p_class_id", classId.trim()) }
+        ).decodeAs<CancelClassRpcResult>()
     }
 
     suspend fun fetchHistoryLogs(userId: String): List<HistoryLogRow> {

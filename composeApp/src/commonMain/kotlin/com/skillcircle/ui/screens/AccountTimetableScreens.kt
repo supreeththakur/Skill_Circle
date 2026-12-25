@@ -115,8 +115,8 @@ fun TimeTableScreen(
     var selectedDayIdx by remember { mutableIntStateOf(1) } // Tue 24 default
     var joinDialogClass by remember { mutableStateOf<ScheduledClass?>(null) }
 
-    val dayClasses = remember(store.scheduledClasses.toList()) {
-        if (store.scheduledClasses.isNotEmpty()) {
+    val dayClasses = remember(store.scheduledClasses.toList(), store.isLoggedIn, store.currentUserId) {
+        if (store.scheduledClasses.isNotEmpty() || store.isLoggedIn || store.currentUserId != null) {
             store.scheduledClasses.toList()
         } else {
             SeedData.initialScheduledClasses
@@ -233,6 +233,28 @@ fun TimeTableScreen(
         }
 
         // Timeline Class Rows
+        if (dayClasses.isEmpty()) {
+            item {
+                GlassCard(
+                    cornerRadius = 22.dp,
+                    contentPadding = PaddingValues(20.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "No scheduled classes",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Text(
+                            text = "Completed and cancelled classes stay cleared after sync. Tap + to schedule a new session.",
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                }
+            }
+        }
         itemsIndexed(dayClasses, key = { _, cls -> cls.id }) { index, cls ->
             val kind = when (index % 3) {
                 0 -> "Teaching"

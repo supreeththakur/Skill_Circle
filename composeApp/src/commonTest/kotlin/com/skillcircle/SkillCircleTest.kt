@@ -1,8 +1,10 @@
 package com.skillcircle
 
 import com.skillcircle.backend.AppStorageSessionManager
+import com.skillcircle.backend.CancelClassRpcResult
 import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
+import com.skillcircle.backend.ClassCompletionRow
 import com.skillcircle.backend.CreditLedgerRow
 import com.skillcircle.backend.CreditRpcResult
 import com.skillcircle.backend.HistoryLogRow
@@ -16,8 +18,11 @@ import com.skillcircle.backend.WorkshopRegistrationRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.ClassCompletionGuard
 import com.skillcircle.model.CreditEntryType
 import com.skillcircle.model.CreditLedgerEntry
+import com.skillcircle.model.ScheduledClass
+import com.skillcircle.model.ScheduledClassStatus
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
@@ -30,7 +35,11 @@ import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.classCompletionIdempotencyKey
+import com.skillcircle.model.evaluateClassCompletionGuard
+import com.skillcircle.model.extractCreditedClassIds
+import com.skillcircle.model.filterActiveScheduledClasses
 import com.skillcircle.model.formatSwapNote
+import com.skillcircle.model.isActiveScheduledClass
 import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.isExactUsernameQuery
@@ -42,6 +51,7 @@ import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveChatRecipientId
 import com.skillcircle.model.resolveMessageSenderIsMe
+import com.skillcircle.model.resolveScheduledClassStatus
 import com.skillcircle.model.resolveSwapIsSentByMe
 import com.skillcircle.model.resolveSwapPartnerId
 import com.skillcircle.model.resolveSwapPartnerName
@@ -280,6 +290,200 @@ class SkillCircleTest {
         val decodedClass = tolerantJson.decodeFromString<ScheduledClassRow>(legacyClassJson)
         assertNull(decodedClass.partnerId)
         assertNull(decodedClass.completedAt)
+        assertEquals("scheduled", decodedClass.status)
+
+        val statusClassRow = ScheduledClassRow(
+            id = "c2",
+            userId = aliceLower,
+            partnerId = "22222222-2222-2222-2222-222222222222",
+            monthName = "July",
+            dayOfMonth = 2,
+            year = 2026,
+            timingLabel = "5:00 - 6:00 pm",
+            partnerName = "Bob",
+            topic = "Piano",
+            status = "completed",
+            completedAt = "2026-12-25T12:00:00Z"
+        )
+        val encodedStatusClass = Json.encodeToString(statusClassRow)
+        assertTrue(encodedStatusClass.contains("\"status\":\"completed\""))
+        assertEquals(statusClassRow, tolerantJson.decodeFromString<ScheduledClassRow>(encodedStatusClass))
+
+        val classRpcJson = """
+            {"applied":true,"duplicate":false,"amount_added":1,"awaiting_partner_confirmation":false,"earned":6,"spent":0,"balance":6,"class_status":"completed"}
+        """.trimIndent()
+        val classRpc = tolerantJson.decodeFromString<CreditRpcResult>(classRpcJson)
+        assertEquals("completed", classRpc.classStatus)
+
+        val completionRow = ClassCompletionRow(classId = "c2", userId = aliceLower)
+        assertEquals(completionRow, tolerantJson.decodeFromString<ClassCompletionRow>(Json.encodeToString(completionRow)))
+
+        val cancelRpc = tolerantJson.decodeFromString<CancelClassRpcResult>(
+            """{"id":"c3","status":"cancelled","changed":true}"""
+        )
+        assertEquals("c3", cancelRpc.id)
+        assertEquals("cancelled", cancelRpc.status)
+        assertTrue(cancelRpc.changed)
+    }
+
+    @Test
+    fun completedAndCancelledClassesDoNotReturnAfterSyncAndSecondCompletionIsBlocked() {
+        val alice = "11111111-1111-1111-1111-111111111111"
+        val bob = "22222222-2222-2222-2222-222222222222"
+
+        // Status resolution handles explicit statuses and legacy completed_at rows
+        assertEquals(ScheduledClassStatus.SCHEDULED, resolveScheduledClassStatus("scheduled", null))
+        assertEquals(ScheduledClassStatus.SCHEDULED, resolveScheduledClassStatus(null, null))
+        assertEquals(ScheduledClassStatus.COMPLETED, resolveScheduledClassStatus("completed", "2026-12-25T12:00:00Z"))
+        assertEquals(ScheduledClassStatus.COMPLETED, resolveScheduledClassStatus("scheduled", "2026-12-25T12:00:00Z"))
+        assertEquals(ScheduledClassStatus.CANCELLED, resolveScheduledClassStatus("cancelled", null))
+        assertEquals(ScheduledClassStatus.CANCELLED, resolveScheduledClassStatus("canceled", null))
+
+        val starter = CreditLedgerEntry(
+            id = "starter_$alice",
+            entryType = CreditEntryType.STARTER,
+            amount = 5,
+            idempotencyKey = "starter:$alice",
+            title = "Starter credits"
+        )
+        val scheduledSolo = ScheduledClass(
+            id = "cls_solo_1",
+            monthName = "December",
+            dayOfMonth = 25,
+            year = 2026,
+            timingLabel = "4:00 - 5:00 pm",
+            totalDays = 1,
+            gapDays = 0,
+            note = "",
+            partnerName = "Robbie Harrison",
+            topic = "Guitar Basics",
+            status = ScheduledClassStatus.SCHEDULED
+        )
+        val cancelledClass = scheduledSolo.copy(
+            id = "cls_cancelled_1",
+            topic = "Cancelled Lesson",
+            status = ScheduledClassStatus.CANCELLED
+        )
+        val peerClass = scheduledSolo.copy(
+            id = "cls_peer_1",
+            partnerId = bob,
+            topic = "Peer Python Swap",
+            status = ScheduledClassStatus.SCHEDULED
+        )
+
+        // Before completion: scheduled solo & peer classes are active; cancelled is hidden
+        assertTrue(isActiveScheduledClass(scheduledSolo))
+        assertFalse(isActiveScheduledClass(cancelledClass))
+        val initialActive = filterActiveScheduledClasses(listOf(scheduledSolo, cancelledClass, peerClass))
+        assertEquals(listOf("cls_solo_1", "cls_peer_1"), initialActive.map { it.id })
+
+        // First completion attempt on active solo class is allowed
+        assertEquals(
+            ClassCompletionGuard.ALLOW,
+            evaluateClassCompletionGuard(
+                scheduledClass = scheduledSolo,
+                completedClassIds = emptySet(),
+                cancelledClassIds = setOf(cancelledClass.id),
+                creditedClassIds = emptySet(),
+                userConfirmedClassIds = emptySet(),
+                inFlightClassIds = emptySet()
+            )
+        )
+        // Concurrent double-tap while first RPC is in flight is blocked
+        assertEquals(
+            ClassCompletionGuard.IN_FLIGHT,
+            evaluateClassCompletionGuard(
+                scheduledClass = scheduledSolo,
+                completedClassIds = emptySet(),
+                cancelledClassIds = setOf(cancelledClass.id),
+                creditedClassIds = emptySet(),
+                userConfirmedClassIds = emptySet(),
+                inFlightClassIds = setOf(scheduledSolo.id)
+            )
+        )
+        // Attempting to complete a cancelled class is blocked
+        assertEquals(
+            ClassCompletionGuard.CANCELLED,
+            evaluateClassCompletionGuard(
+                scheduledClass = cancelledClass,
+                completedClassIds = emptySet(),
+                cancelledClassIds = setOf(cancelledClass.id),
+                creditedClassIds = emptySet(),
+                userConfirmedClassIds = emptySet(),
+                inFlightClassIds = emptySet()
+            )
+        )
+
+        // Peer class: Alice confirms first -> waits for Bob, duplicate tap blocked
+        assertEquals(
+            ClassCompletionGuard.AWAITING_PARTNER,
+            evaluateClassCompletionGuard(
+                scheduledClass = peerClass,
+                completedClassIds = emptySet(),
+                cancelledClassIds = setOf(cancelledClass.id),
+                creditedClassIds = emptySet(),
+                userConfirmedClassIds = setOf(peerClass.id),
+                inFlightClassIds = emptySet()
+            )
+        )
+
+        // Simulate backend atomic transaction: status -> completed + unique credit ledger row
+        val completedSoloFromServer = scheduledSolo.copy(
+            status = ScheduledClassStatus.COMPLETED,
+            completedAt = "2026-12-25T13:00:00Z"
+        )
+        val soloCreditEvent = CreditLedgerEntry(
+            id = "cls_${scheduledSolo.id}_${alice.take(8)}",
+            entryType = CreditEntryType.CLASS_COMPLETED,
+            amount = 1,
+            idempotencyKey = classCompletionIdempotencyKey(scheduledSolo.id, alice),
+            referenceId = scheduledSolo.id,
+            title = "Completed: ${scheduledSolo.topic}"
+        )
+        val ledgerAfterSync = listOf(starter, soloCreditEvent, soloCreditEvent)
+        val creditedIds = extractCreditedClassIds(ledgerAfterSync)
+        assertEquals(setOf("cls_solo_1"), creditedIds)
+        val summary = calculateTimeCreditSummary(ledgerAfterSync)
+        assertEquals(6, summary.earned)
+        assertEquals(6, summary.balance)
+
+        // Simulated sync & restart: completed solo class does NOT return
+        val afterRestart = filterActiveScheduledClasses(
+            syncedClasses = listOf(completedSoloFromServer, cancelledClass, peerClass),
+            creditedClassIds = creditedIds
+        )
+        assertEquals(listOf("cls_peer_1"), afterRestart.map { it.id })
+
+        // Even if a stale cache/row still reports status=scheduled, the credit event prevents resurrection
+        val afterStaleSync = filterActiveScheduledClasses(
+            syncedClasses = listOf(scheduledSolo, cancelledClass, peerClass),
+            creditedClassIds = creditedIds
+        )
+        assertEquals(listOf("cls_peer_1"), afterStaleSync.map { it.id })
+
+        // Second completion attempt after sync/restart is blocked both via server status and credit event
+        assertEquals(
+            ClassCompletionGuard.ALREADY_COMPLETED,
+            evaluateClassCompletionGuard(
+                scheduledClass = completedSoloFromServer,
+                completedClassIds = setOf(completedSoloFromServer.id),
+                cancelledClassIds = setOf(cancelledClass.id),
+                creditedClassIds = creditedIds,
+                userConfirmedClassIds = emptySet(),
+                inFlightClassIds = emptySet()
+            )
+        )
+        assertEquals(
+            ClassCompletionGuard.ALREADY_COMPLETED,
+            evaluateClassCompletionGuard(
+                scheduledClass = scheduledSolo,
+                completedClassIds = emptySet(),
+                cancelledClassIds = emptySet(),
+                creditedClassIds = creditedIds,
+                userConfirmedClassIds = emptySet(),
+                inFlightClassIds = emptySet()
+            )
+        )
     }
 
     @Test

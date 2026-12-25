@@ -813,12 +813,29 @@ create table if not exists public.scheduled_classes (
     note text not null default '',
     partner_name text not null,
     topic text not null,
+    status text not null default 'scheduled',
     completed_at timestamptz,
     created_at timestamptz not null default now()
 );
 
 alter table public.scheduled_classes add column if not exists partner_id uuid references auth.users(id) on delete set null;
+alter table public.scheduled_classes add column if not exists status text not null default 'scheduled';
 alter table public.scheduled_classes add column if not exists completed_at timestamptz;
+
+-- Backfill status and completed_at consistency for existing rows before adding constraints
+update public.scheduled_classes
+set status = 'completed',
+    completed_at = coalesce(completed_at, now())
+where completed_at is not null
+   or lower(btrim(coalesce(status, ''))) = 'completed';
+
+update public.scheduled_classes
+set status = case
+    when lower(btrim(coalesce(status, ''))) in ('cancelled', 'canceled') then 'cancelled'
+    else 'scheduled'
+end
+where status is null
+   or status not in ('scheduled', 'completed', 'cancelled');
 
 do $$
 begin
@@ -830,6 +847,29 @@ begin
         alter table public.scheduled_classes
             add constraint scheduled_classes_distinct_partner
             check (partner_id is null or partner_id <> user_id);
+    end if;
+
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'scheduled_classes_status_check'
+          and conrelid = 'public.scheduled_classes'::regclass
+    ) then
+        alter table public.scheduled_classes
+            add constraint scheduled_classes_status_check
+            check (status in ('scheduled', 'completed', 'cancelled'));
+    end if;
+
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'scheduled_classes_completed_consistency_check'
+          and conrelid = 'public.scheduled_classes'::regclass
+    ) then
+        alter table public.scheduled_classes
+            add constraint scheduled_classes_completed_consistency_check
+            check (
+                (status = 'completed' and completed_at is not null)
+                or (status <> 'completed' and completed_at is null)
+            );
     end if;
 end $$;
 
@@ -844,6 +884,7 @@ begin
             raise exception 'partner_id must differ from user_id';
         end if;
         if current_user in ('anon', 'authenticated') then
+            new.status := 'scheduled';
             new.completed_at := null;
         end if;
         return new;
@@ -853,8 +894,9 @@ begin
         if new.id is distinct from old.id
            or new.user_id is distinct from old.user_id
            or new.partner_id is distinct from old.partner_id
+           or new.status is distinct from old.status
            or new.completed_at is distinct from old.completed_at then
-            raise exception 'Scheduled class ownership and completion status cannot be modified directly';
+            raise exception 'Scheduled class ownership and status cannot be modified directly';
         end if;
     end if;
     return new;
@@ -870,6 +912,8 @@ create trigger trg_scheduled_classes_invariants
 
 create index if not exists idx_scheduled_classes_user_id on public.scheduled_classes (user_id);
 create index if not exists idx_scheduled_classes_partner_id on public.scheduled_classes (partner_id);
+create index if not exists idx_scheduled_classes_user_status on public.scheduled_classes (user_id, status);
+create index if not exists idx_scheduled_classes_partner_status on public.scheduled_classes (partner_id, status);
 
 alter table public.scheduled_classes enable row level security;
 
@@ -887,6 +931,7 @@ create policy "Users can create own scheduled classes"
     with check (
         (select auth.uid()) = user_id
         and (partner_id is null or partner_id <> (select auth.uid()))
+        and status = 'scheduled'
         and completed_at is null
     );
 
@@ -894,14 +939,14 @@ drop policy if exists "Users can update own pending scheduled classes" on public
 create policy "Users can update own pending scheduled classes"
     on public.scheduled_classes for update
     to authenticated
-    using ((select auth.uid()) = user_id and completed_at is null)
-    with check ((select auth.uid()) = user_id and completed_at is null);
+    using ((select auth.uid()) = user_id and status = 'scheduled' and completed_at is null)
+    with check ((select auth.uid()) = user_id and status = 'scheduled' and completed_at is null);
 
 drop policy if exists "Users can delete own pending scheduled classes" on public.scheduled_classes;
 create policy "Users can delete own pending scheduled classes"
     on public.scheduled_classes for delete
     to authenticated
-    using ((select auth.uid()) = user_id and completed_at is null);
+    using ((select auth.uid()) = user_id and status = 'scheduled' and completed_at is null);
 
 -- 8. BOOKMARKS
 create table if not exists public.bookmarks (
@@ -1014,6 +1059,11 @@ create table if not exists public.credit_ledger (
 );
 
 create index if not exists idx_credit_ledger_user_created on public.credit_ledger (user_id, created_at desc);
+
+-- Guarantee at most one CLASS_COMPLETED credit event per (class_id, user_id)
+create unique index if not exists idx_credit_ledger_unique_class_completion
+    on public.credit_ledger (user_id, reference_id)
+    where entry_type = 'CLASS_COMPLETED';
 
 alter table public.credit_ledger enable row level security;
 
@@ -1286,7 +1336,8 @@ $$;
 revoke execute on function public.claim_weekly_credit_refill() from public, anon;
 grant execute on function public.claim_weekly_credit_refill() to authenticated;
 
--- Trusted RPC: Confirm class completion and mint credit idempotently per (class_id, user_id)
+-- Trusted RPC: Confirm class completion and mint credit atomically in the same transaction
+-- as updating scheduled_classes.status = 'completed' (idempotent per (class_id, user_id))
 create or replace function public.confirm_class_completion(
     p_class_id text,
     p_stars int default 5,
@@ -1309,6 +1360,8 @@ declare
     v_tag_summary text;
     v_first_lock text;
     v_second_lock text;
+    v_caller_rows int := 0;
+    v_caller_credited boolean := false;
 begin
     if v_uid is null then
         raise exception 'Authentication required';
@@ -1329,6 +1382,15 @@ begin
 
     if not found then
         raise exception 'Scheduled class not found for user';
+    end if;
+
+    if v_class.status = 'cancelled' then
+        raise exception 'Cancelled classes cannot be completed';
+    end if;
+
+    if v_class.status = 'completed' or v_class.completed_at is not null then
+        return public.wallet_summary_json_internal(v_uid, false, true, 0, false)
+            || jsonb_build_object('class_status', 'completed');
     end if;
 
     v_key := 'class_complete:' || v_class.id || ':' || v_uid::text;
@@ -1354,8 +1416,8 @@ begin
             false,
             true,
             0,
-            (v_class.partner_id is not null and v_class.completed_at is null)
-        );
+            (v_class.partner_id is not null and v_class.status = 'scheduled')
+        ) || jsonb_build_object('class_status', v_class.status);
     end if;
 
     -- Peer-to-peer scheduled classes require confirmation from BOTH participants
@@ -1368,13 +1430,25 @@ begin
         ) into v_partner_confirmed;
 
         if not v_partner_confirmed then
-            return public.wallet_summary_json_internal(v_uid, false, false, 0, true);
+            return public.wallet_summary_json_internal(v_uid, false, false, 0, true)
+                || jsonb_build_object('class_status', v_class.status);
         end if;
 
         v_first_lock := least(v_class.user_id::text, v_class.partner_id::text);
         v_second_lock := greatest(v_class.user_id::text, v_class.partner_id::text);
         perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_first_lock));
         perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_second_lock));
+
+        update public.scheduled_classes
+        set status = 'completed',
+            completed_at = coalesce(completed_at, now())
+        where id = v_class.id
+          and status = 'scheduled';
+
+        if not found then
+            return public.wallet_summary_json_internal(v_uid, false, true, 0, false)
+                || jsonb_build_object('class_status', 'completed');
+        end if;
 
         perform public.ensure_starter_credits_internal(v_class.user_id);
         perform public.ensure_starter_credits_internal(v_class.partner_id);
@@ -1387,30 +1461,37 @@ begin
         insert into public.credit_ledger (
             id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
         )
-        values
-            (
-                'cls_' || v_class.id || '_' || left(v_class.user_id::text, 8),
-                v_class.user_id,
-                'CLASS_COMPLETED',
-                1,
-                'class_complete:' || v_class.id || ':' || v_class.user_id::text,
-                v_class.id,
-                'Completed: ' || v_class.topic,
-                v_class.partner_name || ' · Mutual confirmation',
-                'Just now'
-            ),
-            (
-                'cls_' || v_class.id || '_' || left(v_class.partner_id::text, 8),
-                v_class.partner_id,
-                'CLASS_COMPLETED',
-                1,
-                'class_complete:' || v_class.id || ':' || v_class.partner_id::text,
-                v_class.id,
-                'Completed: ' || v_class.topic,
-                'Mutual confirmation',
-                'Just now'
-            )
-        on conflict (user_id, idempotency_key) do nothing;
+        values (
+            'cls_' || v_class.id || '_' || left(v_uid::text, 8),
+            v_uid,
+            'CLASS_COMPLETED',
+            1,
+            'class_complete:' || v_class.id || ':' || v_uid::text,
+            v_class.id,
+            'Completed: ' || v_class.topic,
+            case when v_uid = v_class.user_id then v_class.partner_name || ' · Mutual confirmation' else 'Mutual confirmation' end,
+            'Just now'
+        )
+        on conflict do nothing;
+
+        get diagnostics v_caller_rows = row_count;
+        v_caller_credited := (v_caller_rows > 0);
+
+        insert into public.credit_ledger (
+            id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+        )
+        values (
+            'cls_' || v_class.id || '_' || left((case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end)::text, 8),
+            case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end,
+            'CLASS_COMPLETED',
+            1,
+            'class_complete:' || v_class.id || ':' || (case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end)::text,
+            v_class.id,
+            'Completed: ' || v_class.topic,
+            case when v_uid = v_class.partner_id then v_class.partner_name || ' · Mutual confirmation' else 'Mutual confirmation' end,
+            'Just now'
+        )
+        on conflict do nothing;
 
         insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
         values
@@ -1432,15 +1513,29 @@ begin
             )
         on conflict (id) do nothing;
 
-        update public.scheduled_classes
-        set completed_at = coalesce(completed_at, now())
-        where id = v_class.id;
-
-        return public.wallet_summary_json_internal(v_uid, true, false, 1, false);
+        return public.wallet_summary_json_internal(
+            v_uid,
+            v_caller_credited,
+            not v_caller_credited,
+            case when v_caller_credited then 1 else 0 end,
+            false
+        ) || jsonb_build_object('class_status', 'completed');
     end if;
 
     -- Catalog / solo scheduled class confirmed via trusted backend function with idempotency key
     perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_uid::text));
+
+    update public.scheduled_classes
+    set status = 'completed',
+        completed_at = coalesce(completed_at, now())
+    where id = v_class.id
+      and status = 'scheduled';
+
+    if not found then
+        return public.wallet_summary_json_internal(v_uid, false, true, 0, false)
+            || jsonb_build_object('class_status', 'completed');
+    end if;
+
     perform public.ensure_starter_credits_internal(v_uid);
 
     v_tag_summary := case
@@ -1462,7 +1557,10 @@ begin
         v_class.partner_name || ' · ' || v_tag_summary,
         'Just now'
     )
-    on conflict (user_id, idempotency_key) do nothing;
+    on conflict do nothing;
+
+    get diagnostics v_caller_rows = row_count;
+    v_caller_credited := (v_caller_rows > 0);
 
     insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
     values (
@@ -1475,16 +1573,78 @@ begin
     )
     on conflict (id) do nothing;
 
-    update public.scheduled_classes
-    set completed_at = coalesce(completed_at, now())
-    where id = v_class.id;
-
-    return public.wallet_summary_json_internal(v_uid, true, false, 1, false);
+    return public.wallet_summary_json_internal(
+        v_uid,
+        v_caller_credited,
+        not v_caller_credited,
+        case when v_caller_credited then 1 else 0 end,
+        false
+    ) || jsonb_build_object('class_status', 'completed');
 end;
 $$;
 
 revoke execute on function public.confirm_class_completion(text, int, text[], text, text) from public, anon;
 grant execute on function public.confirm_class_completion(text, int, text[], text, text) to authenticated;
+
+-- Trusted RPC: Cancel a scheduled class (completed classes cannot be cancelled)
+create or replace function public.cancel_scheduled_class(
+    p_class_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_class_id text := btrim(coalesce(p_class_id, ''));
+    v_class public.scheduled_classes%rowtype;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_class_id = '' then
+        raise exception 'Class ID is required';
+    end if;
+
+    select *
+      into v_class
+    from public.scheduled_classes
+    where id = v_clean_class_id
+      and (user_id = v_uid or partner_id = v_uid)
+    for update;
+
+    if not found then
+        raise exception 'Scheduled class not found for user';
+    end if;
+
+    if v_class.status = 'completed' or v_class.completed_at is not null then
+        raise exception 'Completed classes cannot be cancelled';
+    end if;
+
+    if v_class.status = 'cancelled' then
+        return jsonb_build_object(
+            'id', v_class.id,
+            'status', 'cancelled',
+            'changed', false
+        );
+    end if;
+
+    update public.scheduled_classes
+    set status = 'cancelled'
+    where id = v_class.id
+      and status = 'scheduled';
+
+    return jsonb_build_object(
+        'id', v_class.id,
+        'status', 'cancelled',
+        'changed', true
+    );
+end;
+$$;
+
+revoke execute on function public.cancel_scheduled_class(text) from public, anon;
+grant execute on function public.cancel_scheduled_class(text) to authenticated;
 
 -- Trusted RPC: Join a workshop (-1 time credit, atomic balance check, idempotent)
 create or replace function public.join_workshop_credit(

@@ -172,6 +172,7 @@ data class ScheduledClassRow(
     val note: String = "",
     @SerialName("partner_name") val partnerName: String,
     val topic: String,
+    val status: String = "scheduled",
     @SerialName("completed_at") val completedAt: String? = null
 )
 
@@ -215,6 +216,19 @@ data class WorkshopRegistrationRow(
 )
 
 @Serializable
+data class ClassCompletionRow(
+    @SerialName("class_id") val classId: String,
+    @SerialName("user_id") val userId: String
+)
+
+@Serializable
+data class CancelClassRpcResult(
+    val id: String = "",
+    val status: String = "cancelled",
+    val changed: Boolean = false
+)
+
+@Serializable
 data class CreditRpcResult(
     val applied: Boolean = false,
     val duplicate: Boolean = false,
@@ -224,5 +238,6 @@ data class CreditRpcResult(
     val spent: Int = 0,
     val balance: Int = 0,
     @SerialName("week_start") val weekStart: String? = null,
-    @SerialName("next_refill_at") val nextRefillAt: String? = null
+    @SerialName("next_refill_at") val nextRefillAt: String? = null,
+    @SerialName("class_status") val classStatus: String? = null
 )

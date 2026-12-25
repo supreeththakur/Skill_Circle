@@ -196,6 +196,21 @@ data class ChatThread(
     val updatedAt: String? = null
 )
 
+enum class ScheduledClassStatus(val wireValue: String) {
+    SCHEDULED("scheduled"),
+    COMPLETED("completed"),
+    CANCELLED("cancelled");
+
+    companion object {
+        fun fromWire(raw: String?): ScheduledClassStatus =
+            when (raw?.trim()?.lowercase()) {
+                "completed" -> COMPLETED
+                "cancelled", "canceled" -> CANCELLED
+                else -> SCHEDULED
+            }
+    }
+}
+
 data class ScheduledClass(
     val id: String,
     val monthName: String,
@@ -208,6 +223,7 @@ data class ScheduledClass(
     val partnerName: String,
     val topic: String,
     val partnerId: String? = null,
+    val status: ScheduledClassStatus = ScheduledClassStatus.SCHEDULED,
     val completedAt: String? = null
 )
 
@@ -611,6 +627,60 @@ fun classCompletionIdempotencyKey(classId: String, userId: String): String =
 
 fun weeklyRefillIdempotencyKey(weekStartDate: String, userId: String): String =
     "weekly_refill:${weekStartDate.trim()}:${userId.trim().lowercase()}"
+
+fun resolveScheduledClassStatus(rawStatus: String?, completedAt: String?): ScheduledClassStatus =
+    if (!completedAt.isNullOrBlank()) {
+        ScheduledClassStatus.COMPLETED
+    } else {
+        ScheduledClassStatus.fromWire(rawStatus)
+    }
+
+fun isActiveScheduledClass(cls: ScheduledClass): Boolean =
+    cls.status == ScheduledClassStatus.SCHEDULED && cls.completedAt.isNullOrBlank()
+
+fun extractCreditedClassIds(ledgerEntries: List<CreditLedgerEntry>): Set<String> =
+    ledgerEntries
+        .filter { it.entryType == CreditEntryType.CLASS_COMPLETED && it.referenceId.isNotBlank() }
+        .mapTo(mutableSetOf()) { it.referenceId.trim() }
+
+fun filterActiveScheduledClasses(
+    syncedClasses: List<ScheduledClass>,
+    creditedClassIds: Set<String> = emptySet(),
+    completedClassIds: Set<String> = emptySet(),
+    cancelledClassIds: Set<String> = emptySet()
+): List<ScheduledClass> = syncedClasses.filter { cls ->
+    isActiveScheduledClass(cls) &&
+        cls.id !in creditedClassIds &&
+        cls.id !in completedClassIds &&
+        cls.id !in cancelledClassIds
+}
+
+enum class ClassCompletionGuard {
+    ALLOW,
+    IN_FLIGHT,
+    ALREADY_COMPLETED,
+    CANCELLED,
+    AWAITING_PARTNER
+}
+
+fun evaluateClassCompletionGuard(
+    scheduledClass: ScheduledClass,
+    completedClassIds: Set<String>,
+    cancelledClassIds: Set<String>,
+    creditedClassIds: Set<String>,
+    userConfirmedClassIds: Set<String>,
+    inFlightClassIds: Set<String>
+): ClassCompletionGuard = when {
+    scheduledClass.id in inFlightClassIds -> ClassCompletionGuard.IN_FLIGHT
+    scheduledClass.status == ScheduledClassStatus.CANCELLED ||
+        scheduledClass.id in cancelledClassIds -> ClassCompletionGuard.CANCELLED
+    !isActiveScheduledClass(scheduledClass) ||
+        scheduledClass.id in completedClassIds ||
+        scheduledClass.id in creditedClassIds -> ClassCompletionGuard.ALREADY_COMPLETED
+    scheduledClass.partnerId != null &&
+        scheduledClass.id in userConfirmedClassIds -> ClassCompletionGuard.AWAITING_PARTNER
+    else -> ClassCompletionGuard.ALLOW
+}
 
 /**
  * Computes wallet totals exclusively from trusted server-issued [CreditLedgerEntry] rows.
