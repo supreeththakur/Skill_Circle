@@ -1065,6 +1065,7 @@ fun SkillCircleCalendarCard(
     showYearInTitle: Boolean = false,
     mondayFirst: Boolean = true,
     minDate: CalendarDate? = null,
+    maxDate: CalendarDate? = null,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onDayClick: (Int) -> Unit,
@@ -1078,6 +1079,9 @@ fun SkillCircleCalendarCard(
     val canGoPrevious = minDate == null ||
         year > minDate.year ||
         (year == minDate.year && safeMonth > (minDate.month - 1))
+    val canGoNext = maxDate == null ||
+        year < maxDate.year ||
+        (year == maxDate.year && safeMonth < (maxDate.month - 1))
     val daysInMonth = daysInMonth(year, safeMonth)
     val prevMonthIdx = if (safeMonth == 0) 11 else safeMonth - 1
     val prevYear = if (safeMonth == 0) year - 1 else year
@@ -1118,8 +1122,13 @@ fun SkillCircleCalendarCard(
                 fontWeight = FontWeight.Bold,
                 color = SkillCircleColors.Ink
             )
-            GlassIconButton(onClick = onNextMonth, size = 34.dp) {
-                ChevronRightIcon(tint = SkillCircleColors.Ink, size = 18.dp)
+            Box(modifier = Modifier.graphicsLayer { alpha = if (canGoNext) 1f else 0.35f }) {
+                GlassIconButton(
+                    onClick = { if (canGoNext) onNextMonth() },
+                    size = 34.dp
+                ) {
+                    ChevronRightIcon(tint = SkillCircleColors.Ink, size = 18.dp)
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -1144,7 +1153,9 @@ fun SkillCircleCalendarCard(
                 week.forEach { (dayNum, inCurrentMonth) ->
                     val isBeforeMin = inCurrentMonth && minDate != null &&
                         CalendarDate(year, safeMonth + 1, dayNum) < minDate
-                    val isClickable = inCurrentMonth && !isBeforeMin
+                    val isAfterMax = inCurrentMonth && maxDate != null &&
+                        CalendarDate(year, safeMonth + 1, dayNum) > maxDate
+                    val isClickable = inCurrentMonth && !isBeforeMin && !isAfterMax
                     val isSelected = isClickable && dayNum == selectedDay
                     val hasClass = inCurrentMonth && dayNum in highlightedDays
                     Box(

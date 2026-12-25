@@ -61,6 +61,13 @@ import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.ContactVisibility
+import com.skillcircle.model.MAX_BIO_LENGTH
+import com.skillcircle.model.MAX_CLASS_TOPIC_LENGTH
+import com.skillcircle.model.MAX_EMAIL_LENGTH
+import com.skillcircle.model.MAX_PASSWORD_LENGTH
+import com.skillcircle.model.MAX_REVIEW_LENGTH
+import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
+import com.skillcircle.model.MAX_WORK_LINK_LENGTH
 import com.skillcircle.model.PastClassPolicy
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapStatus
@@ -77,9 +84,11 @@ import com.skillcircle.model.formatWeekHeader
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
 import com.skillcircle.model.isPastScheduledClass
-import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.parseStartTimeMinutes
 import com.skillcircle.model.validateFutureScheduleProposal
+import com.skillcircle.model.validateTextLength
+import com.skillcircle.model.validateUsernameFull
+import com.skillcircle.model.validateWorkLink
 import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.currentTimeMinutesOfDay
 import com.skillcircle.platform.currentTimezoneLabel
@@ -540,13 +549,19 @@ fun RateClassSheet(
 
                     GlassTextField(
                         value = review,
-                        onValueChange = { review = it },
+                        onValueChange = { if (it.length <= MAX_REVIEW_LENGTH) review = it },
                         placeholder = "Write a short review (optional)",
                         singleLine = false,
                         height = 84.dp,
                         shape = RoundedCornerShape(18.dp)
                     )
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "${review.length}/$MAX_REVIEW_LENGTH",
+                        fontSize = 11.sp,
+                        color = SkillCircleColors.Faint
+                    )
+                    Spacer(Modifier.height(14.dp))
 
                     PrimaryButton(
                         text = "Submit review",
@@ -1204,7 +1219,7 @@ fun AccountScreen(
                         GlassTextField(
                             value = usernameDraft,
                             onValueChange = { raw ->
-                                usernameDraft = raw.replace(" ", "").removePrefix("@").lowercase()
+                                usernameDraft = raw.replace(" ", "").removePrefix("@").lowercase().take(24)
                             },
                             placeholder = "Username (e.g. aarav_dev)",
                             leading = {
@@ -1216,9 +1231,10 @@ fun AccountScreen(
                                 )
                             }
                         )
-                        if (usernameDraft.isNotBlank() && !isValidUsername(usernameDraft)) {
+                        val usernameDraftError = if (usernameDraft.isNotBlank()) validateUsernameFull(usernameDraft) else null
+                        if (usernameDraftError != null) {
                             Text(
-                                text = "Use 3-24 characters: a-z, 0-9, _ or .",
+                                text = usernameDraftError,
                                 fontSize = 12.sp,
                                 color = SkillCircleColors.Accent
                             )
@@ -1914,14 +1930,21 @@ fun ScheduleClassScreen(
                 onDayClick = { day -> store.draftDayOfMonth = day }
             )
 
-            GlassTextField(
-                value = store.draftNote,
-                onValueChange = { store.draftNote = it },
-                placeholder = "Session note for your swap partner...",
-                singleLine = false,
-                height = 88.dp,
-                shape = RoundedCornerShape(20.dp)
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                GlassTextField(
+                    value = store.draftNote,
+                    onValueChange = { if (it.length <= MAX_SWAP_NOTE_LENGTH) store.draftNote = it },
+                    placeholder = "Session note for your swap partner...",
+                    singleLine = false,
+                    height = 88.dp,
+                    shape = RoundedCornerShape(20.dp)
+                )
+                Text(
+                    text = "${store.draftNote.length}/$MAX_SWAP_NOTE_LENGTH",
+                    fontSize = 11.sp,
+                    color = SkillCircleColors.Faint
+                )
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SecondaryButton(
@@ -1976,7 +1999,11 @@ fun ScheduleClassScreen(
                         fontSize = 13.sp,
                         color = SkillCircleColors.Secondary
                     )
-                    GlassTextField(value = meetingTopic, onValueChange = { meetingTopic = it }, placeholder = "Skill topic")
+                    GlassTextField(
+                        value = meetingTopic,
+                        onValueChange = { if (it.length <= MAX_CLASS_TOPIC_LENGTH) meetingTopic = it },
+                        placeholder = "Skill topic"
+                    )
                     SkillCircleTimePickerControls(
                         hour24 = meetingHour24,
                         minute = meetingMinute,
@@ -2200,18 +2227,33 @@ fun PortfolioScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            GlassTextField(value = link, onValueChange = { link = it }, placeholder = "Portfolio or social URL")
+            GlassTextField(
+                value = link,
+                onValueChange = { if (it.length <= MAX_WORK_LINK_LENGTH) link = it },
+                placeholder = "Portfolio or social URL"
+            )
             GlassTextField(
                 value = bio,
-                onValueChange = { bio = it },
+                onValueChange = { if (it.length <= MAX_BIO_LENGTH) bio = it },
                 placeholder = "About your craft...",
                 singleLine = false,
                 height = 120.dp,
                 shape = RoundedCornerShape(20.dp)
             )
+            Text(
+                text = "${bio.length}/$MAX_BIO_LENGTH",
+                fontSize = 11.sp,
+                color = SkillCircleColors.Faint
+            )
             PrimaryButton(
                 text = "Save",
                 onClick = {
+                    val err = validateWorkLink(link)
+                        ?: validateTextLength(bio, "Bio", MAX_BIO_LENGTH, required = false)
+                    if (err != null) {
+                        store.showToast(err)
+                        return@PrimaryButton
+                    }
                     store.updateProfile(
                         successMessage = "Portfolio updated",
                         onSuccess = { store.navigateBack() }
@@ -2366,7 +2408,7 @@ fun SettingsScreen(
                     Text("Change email", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
                     GlassTextField(
                         value = newEmail,
-                        onValueChange = { newEmail = it },
+                        onValueChange = { if (it.length <= MAX_EMAIL_LENGTH) newEmail = it },
                         placeholder = "New email address",
                         height = 48.dp
                     )
@@ -2387,14 +2429,14 @@ fun SettingsScreen(
                     Text("Change password", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
                     GlassTextField(
                         value = newPassword,
-                        onValueChange = { newPassword = it },
+                        onValueChange = { if (it.length <= MAX_PASSWORD_LENGTH) newPassword = it },
                         placeholder = "New password (8+ chars, letter & number)",
                         isPassword = true,
                         height = 48.dp
                     )
                     GlassTextField(
                         value = confirmPassword,
-                        onValueChange = { confirmPassword = it },
+                        onValueChange = { if (it.length <= MAX_PASSWORD_LENGTH) confirmPassword = it },
                         placeholder = "Confirm new password",
                         isPassword = true,
                         height = 48.dp

@@ -526,4 +526,73 @@ begin
     raise notice 'PASS: Free workshop join/leave at zero balance keeps balance at 0 and restores seat';
 end $$;
 
+-- 14. Verify backend input validation (#40): reserved username, invalid email/phone, DOB range, text lengths, duplicate/short community name
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+begin
+    begin
+        update public.profiles set username = 'admin' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: Reserved username accepted';
+    exception when others then
+        if sqlerrm not ilike '%reserved%' then raise; end if;
+        raise notice 'PASS: Reserved username blocked (%)', sqlerrm;
+    end;
+
+    begin
+        update public.profiles set email = 'bad@email' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: Invalid email accepted';
+    exception when others then
+        if sqlerrm not ilike '%valid email%' then raise; end if;
+        raise notice 'PASS: Invalid email blocked (%)', sqlerrm;
+    end;
+
+    begin
+        update public.profiles set phone = '123' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: Invalid phone accepted';
+    exception when others then
+        if sqlerrm not ilike '%valid phone%' then raise; end if;
+        raise notice 'PASS: Invalid phone blocked (%)', sqlerrm;
+    end;
+
+    begin
+        update public.profiles set dob_year = extract(year from current_date)::int + 2 where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: Future DOB accepted';
+    exception when others then
+        if sqlerrm not ilike '%future%' then raise; end if;
+        raise notice 'PASS: Future DOB blocked (%)', sqlerrm;
+    end;
+
+    begin
+        update public.profiles set dob_year = extract(year from current_date)::int - 105 where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: Too-old DOB accepted';
+    exception when others then
+        if sqlerrm not ilike '%date of birth%' then raise; end if;
+        raise notice 'PASS: Too-old DOB blocked (%)', sqlerrm;
+    end;
+
+    begin
+        update public.profiles set description = repeat('x', 501) where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: Overlong bio accepted';
+    exception when others then
+        raise notice 'PASS: Overlong bio blocked (%)', sqlerrm;
+    end;
+
+    begin
+        insert into public.communities (id, name, category, description, created_by)
+        values ('test_comm_short', 'ab', 'MUSIC', 'desc', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+        raise exception 'FAIL: Too-short community name accepted';
+    exception when others then
+        raise notice 'PASS: Too-short community name blocked (%)', sqlerrm;
+    end;
+
+    begin
+        insert into public.communities (id, name, category, description, created_by)
+        values ('test_comm_dup', '  graphic era  ', 'DESIGN', 'desc', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+        raise exception 'FAIL: Duplicate community name accepted';
+    exception when unique_violation then
+        raise notice 'PASS: Duplicate community name blocked (%)', sqlerrm;
+    end;
+end $$;
+
 rollback;

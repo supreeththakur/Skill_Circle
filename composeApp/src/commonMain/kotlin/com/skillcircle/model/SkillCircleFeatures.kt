@@ -16,15 +16,23 @@ object AppLinks {
 
 // ==================== TEXT LENGTH LIMITS (#40) ====================
 
+const val MAX_NAME_LENGTH = 50
+const val MAX_EMAIL_LENGTH = 254
+const val MAX_PASSWORD_LENGTH = 128
+const val MAX_PHONE_INPUT_LENGTH = 20
+const val MAX_WORK_LINK_LENGTH = 250
 const val MAX_BIO_LENGTH = 500
 const val MAX_LOCATION_LENGTH = 100
 const val MAX_SKILL_NAME_LENGTH = 60
+const val MAX_PROFILE_SKILLS_LENGTH = 500
 const val MAX_MESSAGE_LENGTH = 1000
 const val MAX_SWAP_NOTE_LENGTH = 500
+const val MAX_CLASS_TOPIC_LENGTH = 140
 const val MAX_COMMUNITY_NAME_LENGTH = 60
 const val MAX_COMMUNITY_DESC_LENGTH = 400
 const val MAX_REVIEW_LENGTH = 600
 const val MAX_REPORT_REASON_LENGTH = 300
+const val MAX_REPORT_DETAILS_LENGTH = 1000
 const val MAX_WORKSHOP_TITLE_LENGTH = 80
 const val MAX_WORKSHOP_LOCATION_LENGTH = 120
 const val MAX_POST_LENGTH = 1000
@@ -100,14 +108,24 @@ private val URL_REGEX = Regex("^https?://[^\\s/$.?#].[^\\s]*$", RegexOption.IGNO
 fun validateEmail(raw: String): String? {
     val clean = raw.trim()
     if (clean.isEmpty()) return "Email address is required."
-    if (clean.length > 254) return "Email address is too long."
+    if (clean.length > MAX_EMAIL_LENGTH) return "Email address is too long."
     if (!EMAIL_REGEX.matches(clean)) return "Enter a valid email address (e.g. name@example.com)."
+    val atIdx = clean.indexOf('@')
+    val local = clean.substring(0, atIdx)
+    val domain = clean.substring(atIdx + 1)
+    if (local.startsWith('.') || local.endsWith('.') || local.contains("..")) {
+        return "Enter a valid email address (e.g. name@example.com)."
+    }
+    val labels = domain.split('.')
+    if (labels.any { it.isEmpty() || it.startsWith('-') || it.endsWith('-') }) {
+        return "Enter a valid email address (e.g. name@example.com)."
+    }
     return null
 }
 
 fun validatePasswordStrength(raw: String): String? {
     if (raw.length < 8) return "Password must be at least 8 characters."
-    if (raw.length > 128) return "Password must be 128 characters or fewer."
+    if (raw.length > MAX_PASSWORD_LENGTH) return "Password must be $MAX_PASSWORD_LENGTH characters or fewer."
     val hasLetter = raw.any { it.isLetter() }
     val hasDigit = raw.any { it.isDigit() }
     if (!hasLetter || !hasDigit) return "Password must include at least one letter and one number."
@@ -136,6 +154,21 @@ fun validateUsernameFull(raw: String): String? {
     return null
 }
 
+fun dobBounds(today: CalendarDate): Pair<CalendarDate, CalendarDate> {
+    val minYear = today.year - MAX_USER_AGE_YEARS
+    val maxYear = today.year - MIN_USER_AGE_YEARS
+    val minDay = today.dayOfMonth.coerceAtMost(daysInGregorianMonth(minYear, today.month))
+    val maxDay = today.dayOfMonth.coerceAtMost(daysInGregorianMonth(maxYear, today.month))
+    // On Feb 29, if minYear is not a leap year, age on Feb 28 is still MAX_USER_AGE_YEARS
+    // while Mar 1 is the earliest date that does not exceed MAX_USER_AGE_YEARS.
+    val minDate = if (today.month == 2 && today.dayOfMonth == 29 && minDay == 28) {
+        CalendarDate(minYear, 3, 1)
+    } else {
+        CalendarDate(minYear, today.month, minDay)
+    }
+    return minDate to CalendarDate(maxYear, today.month, maxDay)
+}
+
 fun validateDobAgeRange(date: CalendarDate, today: CalendarDate): String? {
     if (!date.isValid()) return "Please choose a valid date of birth."
     if (date > today) return "Date of birth cannot be in the future."
@@ -150,6 +183,61 @@ fun validateDobAgeRange(date: CalendarDate, today: CalendarDate): String? {
     }
 }
 
+fun validateProfileDob(
+    dobYear: Int,
+    dobMonthIndex0Based: Int,
+    dobDay: Int,
+    today: CalendarDate
+): String? {
+    if (dobMonthIndex0Based !in 0..11) return "Please choose a valid date of birth."
+    return validateDobAgeRange(CalendarDate(dobYear, dobMonthIndex0Based + 1, dobDay), today)
+}
+
+fun validateProfileUpdate(
+    previous: UserProfile,
+    updated: UserProfile,
+    today: CalendarDate
+): String? {
+    if (updated.firstName != previous.firstName) {
+        validateTextLength(updated.firstName, "First name", MAX_NAME_LENGTH, required = false)?.let { return it }
+    }
+    if (updated.lastName != previous.lastName) {
+        validateTextLength(updated.lastName, "Last name", MAX_NAME_LENGTH, required = false)?.let { return it }
+    }
+    if (updated.email != previous.email && updated.email.isNotBlank()) {
+        validateEmail(updated.email)?.let { return it }
+    }
+    if (updated.phone != previous.phone) {
+        validatePhone(updated.phone, required = false)?.let { return it }
+    }
+    val cleanedUsername = normalizeUsername(updated.username)
+    if (cleanedUsername != normalizeUsername(previous.username) && cleanedUsername.isNotBlank()) {
+        validateUsernameFull(cleanedUsername)?.let { return it }
+    }
+    if (updated.location != previous.location) {
+        validateTextLength(updated.location, "Location", MAX_LOCATION_LENGTH, required = false)?.let { return it }
+    }
+    if (updated.description != previous.description) {
+        validateTextLength(updated.description, "Bio", MAX_BIO_LENGTH, required = false)?.let { return it }
+    }
+    if (updated.workLink != previous.workLink) {
+        validateWorkLink(updated.workLink)?.let { return it }
+    }
+    if (updated.skillOwned != previous.skillOwned) {
+        validateTextLength(updated.skillOwned, "Teach skills", MAX_PROFILE_SKILLS_LENGTH, required = false)?.let { return it }
+    }
+    if (updated.achievements != previous.achievements) {
+        validateTextLength(updated.achievements, "Learning skills", MAX_PROFILE_SKILLS_LENGTH, required = false)?.let { return it }
+    }
+    if (updated.dobYear != previous.dobYear ||
+        updated.dobMonthIndex != previous.dobMonthIndex ||
+        updated.dobDay != previous.dobDay
+    ) {
+        validateProfileDob(updated.dobYear, updated.dobMonthIndex, updated.dobDay, today)?.let { return it }
+    }
+    return null
+}
+
 fun validateTextLength(value: String, fieldLabel: String, maxLength: Int, required: Boolean = false): String? {
     val clean = value.trim()
     if (required && clean.isEmpty()) return "$fieldLabel is required."
@@ -160,7 +248,7 @@ fun validateTextLength(value: String, fieldLabel: String, maxLength: Int, requir
 fun validateWorkLink(raw: String): String? {
     val clean = raw.trim()
     if (clean.isEmpty()) return null
-    if (clean.length > 250) return "Link must be 250 characters or fewer."
+    if (clean.length > MAX_WORK_LINK_LENGTH) return "Link must be $MAX_WORK_LINK_LENGTH characters or fewer."
     if (!URL_REGEX.matches(clean)) return "Enter a valid link starting with https:// or http://"
     return null
 }

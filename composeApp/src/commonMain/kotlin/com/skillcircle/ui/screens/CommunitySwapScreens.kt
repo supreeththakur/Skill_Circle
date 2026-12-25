@@ -46,6 +46,7 @@ import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.CommunityGroup
+import com.skillcircle.model.MAX_COMMUNITY_NAME_LENGTH
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
@@ -53,6 +54,7 @@ import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.WorkshopJoinGuard
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.resolveSwapDisplayTime
+import com.skillcircle.model.validateCommunityName
 import com.skillcircle.platform.currentTimezoneLabel
 import com.skillcircle.platform.epochMillisToLocalDateTime
 import com.skillcircle.state.SkillCircleStore
@@ -183,10 +185,12 @@ fun CommunityScreen(
 
     if (showCreateDialog) {
         CreateCommunityGlassDialog(
+            existingNames = store.communities.map { it.name },
             onCreate = { name, category ->
-                store.createCommunity(name, category)
-                segmentIdx = 1
-                showCreateDialog = false
+                if (store.createCommunity(name, category)) {
+                    segmentIdx = 1
+                    showCreateDialog = false
+                }
             },
             onDismiss = { showCreateDialog = false }
         )
@@ -434,11 +438,13 @@ private fun CommunityGroupGlassCard(
 
 @Composable
 private fun CreateCommunityGlassDialog(
+    existingNames: List<String>,
     onCreate: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Music") }
+    val nameError = if (name.isNotBlank()) validateCommunityName(name, existingNames) else null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -453,12 +459,28 @@ private fun CreateCommunityGlassDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { if (it.length <= MAX_COMMUNITY_NAME_LENGTH) name = it },
                     placeholder = "Circle or workshop title"
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = nameError.orEmpty(),
+                        fontSize = 12.sp,
+                        color = SkillCircleColors.Accent,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${name.length}/$MAX_COMMUNITY_NAME_LENGTH",
+                        fontSize = 11.sp,
+                        color = SkillCircleColors.Faint
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SeedData.exploreCategories.drop(1).take(3).forEach { cat ->
                         GlassChip(
@@ -475,7 +497,7 @@ private fun CreateCommunityGlassDialog(
                 text = "Create",
                 height = 42.dp,
                 fontSize = 14,
-                enabled = name.isNotBlank(),
+                enabled = name.isNotBlank() && nameError == null,
                 onClick = { onCreate(name, category) },
                 modifier = Modifier.width(120.dp)
             )

@@ -50,9 +50,19 @@ import com.skillcircle.model.ExploreArticle
 import com.skillcircle.model.ExploreFilterState
 import com.skillcircle.model.HistoryItem
 import com.skillcircle.model.MAX_BIO_LENGTH
+import com.skillcircle.model.MAX_CLASS_TOPIC_LENGTH
 import com.skillcircle.model.MAX_LOCATION_LENGTH
 import com.skillcircle.model.MAX_MESSAGE_LENGTH
+import com.skillcircle.model.MAX_NAME_LENGTH
+import com.skillcircle.model.MAX_POST_LENGTH
+import com.skillcircle.model.MAX_PROFILE_SKILLS_LENGTH
+import com.skillcircle.model.MAX_REPORT_DETAILS_LENGTH
+import com.skillcircle.model.MAX_REPORT_REASON_LENGTH
+import com.skillcircle.model.MAX_REVIEW_LENGTH
+import com.skillcircle.model.MAX_SKILL_NAME_LENGTH
 import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
+import com.skillcircle.model.MAX_WORKSHOP_LOCATION_LENGTH
+import com.skillcircle.model.MAX_WORKSHOP_TITLE_LENGTH
 import com.skillcircle.model.Mentor
 import com.skillcircle.model.ProfileCompleteness
 import com.skillcircle.model.ReciprocalMatchResult
@@ -109,6 +119,8 @@ import com.skillcircle.model.validateFutureScheduleProposal
 import com.skillcircle.model.validateOnboardingCompleteness
 import com.skillcircle.model.validatePasswordStrength
 import com.skillcircle.model.validatePhone
+import com.skillcircle.model.validateProfileDob
+import com.skillcircle.model.validateProfileUpdate
 import com.skillcircle.model.validateTextLength
 import com.skillcircle.model.validateUsernameFull
 import com.skillcircle.model.validateWorkLink
@@ -792,10 +804,20 @@ class SkillCircleStore {
                 "You don't have enough time credits to join this workshop."
             isDuplicateUsernameError(msg) ->
                 "That username is already taken. Please choose another."
+            msg.contains("idx_communities_name_unique", ignoreCase = true) ||
+                msg.contains("communities_name", ignoreCase = true) ->
+                "A community with that name already exists."
             msg.contains("idx_swap_requests_unique_pending", ignoreCase = true) ||
                 msg.contains("23505", ignoreCase = true) ||
                 msg.contains("duplicate key", ignoreCase = true) ->
                 "A pending swap request already exists for this member."
+            msg.contains("reserved", ignoreCase = true) && msg.contains("username", ignoreCase = true) ->
+                "That username is reserved. Please choose another."
+            msg.contains("date of birth", ignoreCase = true) ||
+                msg.contains("at least 13 years old", ignoreCase = true) ->
+                "Please enter a valid date of birth (ages 13–100)."
+            msg.contains("profiles_text_lengths_check", ignoreCase = true) ->
+                "One or more profile fields exceed the allowed character limit."
             msg.contains("PGRST", ignoreCase = true) ||
                 msg.contains("schema cache", ignoreCase = true) ||
                 msg.contains("supabase", ignoreCase = true) ->
@@ -2294,8 +2316,8 @@ class SkillCircleStore {
 
     fun sendPasswordReset(email: String) {
         val cleaned = email.trim()
-        if (!cleaned.contains("@")) {
-            showToast("Enter a valid email address")
+        validateEmail(cleaned)?.let {
+            showToast(it)
             return
         }
         backendScope.launch {
@@ -2318,8 +2340,12 @@ class SkillCircleStore {
         val cleanedLast = lastName.trim()
         val cleanedUsername = normalizeUsername(username)
         val cleanedPhone = phone.trim()
-        if (cleanedFirst.isBlank()) {
-            showToast("Enter your first name.")
+        validateTextLength(cleanedFirst, "First name", MAX_NAME_LENGTH, required = true)?.let {
+            showToast(it)
+            return
+        }
+        validateTextLength(cleanedLast, "Last name", MAX_NAME_LENGTH, required = false)?.let {
+            showToast(it)
             return
         }
         validateEmail(cleanedEmail)?.let {
@@ -2412,8 +2438,8 @@ class SkillCircleStore {
 
     fun updateUsername(rawUsername: String): Boolean {
         val clean = normalizeUsername(rawUsername)
-        if (!isValidUsername(clean)) {
-            showToast("Username must be 3-24 chars (a-z, 0-9, _ or .)")
+        validateUsernameFull(clean)?.let {
+            showToast(it)
             return false
         }
         val uid = currentUserId
@@ -2618,12 +2644,21 @@ class SkillCircleStore {
             replaceRoot(AppRoute.Login)
             return
         }
-        validateOnboardingCompleteness(
-            teachSkills = parsedTeachSkills(),
-            wantSkills = parsedWantSkills(),
-            freeDays = freeDays.toList()
-        )?.let { msg ->
-            showToast(msg)
+        val profileErr = validateTextLength(userProfile.firstName, "First name", MAX_NAME_LENGTH, required = false)
+            ?: validateTextLength(userProfile.lastName, "Last name", MAX_NAME_LENGTH, required = false)
+            ?: userProfile.username.takeIf { it.isNotBlank() }?.let { validateUsernameFull(it) }
+            ?: validatePhone(userProfile.phone, required = false)
+            ?: validateProfileDob(userProfile.dobYear, userProfile.dobMonthIndex, userProfile.dobDay, currentLocalDate())
+            ?: validateTextLength(userProfile.location, "Location", MAX_LOCATION_LENGTH, required = false)
+            ?: validateTextLength(userProfile.description, "Bio", MAX_BIO_LENGTH, required = false)
+            ?: validateWorkLink(userProfile.workLink)
+            ?: validateOnboardingCompleteness(
+                teachSkills = parsedTeachSkills(),
+                wantSkills = parsedWantSkills(),
+                freeDays = freeDays.toList()
+            )
+        if (profileErr != null) {
+            showToast(profileErr)
             return
         }
         if (isAuthBusy) return
@@ -2709,6 +2744,10 @@ class SkillCircleStore {
         val updatedRaw = userProfile.transform()
         val cleanedHandle = normalizeUsername(updatedRaw.username)
         val updated = if (updatedRaw.username != cleanedHandle) updatedRaw.copy(username = cleanedHandle) else updatedRaw
+        validateProfileUpdate(previousProfile, updated, currentLocalDate())?.let {
+            showToast(it)
+            return
+        }
         val usernameChanged = cleanedHandle != previousProfile.username && cleanedHandle.isNotBlank()
         userProfile = updated
         if (currentUserId == null) {
@@ -3344,16 +3383,16 @@ class SkillCircleStore {
         }
     }
 
-    fun createCommunity(name: String, category: String) {
-        val uid = requireSignedInUser() ?: return
+    fun createCommunity(name: String, category: String): Boolean {
+        val uid = requireSignedInUser() ?: return false
         if (isCatalogReadOnly) {
             showToast("Offline catalog is read-only. Reconnect to create communities.")
-            return
+            return false
         }
         val trimmed = name.trim()
         validateCommunityName(trimmed, communities.map { it.name })?.let {
             showToast(it)
-            return
+            return false
         }
         val group = CommunityGroup(
             id = nextRemoteId("comm", uid),
@@ -3395,6 +3434,7 @@ class SkillCircleStore {
                 reportBackendError("Create community", err)
             }
         }
+        return true
     }
 
     fun ensureThreadForMentor(mentor: Mentor): String {
@@ -3587,6 +3627,10 @@ class SkillCircleStore {
         val uid = requireSignedInUser() ?: return
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        validateTextLength(trimmed, "Message", MAX_MESSAGE_LENGTH, required = true)?.let {
+            showToast(it)
+            return
+        }
         val cleanThreadId = threadId.trim()
         if (cleanThreadId.isEmpty()) {
             showToast("Conversation not found")
@@ -3726,6 +3770,13 @@ class SkillCircleStore {
             showToast("Schedule invites can only be sent in a chat with another member")
             onResult?.invoke(false)
             return
+        }
+        scheduleProposal?.note?.let { note ->
+            validateTextLength(note, "Session note", MAX_SWAP_NOTE_LENGTH, required = false)?.let {
+                showToast(it)
+                onResult?.invoke(false)
+                return
+            }
         }
         val myDisplayName = userProfile.fullName
         val now = currentTimestampLabel()
@@ -3965,6 +4016,10 @@ class SkillCircleStore {
             return
         }
         val cleanTiming = timingLabel.ifBlank { "4:00 - 6:00 pm" }
+        validateTextLength(topic, "Topic", MAX_CLASS_TOPIC_LENGTH, required = false)?.let {
+            showToast(it)
+            return
+        }
         validateFutureScheduleProposal(resolvedDate, cleanTiming, currentLocalDate(), currentTimeMinutesOfDay())?.let {
             showToast(it)
             return
@@ -4052,6 +4107,10 @@ class SkillCircleStore {
         )
         if (resolvedDraftDate == null) {
             showToast("Please choose a valid class date.")
+            return
+        }
+        validateTextLength(draftNote, "Session note", MAX_SWAP_NOTE_LENGTH, required = false)?.let {
+            showToast(it)
             return
         }
         validateFutureScheduleProposal(
@@ -4147,20 +4206,28 @@ class SkillCircleStore {
         }
     }
 
-    fun addTeachSkill(name: String, level: String) {
+    fun addTeachSkill(name: String, level: String): Boolean {
         val cleaned = name.trim()
-        if (cleaned.isEmpty()) return
+        validateTextLength(cleaned, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)?.let {
+            showToast(it)
+            return false
+        }
         val existing = parsedTeachSkills().toMutableList()
         if (existing.none { it.name.equals(cleaned, ignoreCase = true) }) {
             existing.add(TeachSkillEntry(cleaned, level))
         }
         val formatted = existing.joinToString(", ") { "${it.name} (${it.level})" }
+        validateTextLength(formatted, "Teach skills", MAX_PROFILE_SKILLS_LENGTH, required = false)?.let {
+            showToast(it)
+            return false
+        }
         updateProfile {
             copy(
                 skillOwned = formatted,
                 occupation = occupation.ifBlank { cleaned }
             )
         }
+        return true
     }
 
     fun removeTeachSkill(name: String) {
@@ -4173,16 +4240,27 @@ class SkillCircleStore {
     fun parsedWantSkills(): List<String> =
         userProfile.achievements.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
-    fun toggleWantSkill(skill: String) {
+    fun toggleWantSkill(skill: String): Boolean {
         val cleaned = skill.trim()
-        if (cleaned.isEmpty()) return
+        if (cleaned.isEmpty()) return false
         val current = parsedWantSkills().toMutableList()
-        if (current.any { it.equals(cleaned, ignoreCase = true) }) {
+        val isRemoving = current.any { it.equals(cleaned, ignoreCase = true) }
+        if (isRemoving) {
             current.removeAll { it.equals(cleaned, ignoreCase = true) }
         } else {
+            validateTextLength(cleaned, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)?.let {
+                showToast(it)
+                return false
+            }
             current.add(cleaned)
+            val formatted = current.joinToString(", ")
+            validateTextLength(formatted, "Learning skills", MAX_PROFILE_SKILLS_LENGTH, required = false)?.let {
+                showToast(it)
+                return false
+            }
         }
         updateProfile { copy(achievements = current.joinToString(", ")) }
+        return true
     }
 
     fun toggleFreeDay(dayIdx: Int) {
@@ -4384,6 +4462,10 @@ class SkillCircleStore {
         review: String
     ) {
         val uid = requireSignedInUser() ?: return
+        validateTextLength(review, "Review", MAX_REVIEW_LENGTH, required = false)?.let {
+            showToast(it)
+            return
+        }
         val guard = evaluateClassCompletionGuard(
             scheduledClass = scheduledClass,
             completedClassIds = completedClassIds,
@@ -4791,13 +4873,22 @@ class SkillCircleStore {
             showToast("Please select or enter a reason for reporting.")
             return
         }
+        validateTextLength(cleanReason, "Reason", MAX_REPORT_REASON_LENGTH, required = true)?.let {
+            showToast(it)
+            return
+        }
+        val cleanDetails = details.trim()
+        validateTextLength(cleanDetails, "Details", MAX_REPORT_DETAILS_LENGTH, required = false)?.let {
+            showToast(it)
+            return
+        }
         val row = ReportRow(
             id = nextRemoteId("rpt", uid),
             reporterId = uid,
             reportedUserId = target.id.takeIf { isUuid(it) },
             reportedName = target.name,
             reason = cleanReason,
-            details = details.trim().take(1000)
+            details = cleanDetails
         )
         backendScope.launch {
             supabase.submitReport(row)
@@ -4864,8 +4955,8 @@ class SkillCircleStore {
         val uid = requireSignedInUser() ?: return
         val clean = body.trim()
         if (clean.isEmpty()) return
-        if (clean.length > 1000) {
-            showToast("Post must be 1000 characters or fewer.")
+        validateTextLength(clean, "Post", MAX_POST_LENGTH, required = true)?.let {
+            showToast(it)
             return
         }
         val row = CommunityPostRow(
@@ -4899,14 +4990,23 @@ class SkillCircleStore {
             showToast("Workshop title must be at least 3 characters.")
             return
         }
+        validateTextLength(cleanTitle, "Workshop title", MAX_WORKSHOP_TITLE_LENGTH, required = true)?.let {
+            showToast(it)
+            return
+        }
+        val cleanLocation = location.trim().ifBlank { "Online" }
+        validateTextLength(cleanLocation, "Location", MAX_WORKSHOP_LOCATION_LENGTH, required = false)?.let {
+            showToast(it)
+            return
+        }
         val row = WorkshopRow(
             id = nextRemoteId("ws", uid),
-            title = cleanTitle.take(80),
+            title = cleanTitle,
             hostId = uid,
             hostName = userProfile.fullName,
             communityId = communityId,
             dateTimeLabel = dateTimeLabel.trim().ifBlank { "TBD" },
-            location = location.trim().ifBlank { "Online" },
+            location = cleanLocation,
             filledSeats = 0,
             totalSeats = totalSeats.coerceIn(1, 500),
             creditCost = creditCost.coerceIn(0, 5),
@@ -4959,6 +5059,10 @@ class SkillCircleStore {
         } else {
             null
         }
+        validateTextLength(message, "Message", MAX_SWAP_NOTE_LENGTH, required = false)?.let {
+            showToast(it)
+            return
+        }
         backendScope.launch {
             supabase.counterProposeSwap(
                 swapId = swapId,
@@ -4994,6 +5098,10 @@ class SkillCircleStore {
         val targetDate = resolveScheduledClassDateFromParts(year, monthName, dayOfMonth)
         if (targetDate == null) {
             showToast("Please choose a valid date.")
+            return
+        }
+        validateTextLength(reason, "Reason", MAX_REPORT_REASON_LENGTH, required = false)?.let {
+            showToast(it)
             return
         }
         validateFutureScheduleProposal(targetDate, timingLabel, currentLocalDate(), currentTimeMinutesOfDay())?.let {

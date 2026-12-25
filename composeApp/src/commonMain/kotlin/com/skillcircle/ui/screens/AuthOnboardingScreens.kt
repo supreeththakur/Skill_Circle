@@ -59,12 +59,24 @@ import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.CalendarDate
+import com.skillcircle.model.MAX_BIO_LENGTH
+import com.skillcircle.model.MAX_EMAIL_LENGTH
+import com.skillcircle.model.MAX_LOCATION_LENGTH
+import com.skillcircle.model.MAX_NAME_LENGTH
+import com.skillcircle.model.MAX_PASSWORD_LENGTH
+import com.skillcircle.model.MAX_PHONE_INPUT_LENGTH
+import com.skillcircle.model.MAX_SKILL_NAME_LENGTH
+import com.skillcircle.model.daysInGregorianMonth
+import com.skillcircle.model.dobBounds
 import com.skillcircle.model.validateEmail
 import com.skillcircle.model.validatePasswordStrength
 import com.skillcircle.model.validatePhone
+import com.skillcircle.model.validateProfileDob
+import com.skillcircle.model.validateTextLength
 import com.skillcircle.model.validateUsernameFull
-import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.rememberPhotoPicker
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -495,8 +507,13 @@ fun LoginScreen(store: SkillCircleStore) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    showForgotDialog = false
-                    store.sendPasswordReset(resetEmail)
+                    val err = validateEmail(resetEmail)
+                    if (err != null) {
+                        store.showToast(err)
+                    } else {
+                        showForgotDialog = false
+                        store.sendPasswordReset(resetEmail)
+                    }
                 }) {
                     Text("Send link", color = SkillCircleColors.Accent, fontWeight = FontWeight.Bold)
                 }
@@ -554,14 +571,14 @@ fun CreateAccountScreen(store: SkillCircleStore) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassTextField(
                     value = firstName,
-                    onValueChange = { firstName = it },
+                    onValueChange = { if (it.length <= MAX_NAME_LENGTH) firstName = it },
                     placeholder = "First name",
                     leading = { PersonNavIcon(size = 18.dp, tint = SkillCircleColors.Secondary) },
                     modifier = Modifier.weight(1f)
                 )
                 GlassTextField(
                     value = lastName,
-                    onValueChange = { lastName = it },
+                    onValueChange = { if (it.length <= MAX_NAME_LENGTH) lastName = it },
                     placeholder = "Last name",
                     modifier = Modifier.weight(1f)
                 )
@@ -570,7 +587,7 @@ fun CreateAccountScreen(store: SkillCircleStore) {
             GlassTextField(
                 value = username,
                 onValueChange = { raw ->
-                    username = raw.replace(" ", "").removePrefix("@").lowercase()
+                    username = raw.replace(" ", "").removePrefix("@").lowercase().take(24)
                 },
                 placeholder = "Username * (e.g. aarav_dev)",
                 leading = {
@@ -582,10 +599,11 @@ fun CreateAccountScreen(store: SkillCircleStore) {
                     )
                 }
             )
-            if (username.isNotBlank() && !isValidUsername(username)) {
+            val usernameError = if (username.isNotBlank()) validateUsernameFull(username) else null
+            if (usernameError != null) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Use 3-24 characters: a-z, 0-9, _ or .",
+                    text = usernameError,
                     fontSize = 12.sp,
                     color = SkillCircleColors.Accent
                 )
@@ -593,21 +611,39 @@ fun CreateAccountScreen(store: SkillCircleStore) {
             Spacer(Modifier.height(12.dp))
             GlassTextField(
                 value = phone,
-                onValueChange = { phone = it },
+                onValueChange = { if (it.length <= MAX_PHONE_INPUT_LENGTH) phone = it },
                 placeholder = "Phone (optional)"
             )
+            val phoneError = if (phone.isNotBlank()) validatePhone(phone, required = false) else null
+            if (phoneError != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = phoneError,
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Accent
+                )
+            }
             Spacer(Modifier.height(12.dp))
             GlassTextField(
                 value = email,
-                onValueChange = { email = it },
+                onValueChange = { if (it.length <= MAX_EMAIL_LENGTH) email = it },
                 placeholder = "Email",
                 leading = { MailIcon(size = 18.dp) }
             )
+            val emailError = if (email.isNotBlank()) validateEmail(email) else null
+            if (emailError != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = emailError,
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Accent
+                )
+            }
             Spacer(Modifier.height(12.dp))
             GlassTextField(
                 value = password,
-                onValueChange = { password = it },
-                placeholder = "Password (6+ chars)",
+                onValueChange = { if (it.length <= MAX_PASSWORD_LENGTH) password = it },
+                placeholder = "Password (8+ chars, letter & number)",
                 isPassword = true,
                 passwordVisible = showPassword,
                 leading = { LockIcon(size = 18.dp) },
@@ -619,17 +655,25 @@ fun CreateAccountScreen(store: SkillCircleStore) {
                     )
                 }
             )
+            val passwordError = if (password.isNotBlank()) validatePasswordStrength(password) else null
+            if (passwordError != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = passwordError,
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Accent
+                )
+            }
             Spacer(Modifier.height(20.dp))
             PrimaryButton(
                 text = if (store.isAuthBusy) "Creating account..." else "Continue",
                 onClick = {
-                    val err = when {
-                        firstName.isBlank() -> "Enter your first name."
-                        else -> validateEmail(email)
-                            ?: validatePhone(phone, required = false)
-                            ?: validateUsernameFull(username)
-                            ?: validatePasswordStrength(password)
-                    }
+                    val err = validateTextLength(firstName, "First name", MAX_NAME_LENGTH, required = true)
+                        ?: validateTextLength(lastName, "Last name", MAX_NAME_LENGTH, required = false)
+                        ?: validateEmail(email)
+                        ?: validatePhone(phone, required = false)
+                        ?: validateUsernameFull(username)
+                        ?: validatePasswordStrength(password)
                     if (err != null) {
                         store.showToast(err)
                     } else {
@@ -681,6 +725,12 @@ fun CreateAccountScreen(store: SkillCircleStore) {
 fun PersonalDobScreen(store: SkillCircleStore, fromAccount: Boolean) {
     // Streamlined transition: direct date of birth glass view into Your skills (Step 2 of 3)
     val profile = store.userProfile
+    val today = remember { currentLocalDate() }
+    val (minDob, maxDob) = remember(today) { dobBounds(today) }
+    var dobMonthIndex by remember(profile.dobMonthIndex) { mutableStateOf(profile.dobMonthIndex.coerceIn(0, 11)) }
+    var dobYear by remember(profile.dobYear) { mutableStateOf(profile.dobYear) }
+    var dobDay by remember(profile.dobDay) { mutableStateOf(profile.dobDay) }
+    val dobError = validateProfileDob(dobYear, dobMonthIndex, dobDay, today)
 
     Column(
         modifier = Modifier
@@ -706,31 +756,81 @@ fun PersonalDobScreen(store: SkillCircleStore, fromAccount: Boolean) {
             )
             Spacer(Modifier.height(20.dp))
             SkillCircleCalendarCard(
-                monthIndex = profile.dobMonthIndex,
-                year = profile.dobYear,
-                selectedDay = profile.dobDay,
+                monthIndex = dobMonthIndex,
+                year = dobYear,
+                selectedDay = dobDay,
                 showYearInTitle = true,
                 mondayFirst = false,
+                minDate = minDob,
+                maxDate = maxDob,
                 onPreviousMonth = {
-                    val m = profile.dobMonthIndex
-                    val newM = if (m == 0) 11 else m - 1
-                    val newY = if (m == 0) profile.dobYear - 1 else profile.dobYear
-                    store.updateProfile { copy(dobMonthIndex = newM, dobYear = newY) }
+                    val newM = if (dobMonthIndex == 0) 11 else dobMonthIndex - 1
+                    val newY = if (dobMonthIndex == 0) dobYear - 1 else dobYear
+                    if (newY > minDob.year || (newY == minDob.year && newM >= minDob.month - 1)) {
+                        val maxDayInMonth = daysInGregorianMonth(newY, newM + 1)
+                        val clampedDay = dobDay.coerceIn(1, maxDayInMonth)
+                        dobMonthIndex = newM
+                        dobYear = newY
+                        dobDay = if (newY == minDob.year && newM == minDob.month - 1) {
+                            clampedDay.coerceAtLeast(minDob.dayOfMonth)
+                        } else {
+                            clampedDay
+                        }
+                    }
                 },
                 onNextMonth = {
-                    val m = profile.dobMonthIndex
-                    val newM = (m + 1) % 12
-                    val newY = if (m == 11) profile.dobYear + 1 else profile.dobYear
-                    store.updateProfile { copy(dobMonthIndex = newM, dobYear = newY) }
+                    val newM = (dobMonthIndex + 1) % 12
+                    val newY = if (dobMonthIndex == 11) dobYear + 1 else dobYear
+                    if (newY < maxDob.year || (newY == maxDob.year && newM <= maxDob.month - 1)) {
+                        val maxDayInMonth = daysInGregorianMonth(newY, newM + 1)
+                        val clampedDay = dobDay.coerceIn(1, maxDayInMonth)
+                        dobMonthIndex = newM
+                        dobYear = newY
+                        dobDay = if (newY == maxDob.year && newM == maxDob.month - 1) {
+                            clampedDay.coerceAtMost(maxDob.dayOfMonth)
+                        } else {
+                            clampedDay
+                        }
+                    }
                 },
                 onDayClick = { day ->
-                    store.updateProfile { copy(dobDay = day) }
+                    val candidate = CalendarDate(dobYear, dobMonthIndex + 1, day)
+                    if (candidate in minDob..maxDob) {
+                        dobDay = day
+                    }
                 }
             )
+            if (dobError != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = dobError,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = SkillCircleColors.Accent
+                )
+            }
         }
         PrimaryButton(
             text = "Continue to skills",
-            onClick = { store.navigate(AppRoute.PersonalCore(fromAccount)) },
+            onClick = {
+                val err = validateProfileDob(dobYear, dobMonthIndex, dobDay, today)
+                if (err != null) {
+                    store.showToast(err)
+                    return@PrimaryButton
+                }
+                if (dobYear != profile.dobYear || dobMonthIndex != profile.dobMonthIndex || dobDay != profile.dobDay) {
+                    val chosenMonth = dobMonthIndex
+                    val chosenYear = dobYear
+                    val chosenDay = dobDay
+                    store.updateProfile(
+                        onSuccess = { store.navigate(AppRoute.PersonalCore(fromAccount)) }
+                    ) {
+                        copy(dobMonthIndex = chosenMonth, dobYear = chosenYear, dobDay = chosenDay)
+                    }
+                } else {
+                    store.navigate(AppRoute.PersonalCore(fromAccount))
+                }
+            },
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
         )
     }
@@ -921,6 +1021,10 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
                     store.navigateBack()
                     store.showToast("Skills saved")
                 } else {
+                    if (teachSkills.isEmpty()) {
+                        store.showToast("Add at least one skill you can teach to continue.")
+                        return@PrimaryButton
+                    }
                     store.navigate(AppRoute.PersonalBio(fromAccount = false))
                 }
             },
@@ -942,8 +1046,13 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     GlassTextField(
                         value = newSkillName,
-                        onValueChange = { newSkillName = it },
+                        onValueChange = { if (it.length <= MAX_SKILL_NAME_LENGTH) newSkillName = it },
                         placeholder = "e.g. Python Basics"
+                    )
+                    Text(
+                        text = "${newSkillName.length}/$MAX_SKILL_NAME_LENGTH",
+                        fontSize = 11.sp,
+                        color = SkillCircleColors.Faint
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SeedData.skillLevels.forEach { lvl ->
@@ -958,8 +1067,12 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    store.addTeachSkill(newSkillName, newLevel)
-                    showAddTeachDialog = false
+                    val err = validateTextLength(newSkillName, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
+                    if (err != null) {
+                        store.showToast(err)
+                    } else if (store.addTeachSkill(newSkillName, newLevel)) {
+                        showAddTeachDialog = false
+                    }
                 }) { Text("Add", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) }
             },
             dismissButton = {
@@ -976,18 +1089,27 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             shape = RoundedCornerShape(24.dp),
             title = { Text("Add a skill to learn", fontWeight = FontWeight.Bold) },
             text = {
-                GlassTextField(
-                    value = wantInput,
-                    onValueChange = { wantInput = it },
-                    placeholder = "e.g. Classical Guitar"
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassTextField(
+                        value = wantInput,
+                        onValueChange = { if (it.length <= MAX_SKILL_NAME_LENGTH) wantInput = it },
+                        placeholder = "e.g. Classical Guitar"
+                    )
+                    Text(
+                        text = "${wantInput.length}/$MAX_SKILL_NAME_LENGTH",
+                        fontSize = 11.sp,
+                        color = SkillCircleColors.Faint
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (wantInput.isNotBlank()) {
-                        store.toggleWantSkill(wantInput)
+                    val err = validateTextLength(wantInput, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
+                    if (err != null) {
+                        store.showToast(err)
+                    } else if (store.toggleWantSkill(wantInput)) {
+                        showAddWantDialog = false
                     }
-                    showAddWantDialog = false
                 }) { Text("Add", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) }
             },
             dismissButton = {
@@ -1026,14 +1148,22 @@ fun PersonalBioScreen(store: SkillCircleStore, fromAccount: Boolean) {
         Spacer(Modifier.height(18.dp))
 
         GlassCard(cornerRadius = 26.dp, contentPadding = PaddingValues(18.dp)) {
-            GlassTextField(value = firstName, onValueChange = { firstName = it }, placeholder = "First name")
+            GlassTextField(
+                value = firstName,
+                onValueChange = { if (it.length <= MAX_NAME_LENGTH) firstName = it },
+                placeholder = "First name"
+            )
             Spacer(Modifier.height(12.dp))
-            GlassTextField(value = lastName, onValueChange = { lastName = it }, placeholder = "Last name")
+            GlassTextField(
+                value = lastName,
+                onValueChange = { if (it.length <= MAX_NAME_LENGTH) lastName = it },
+                placeholder = "Last name"
+            )
             Spacer(Modifier.height(12.dp))
             GlassTextField(
                 value = username,
                 onValueChange = { raw ->
-                    username = raw.replace(" ", "").removePrefix("@").lowercase()
+                    username = raw.replace(" ", "").removePrefix("@").lowercase().take(24)
                 },
                 placeholder = if (profile.username.isBlank()) "Add a username * (e.g. aarav_dev)" else "Username",
                 leading = {
@@ -1045,47 +1175,76 @@ fun PersonalBioScreen(store: SkillCircleStore, fromAccount: Boolean) {
                     )
                 }
             )
-            if (username.isNotBlank() && !isValidUsername(username)) {
+            val bioUsernameError = if (username.isNotBlank()) validateUsernameFull(username) else null
+            if (bioUsernameError != null) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Use 3-24 characters: a-z, 0-9, _ or .",
+                    text = bioUsernameError,
                     fontSize = 12.sp,
                     color = SkillCircleColors.Accent
                 )
             }
             Spacer(Modifier.height(12.dp))
-            GlassTextField(value = location, onValueChange = { location = it }, placeholder = "City / Neighborhood (e.g. Belagavi)")
-            Spacer(Modifier.height(12.dp))
+            GlassTextField(
+                value = location,
+                onValueChange = { if (it.length <= MAX_LOCATION_LENGTH) location = it },
+                placeholder = "City / Neighborhood (e.g. Belagavi)"
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "${location.length}/$MAX_LOCATION_LENGTH",
+                fontSize = 11.sp,
+                color = SkillCircleColors.Faint
+            )
+            Spacer(Modifier.height(8.dp))
             GlassTextField(
                 value = bio,
-                onValueChange = { bio = it },
+                onValueChange = { if (it.length <= MAX_BIO_LENGTH) bio = it },
                 placeholder = "Short bio about what you teach...",
                 singleLine = false,
                 height = 100.dp
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "${bio.length}/$MAX_BIO_LENGTH",
+                fontSize = 11.sp,
+                color = SkillCircleColors.Faint
+            )
+            Spacer(Modifier.height(16.dp))
             PrimaryButton(
                 text = if (fromAccount) "Save profile" else "Continue",
                 onClick = {
                     val cleanUsername = normalizeUsername(username)
-                    if (cleanUsername.isNotBlank() && !isValidUsername(cleanUsername)) {
-                        store.showToast("Username must be 3-24 chars (a-z, 0-9, _ or .)")
+                    val err = validateTextLength(firstName, "First name", MAX_NAME_LENGTH, required = false)
+                        ?: validateTextLength(lastName, "Last name", MAX_NAME_LENGTH, required = false)
+                        ?: (if (cleanUsername.isNotBlank()) validateUsernameFull(cleanUsername) else null)
+                        ?: validateTextLength(location, "Location", MAX_LOCATION_LENGTH, required = false)
+                        ?: validateTextLength(bio, "Bio", MAX_BIO_LENGTH, required = false)
+                    if (err != null) {
+                        store.showToast(err)
                         return@PrimaryButton
                     }
-                    store.updateProfile {
+                    val trimmedFirst = firstName.trim()
+                    val trimmedLast = lastName.trim()
+                    val trimmedLocation = location.trim()
+                    val trimmedBio = bio.trim()
+                    store.updateProfile(
+                        onSuccess = {
+                            if (fromAccount) {
+                                store.navigateBack()
+                                store.showToast("Profile updated!")
+                            } else {
+                                store.navigate(AppRoute.UploadPictures(fromAccount = false))
+                            }
+                        }
+                    ) {
                         copy(
-                            firstName = firstName.trim(),
-                            lastName = lastName.trim(),
+                            firstName = trimmedFirst,
+                            lastName = trimmedLast,
                             username = cleanUsername.ifBlank { this.username },
-                            location = location.trim(),
-                            description = bio.trim()
+                            location = trimmedLocation,
+                            description = trimmedBio
                         )
-                    }
-                    if (fromAccount) {
-                        store.navigateBack()
-                        store.showToast("Profile updated!")
-                    } else {
-                        store.navigate(AppRoute.UploadPictures(fromAccount = false))
                     }
                 },
                 modifier = Modifier.fillMaxWidth()

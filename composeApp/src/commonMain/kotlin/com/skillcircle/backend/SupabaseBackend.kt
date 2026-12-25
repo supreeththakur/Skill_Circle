@@ -920,7 +920,7 @@ class SupabaseBackend {
 
     suspend fun insertCommunity(row: CommunityRow): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["communities"].upsert(row)
+        c.postgrest["communities"].insert(row)
     }
 
     suspend fun setBookmark(userId: String, itemType: String, itemId: String, saved: Boolean): Result<Unit> =

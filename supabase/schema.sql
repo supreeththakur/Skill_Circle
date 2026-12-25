@@ -1282,6 +1282,9 @@ begin
         end if;
 
         if current_user in ('anon', 'authenticated') then
+            if char_length(coalesce(new.body, '')) > 1000 then
+                raise exception 'Message must be 1000 characters or fewer';
+            end if;
             if new.schedule_invite_state is not null and new.schedule_invite_state <> 'PENDING_TAP' then
                 raise exception 'Schedule invites must start as PENDING_TAP';
             end if;
@@ -3172,7 +3175,159 @@ begin
                 and char_length(achievements) <= 500
             );
     end if;
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'communities_length_check'
+          and conrelid = 'public.communities'::regclass
+    ) then
+        alter table public.communities
+            add constraint communities_length_check
+            check (char_length(btrim(name)) between 3 and 60 and char_length(description) <= 400)
+            not valid;
+    end if;
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'swap_requests_message_length_check'
+          and conrelid = 'public.swap_requests'::regclass
+    ) then
+        alter table public.swap_requests
+            add constraint swap_requests_message_length_check
+            check (char_length(message) <= 500 and char_length(note) <= 1000)
+            not valid;
+    end if;
 end $$;
+
+create unique index if not exists idx_communities_name_unique
+    on public.communities (lower(btrim(name)));
+
+create or replace function public.enforce_profile_input_validation()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+    v_handle text;
+    v_email text;
+    v_local text;
+    v_domain text;
+    v_phone text;
+    v_phone_digits int;
+    v_link text;
+    v_dob date;
+    v_age int;
+    v_check_dob boolean;
+begin
+    if current_user not in ('anon', 'authenticated') then
+        return new;
+    end if;
+
+    if char_length(coalesce(new.first_name, '')) > 50 then
+        raise exception 'First name must be 50 characters or fewer';
+    end if;
+    if char_length(coalesce(new.last_name, '')) > 50 then
+        raise exception 'Last name must be 50 characters or fewer';
+    end if;
+    if char_length(coalesce(new.location, '')) > 100 then
+        raise exception 'Location must be 100 characters or fewer';
+    end if;
+    if char_length(coalesce(new.description, '')) > 500 then
+        raise exception 'Bio must be 500 characters or fewer';
+    end if;
+    if char_length(coalesce(new.skill_owned, '')) > 500 then
+        raise exception 'Teach skills must be 500 characters or fewer';
+    end if;
+    if char_length(coalesce(new.achievements, '')) > 500 then
+        raise exception 'Learning skills must be 500 characters or fewer';
+    end if;
+
+    v_handle := lower(ltrim(btrim(coalesce(new.username, '')), '@'));
+    if v_handle <> '' then
+        if char_length(v_handle) < 3 or char_length(v_handle) > 24 then
+            raise exception 'Username must be 3-24 characters';
+        end if;
+        if v_handle !~ '^[a-z0-9_.]+$' then
+            raise exception 'Username can only contain letters, numbers, underscores, and dots';
+        end if;
+        if v_handle = any (array[
+            'admin', 'administrator', 'root', 'system', 'support', 'help',
+            'skillcircle', 'official', 'moderator', 'mod', 'staff', 'api',
+            'auth', 'login', 'signup', 'settings', 'profile', 'null', 'undefined'
+        ]) then
+            raise exception 'That username is reserved. Please choose another.';
+        end if;
+        if left(v_handle, 1) = '.' or right(v_handle, 1) = '.' or position('..' in v_handle) > 0 then
+            raise exception 'Username cannot start/end with a dot or contain consecutive dots';
+        end if;
+        new.username := v_handle;
+    end if;
+
+    v_email := btrim(coalesce(new.email, ''));
+    if v_email <> '' then
+        if char_length(v_email) > 254
+           or v_email !~ '^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$' then
+            raise exception 'Enter a valid email address';
+        end if;
+        v_local := split_part(v_email, '@', 1);
+        v_domain := split_part(v_email, '@', 2);
+        if left(v_local, 1) = '.' or right(v_local, 1) = '.' or position('..' in v_local) > 0
+           or v_domain ~ '(^\.|\.$|\.\.|^-|-$|\.-|-\.)' then
+            raise exception 'Enter a valid email address';
+        end if;
+    end if;
+
+    v_phone := btrim(coalesce(new.phone, ''));
+    if v_phone <> '' then
+        if v_phone !~ '^\+?[0-9\s\-()]{7,20}$' then
+            raise exception 'Enter a valid phone number (7-15 digits)';
+        end if;
+        v_phone_digits := char_length(regexp_replace(v_phone, '[^0-9]', '', 'g'));
+        if v_phone_digits < 7 or v_phone_digits > 15 then
+            raise exception 'Enter a valid phone number (7-15 digits)';
+        end if;
+    end if;
+
+    v_link := btrim(coalesce(new.work_link, ''));
+    if v_link <> '' then
+        if char_length(v_link) > 250 or v_link !~* '^https?://[^\s/$.?#].[^\s]*$' then
+            raise exception 'Enter a valid link starting with https:// or http://';
+        end if;
+    end if;
+
+    v_check_dob := (tg_op = 'INSERT')
+        or (new.dob_year is distinct from old.dob_year)
+        or (new.dob_month is distinct from old.dob_month)
+        or (new.dob_day is distinct from old.dob_day);
+    if v_check_dob then
+        if new.dob_month is null or new.dob_month < 0 or new.dob_month > 11 then
+            raise exception 'Please choose a valid date of birth';
+        end if;
+        begin
+            v_dob := make_date(new.dob_year, new.dob_month + 1, new.dob_day);
+        exception when others then
+            raise exception 'Please choose a valid date of birth';
+        end;
+        if v_dob > current_date then
+            raise exception 'Date of birth cannot be in the future';
+        end if;
+        v_age := extract(year from age(current_date, v_dob))::int;
+        if v_age < 13 then
+            raise exception 'You must be at least 13 years old to use SkillCircle';
+        end if;
+        if v_age > 100 then
+            raise exception 'Please enter a valid date of birth';
+        end if;
+    end if;
+
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_profile_input_validation() from public, anon, authenticated;
+
+drop trigger if exists trg_profiles_input_validation on public.profiles;
+create trigger trg_profiles_input_validation
+    before insert or update on public.profiles
+    for each row execute procedure public.enforce_profile_input_validation();
 
 grant insert (preferred_swap_mode, free_days, contact_visibility)
     on table public.profiles to authenticated;

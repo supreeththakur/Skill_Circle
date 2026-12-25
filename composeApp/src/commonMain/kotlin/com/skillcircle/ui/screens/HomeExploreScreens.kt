@@ -1710,13 +1710,23 @@ fun RequestSwapScreen(
 
             // Message box
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Message",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SkillCircleColors.Secondary,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Message",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary
+                    )
+                    Text(
+                        text = "${message.length}/$MAX_SWAP_NOTE_LENGTH",
+                        fontSize = 11.sp,
+                        color = SkillCircleColors.Faint
+                    )
+                }
                 GlassTextField(
                     value = message,
                     onValueChange = { if (it.length <= MAX_SWAP_NOTE_LENGTH) message = it },

@@ -15,12 +15,23 @@ import com.skillcircle.model.DEFAULT_LANGUAGE
 import com.skillcircle.model.DEFAULT_NOTIFICATIONS_ENABLED
 import com.skillcircle.model.DEFAULT_PREFERRED_SWAP_MODE
 import com.skillcircle.model.DEFAULT_REMEMBER_ME_ENABLED
+import com.skillcircle.model.MAX_BIO_LENGTH
+import com.skillcircle.model.MAX_COMMUNITY_NAME_LENGTH
+import com.skillcircle.model.MAX_LOCATION_LENGTH
+import com.skillcircle.model.MAX_MESSAGE_LENGTH
+import com.skillcircle.model.MAX_NAME_LENGTH
+import com.skillcircle.model.MAX_PASSWORD_LENGTH
+import com.skillcircle.model.MAX_PROFILE_SKILLS_LENGTH
+import com.skillcircle.model.MAX_SKILL_NAME_LENGTH
+import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
+import com.skillcircle.model.RESERVED_USERNAMES
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.TeachSkillEntry
+import com.skillcircle.model.UserProfile
 import com.skillcircle.model.UserReview
 import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.WorkshopJoinGuard
@@ -28,6 +39,7 @@ import com.skillcircle.model.calculateProfileCompleteness
 import com.skillcircle.model.computeAverageRating
 import com.skillcircle.model.computeReciprocalMatch
 import com.skillcircle.model.defaultFutureSwapDateTime
+import com.skillcircle.model.dobBounds
 import com.skillcircle.model.escapeSqlLikePattern
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.formatEpochMillisAsIsoUtc
@@ -61,6 +73,8 @@ import com.skillcircle.model.validateFutureScheduleProposal
 import com.skillcircle.model.validateOnboardingCompleteness
 import com.skillcircle.model.validatePasswordStrength
 import com.skillcircle.model.validatePhone
+import com.skillcircle.model.validateProfileDob
+import com.skillcircle.model.validateProfileUpdate
 import com.skillcircle.model.validateTextLength
 import com.skillcircle.model.validateUsernameFull
 import com.skillcircle.model.validateWorkLink
@@ -134,39 +148,127 @@ class SkillCircleFeaturesTest {
 
     @Test
     fun validatorsCoverBoundaryAndInvalidInputs() {
+        // Email: valid, empty, too long, missing TLD, bad dots, bad domain labels
         assertNull(validateEmail("student@college.edu"))
+        assertNull(validateEmail("first.last+tag@sub.example.co.in"))
         assertNotNull(validateEmail("not-an-email"))
+        assertNotNull(validateEmail("user@"))
+        assertNotNull(validateEmail("user@domain"))
+        assertNotNull(validateEmail("@domain.com"))
+        assertNotNull(validateEmail(".user@domain.com"))
+        assertNotNull(validateEmail("user.@domain.com"))
+        assertNotNull(validateEmail("user..name@domain.com"))
+        assertNotNull(validateEmail("user@-domain.com"))
+        assertNotNull(validateEmail("user@domain-.com"))
+        assertNotNull(validateEmail("user@domain..com"))
+        assertNotNull(validateEmail("a".repeat(250) + "@b.com"))
         assertNotNull(validateEmail(""))
+        assertNotNull(validateEmail("   "))
 
+        // Password strength: 8..128 chars with at least one letter and one digit
         assertNull(validatePasswordStrength("SwapPass123"))
-        assertNotNull(validatePasswordStrength("short1"))
+        assertNull(validatePasswordStrength("a1" + "b".repeat(6))) // exact min 8
+        assertNull(validatePasswordStrength("a1" + "b".repeat(MAX_PASSWORD_LENGTH - 2))) // exact max 128
+        assertNotNull(validatePasswordStrength("short1")) // 6 chars (old weak rule)
+        assertNotNull(validatePasswordStrength("abc1234")) // 7 chars
+        assertNotNull(validatePasswordStrength("a1" + "b".repeat(MAX_PASSWORD_LENGTH - 1))) // 129 chars
         assertNotNull(validatePasswordStrength("onlyletters"))
         assertNotNull(validatePasswordStrength("12345678"))
+        assertNotNull(validatePasswordStrength(""))
 
+        // Phone: optional when not required, 7..15 digits, rejects letters/too short/too long
         assertNull(validatePhone("+91 98765 43210"))
+        assertNull(validatePhone("1234567")) // exact min 7 digits
+        assertNull(validatePhone("+123456789012345")) // exact max 15 digits
         assertNull(validatePhone("", required = false))
+        assertNotNull(validatePhone("", required = true))
         assertNotNull(validatePhone("123"))
+        assertNotNull(validatePhone("123456")) // 6 digits
+        assertNotNull(validatePhone("+1234567890123456")) // 16 digits
+        assertNotNull(validatePhone("987-abc-3210"))
 
+        // Username: 3..24 chars, reserved words, dot rules
         assertNull(validateUsernameFull("@aarav_dev"))
-        assertNotNull(validateUsernameFull("admin"))
+        assertNull(validateUsernameFull("abc")) // exact min 3
+        assertNull(validateUsernameFull("a".repeat(24))) // exact max 24
+        assertNotNull(validateUsernameFull("a".repeat(25)))
+        RESERVED_USERNAMES.forEach { reserved ->
+            assertNotNull(validateUsernameFull(reserved), "Expected reserved username '$reserved' to be rejected")
+            assertNotNull(validateUsernameFull("@${reserved.uppercase()}"))
+        }
+        assertNotNull(validateUsernameFull(".alice"))
+        assertNotNull(validateUsernameFull("alice."))
         assertNotNull(validateUsernameFull("a..b"))
         assertNotNull(validateUsernameFull("ab"))
+        assertNotNull(validateUsernameFull(""))
 
+        // DOB age range & bounds (13..100 years inclusive)
         val today = CalendarDate(2026, 12, 25)
+        val (minDob, maxDob) = dobBounds(today)
+        assertEquals(CalendarDate(1926, 12, 25), minDob)
+        assertEquals(CalendarDate(2013, 12, 25), maxDob)
         assertNull(validateDobAgeRange(CalendarDate(2003, 5, 6), today))
+        assertNull(validateDobAgeRange(minDob, today)) // exact 100
+        assertNull(validateDobAgeRange(maxDob, today)) // exact 13
+        assertNotNull(validateDobAgeRange(CalendarDate(1926, 12, 24), today)) // 100 + 1 day too old
+        assertNotNull(validateDobAgeRange(CalendarDate(2013, 12, 26), today)) // 1 day under 13
         assertNotNull(validateDobAgeRange(CalendarDate(2020, 1, 1), today))
         assertNotNull(validateDobAgeRange(CalendarDate(2028, 1, 1), today))
+        assertNotNull(validateDobAgeRange(CalendarDate(1900, 1, 1), today))
+        assertNotNull(validateDobAgeRange(CalendarDate(2003, 2, 30), today))
+        assertNull(validateProfileDob(2003, 4, 6, today)) // 0-based May
+        assertNotNull(validateProfileDob(2003, 12, 6, today)) // invalid 0-based month
+
+        // Leap-year DOB bounds on Feb 29
+        val leapToday = CalendarDate(2024, 2, 29)
+        val (leapMin, leapMax) = dobBounds(leapToday)
+        assertNull(validateDobAgeRange(leapMin, leapToday))
+        assertNull(validateDobAgeRange(leapMax, leapToday))
 
         assertNull(validateWorkLink("https://skillcircle.app/portfolio"))
         assertNotNull(validateWorkLink("javascript:alert(1)"))
+        assertNotNull(validateWorkLink("https://skillcircle.app/" + "a".repeat(250)))
 
-        assertNull(validateTextLength("Short bio", "Bio", 20, required = true))
+        // Text length limits: empty, exact limit, too long
+        assertNull(validateTextLength("Short bio", "Bio", MAX_BIO_LENGTH, required = true))
+        assertNull(validateTextLength("a".repeat(MAX_BIO_LENGTH), "Bio", MAX_BIO_LENGTH, required = true))
+        assertNotNull(validateTextLength("a".repeat(MAX_BIO_LENGTH + 1), "Bio", MAX_BIO_LENGTH))
+        assertNull(validateTextLength("a".repeat(MAX_LOCATION_LENGTH), "Location", MAX_LOCATION_LENGTH))
+        assertNotNull(validateTextLength("a".repeat(MAX_LOCATION_LENGTH + 1), "Location", MAX_LOCATION_LENGTH))
+        assertNull(validateTextLength("a".repeat(MAX_SKILL_NAME_LENGTH), "Skill name", MAX_SKILL_NAME_LENGTH, required = true))
+        assertNotNull(validateTextLength("a".repeat(MAX_SKILL_NAME_LENGTH + 1), "Skill name", MAX_SKILL_NAME_LENGTH, required = true))
+        assertNotNull(validateTextLength("   ", "Skill name", MAX_SKILL_NAME_LENGTH, required = true))
+        assertNull(validateTextLength("a".repeat(MAX_MESSAGE_LENGTH), "Message", MAX_MESSAGE_LENGTH, required = true))
+        assertNotNull(validateTextLength("a".repeat(MAX_MESSAGE_LENGTH + 1), "Message", MAX_MESSAGE_LENGTH, required = true))
+        assertNull(validateTextLength("a".repeat(MAX_SWAP_NOTE_LENGTH), "Session note", MAX_SWAP_NOTE_LENGTH))
+        assertNotNull(validateTextLength("a".repeat(MAX_SWAP_NOTE_LENGTH + 1), "Session note", MAX_SWAP_NOTE_LENGTH))
         assertNotNull(validateTextLength("", "Bio", 20, required = true))
         assertNotNull(validateTextLength("a".repeat(25), "Bio", 20))
 
+        // Community name: min 3, max 60, case-insensitive/trimmed duplicate
         assertNull(validateCommunityName("Guitar Circle", listOf("Piano Club")))
+        assertNull(validateCommunityName("abc", emptyList())) // exact min 3
+        assertNull(validateCommunityName("a".repeat(MAX_COMMUNITY_NAME_LENGTH), emptyList())) // exact max 60
+        assertNotNull(validateCommunityName("a".repeat(MAX_COMMUNITY_NAME_LENGTH + 1), emptyList()))
         assertNotNull(validateCommunityName("piano club", listOf("Piano Club")))
+        assertNotNull(validateCommunityName("  Piano Club  ", listOf("piano club")))
         assertNotNull(validateCommunityName("ab", emptyList()))
+        assertNotNull(validateCommunityName("   ", emptyList()))
+
+        // Profile update guard blocks bad data while allowing unchanged legacy fields
+        val base = UserProfile(firstName = "Aarav", lastName = "Shah", username = "aarav_dev", email = "aarav@example.com")
+        assertNull(validateProfileUpdate(base, base.copy(description = "Hello"), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(firstName = "x".repeat(MAX_NAME_LENGTH + 1)), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(email = "bad@email"), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(phone = "123"), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(username = "admin"), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(location = "x".repeat(MAX_LOCATION_LENGTH + 1)), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(description = "x".repeat(MAX_BIO_LENGTH + 1)), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(skillOwned = "x".repeat(MAX_PROFILE_SKILLS_LENGTH + 1)), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(achievements = "x".repeat(MAX_PROFILE_SKILLS_LENGTH + 1)), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(workLink = "ftp://example.com"), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(dobYear = 2020), today))
+        assertNotNull(validateProfileUpdate(base, base.copy(dobYear = 1900), today))
     }
 
     @Test

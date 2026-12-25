@@ -59,11 +59,14 @@ import androidx.compose.ui.unit.sp
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
+import com.skillcircle.model.MAX_COMMUNITY_NAME_LENGTH
+import com.skillcircle.model.MAX_MESSAGE_LENGTH
 import com.skillcircle.model.ScheduleInviteState
 import com.skillcircle.model.formatScheduleProposalSummary
 import com.skillcircle.model.isScheduleInviteSender
 import com.skillcircle.model.resolveScheduleInviteAcceptanceLabel
 import com.skillcircle.model.resolveThreadById
+import com.skillcircle.model.validateCommunityName
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.ui.components.DarkGlassCard
@@ -550,7 +553,7 @@ fun ChatThreadScreen(
                     }
                     BasicTextField(
                         value = messageInput,
-                        onValueChange = { messageInput = it },
+                        onValueChange = { if (it.length <= MAX_MESSAGE_LENGTH) messageInput = it },
                         textStyle = TextStyle(
                             color = SkillCircleColors.Ink,
                             fontSize = 15.sp
@@ -559,6 +562,14 @@ fun ChatThreadScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onFocusChanged { isInputFocused = it.isFocused }
+                    )
+                }
+                if (messageInput.length >= MAX_MESSAGE_LENGTH - 150) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "${messageInput.length}/$MAX_MESSAGE_LENGTH",
+                        fontSize = 10.sp,
+                        color = if (messageInput.length >= MAX_MESSAGE_LENGTH) SkillCircleColors.Accent else SkillCircleColors.Faint
                     )
                 }
                 Spacer(Modifier.width(8.dp))
@@ -592,6 +603,11 @@ fun ChatThreadScreen(
     }
 
     if (showCreateCommunityDialog) {
+        val communityNameError = if (newCommunityName.isNotBlank()) {
+            validateCommunityName(newCommunityName, store.communities.map { it.name })
+        } else {
+            null
+        }
         AlertDialog(
             onDismissRequest = { showCreateCommunityDialog = false },
             containerColor = SkillCircleColors.Base,
@@ -601,9 +617,25 @@ fun ChatThreadScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassTextField(
                         value = newCommunityName,
-                        onValueChange = { newCommunityName = it },
+                        onValueChange = { if (it.length <= MAX_COMMUNITY_NAME_LENGTH) newCommunityName = it },
                         placeholder = "Community name"
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = communityNameError.orEmpty(),
+                            fontSize = 12.sp,
+                            color = SkillCircleColors.Accent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${newCommunityName.length}/$MAX_COMMUNITY_NAME_LENGTH",
+                            fontSize = 11.sp,
+                            color = SkillCircleColors.Faint
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("Music", "Coding", "Design").forEach { cat ->
                             GlassChip(
@@ -620,11 +652,12 @@ fun ChatThreadScreen(
                     text = "Create",
                     height = 42.dp,
                     fontSize = 14,
-                    enabled = newCommunityName.isNotBlank(),
+                    enabled = newCommunityName.isNotBlank() && communityNameError == null,
                     onClick = {
-                        store.createCommunity(newCommunityName, newCommunityCategory)
-                        newCommunityName = ""
-                        showCreateCommunityDialog = false
+                        if (store.createCommunity(newCommunityName, newCommunityCategory)) {
+                            newCommunityName = ""
+                            showCreateCommunityDialog = false
+                        }
                     },
                     modifier = Modifier.width(110.dp)
                 )
