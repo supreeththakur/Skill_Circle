@@ -53,6 +53,29 @@ sealed interface AppRoute {
     data object Bookmarks : AppRoute
 }
 
+fun resolveBottomTabRoute(tab: BottomTab): AppRoute = when (tab) {
+    BottomTab.HOME -> AppRoute.Home
+    BottomTab.EXPLORE -> AppRoute.Search()
+    BottomTab.SWAP -> AppRoute.Swap(SwapTab.RECEIVED)
+    BottomTab.MESSAGES -> AppRoute.Messages
+    BottomTab.ACCOUNT -> AppRoute.Account
+}
+
+/**
+ * Computes the navigation back stack for a bottom tab selection.
+ * Selecting Home always resets the stack to [AppRoute.Home] regardless of the current route
+ * or stack depth. Returns null when the stack is already at the exact target state.
+ */
+fun resolveBottomTabBackStack(tab: BottomTab, currentBackStack: List<AppRoute>): List<AppRoute>? {
+    val target = resolveBottomTabRoute(tab)
+    val desired = if (target == AppRoute.Home) {
+        listOf(AppRoute.Home)
+    } else {
+        listOf(AppRoute.Home, target)
+    }
+    return if (currentBackStack == desired) null else desired
+}
+
 data class Mentor(
     val id: String,
     val name: String,

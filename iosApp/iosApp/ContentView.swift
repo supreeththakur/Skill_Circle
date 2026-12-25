@@ -42,13 +42,18 @@ private final class AppleChromeViewModel: ObservableObject {
     }
 
     func selectTab(_ index: Int, triggerHaptic: Bool = true) {
-        guard selectedTabIndex != index else { return }
-        if triggerHaptic {
-            let haptic = UISelectionFeedbackGenerator()
-            haptic.selectionChanged()
-        }
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.74)) {
-            selectedTabIndex = index
+        let isSameTab = selectedTabIndex == index
+        // Always forward user tab taps (especially Home) so sub-routes mapped to a tab
+        // (e.g. Community, Timetable, filtered Explore/Swaps) reset cleanly to the tab root.
+        if isSameTab && isAdminBar { return }
+        if !isSameTab {
+            if triggerHaptic {
+                let haptic = UISelectionFeedbackGenerator()
+                haptic.selectionChanged()
+            }
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.74)) {
+                selectedTabIndex = index
+            }
         }
         AppleChromeBridge.shared.selectTabFromSwift(index: Int32(index), isAdmin: isAdminBar)
     }
@@ -275,7 +280,7 @@ private struct AppleLiquidGlassTabBar: View {
                             isDraggingPill = false
                             velocityStretchX = 0
                         }
-                        if lastDragIdx != finalIdx || selectedIndex != finalIdx {
+                        if lastDragIdx != finalIdx || selectedIndex != finalIdx || !isAdminBar {
                             onSelect(finalIdx, true)
                         }
                         lastDragIdx = nil

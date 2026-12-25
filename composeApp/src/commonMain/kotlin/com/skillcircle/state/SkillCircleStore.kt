@@ -55,6 +55,8 @@ import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.shouldDisplayMemberInExplore
+import com.skillcircle.model.resolveBottomTabBackStack
+import com.skillcircle.model.resolveBottomTabRoute
 import com.skillcircle.model.resolveMessageSenderIsMe
 import com.skillcircle.model.resolveThreadDisplayTitle
 import com.skillcircle.model.resolveThreadPartnerId
@@ -1132,24 +1134,24 @@ class SkillCircleStore {
 
     fun selectBottomTab(tab: BottomTab) {
         isDrawerOpen = false
-        val target = when (tab) {
-            BottomTab.HOME -> AppRoute.Home
-            BottomTab.EXPLORE -> AppRoute.Search()
-            BottomTab.SWAP -> AppRoute.Swap(SwapTab.RECEIVED)
-            BottomTab.MESSAGES -> AppRoute.Messages
-            BottomTab.ACCOUNT -> AppRoute.Account
-        }
-        if (currentRoute == target) return
+        val target = resolveBottomTabRoute(tab)
+        val nextStack = resolveBottomTabBackStack(tab, backStack) ?: return
+        val changedRoute = currentRoute != target
         val nextIdx = tab.ordinal
-        tabSlideDirection = if (nextIdx >= lastBottomTabIndex) 1 else -1
+        tabSlideDirection = if (tab == BottomTab.HOME) {
+            -1
+        } else if (nextIdx >= lastBottomTabIndex) {
+            1
+        } else {
+            -1
+        }
         lastBottomTabIndex = nextIdx
-        triggerSelectionHaptic()
+        if (changedRoute) {
+            triggerSelectionHaptic()
+        }
         navTransitionKind = NavTransitionKind.TAB
         backStack.clear()
-        backStack.add(AppRoute.Home)
-        if (target != AppRoute.Home) {
-            backStack.add(target)
-        }
+        backStack.addAll(nextStack)
     }
 
     private fun maybeAdvanceFromSplash() {

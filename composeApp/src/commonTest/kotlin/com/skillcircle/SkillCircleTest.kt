@@ -7,7 +7,10 @@ import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.data.SeedData
+import com.skillcircle.model.AppRoute
+import com.skillcircle.model.BottomTab
 import com.skillcircle.model.HistoryItem
+import com.skillcircle.model.SwapTab
 import com.skillcircle.model.UserProfile
 import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
 import com.skillcircle.model.calculateTimeCreditSummary
@@ -17,6 +20,7 @@ import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveMessageSenderIsMe
 import com.skillcircle.model.resolveThreadDisplayTitle
 import com.skillcircle.model.resolveThreadPartnerId
@@ -292,5 +296,58 @@ class SkillCircleTest {
         assertTrue(encoded.contains("\"sender_name\":\"Alice\""))
         val decodedMsg = tolerantJson.decodeFromString<ChatMessageRow>(encoded)
         assertEquals(newMsg, decodedMsg)
+    }
+
+    @Test
+    fun selectingHomeTabAlwaysResetsBackStackToHome() {
+        // Already at clean Home root -> no-op
+        assertNull(resolveBottomTabBackStack(BottomTab.HOME, listOf(AppRoute.Home)))
+
+        // Sub-routes that visually keep Home tab highlighted still navigate back to Home
+        assertEquals(
+            listOf(AppRoute.Home),
+            resolveBottomTabBackStack(BottomTab.HOME, listOf(AppRoute.Home, AppRoute.Community()))
+        )
+        assertEquals(
+            listOf(AppRoute.Home),
+            resolveBottomTabBackStack(BottomTab.HOME, listOf(AppRoute.Home, AppRoute.TimeTable))
+        )
+        assertEquals(
+            listOf(AppRoute.Home),
+            resolveBottomTabBackStack(BottomTab.HOME, listOf(AppRoute.Home, AppRoute.Account, AppRoute.TimeTable))
+        )
+
+        // Deep stacks, other tabs, and duplicate Home entries reset cleanly to [Home]
+        assertEquals(
+            listOf(AppRoute.Home),
+            resolveBottomTabBackStack(BottomTab.HOME, listOf(AppRoute.Home, AppRoute.Account))
+        )
+        assertEquals(
+            listOf(AppRoute.Home),
+            resolveBottomTabBackStack(BottomTab.HOME, listOf(AppRoute.Home, AppRoute.Messages, AppRoute.ChatThread("t1")))
+        )
+        assertEquals(
+            listOf(AppRoute.Home),
+            resolveBottomTabBackStack(BottomTab.HOME, listOf(AppRoute.Home, AppRoute.Account, AppRoute.Home))
+        )
+        assertEquals(
+            listOf(AppRoute.Home),
+            resolveBottomTabBackStack(BottomTab.HOME, listOf(AppRoute.Admin))
+        )
+
+        // Sub-state routes for Explore and Swaps reset to their default tab root
+        assertEquals(
+            listOf(AppRoute.Home, AppRoute.Search()),
+            resolveBottomTabBackStack(
+                BottomTab.EXPLORE,
+                listOf(AppRoute.Home, AppRoute.Search(initialQuery = "guitar", showResultsImmediately = true))
+            )
+        )
+        assertNull(resolveBottomTabBackStack(BottomTab.EXPLORE, listOf(AppRoute.Home, AppRoute.Search())))
+        assertEquals(
+            listOf(AppRoute.Home, AppRoute.Swap(SwapTab.RECEIVED)),
+            resolveBottomTabBackStack(BottomTab.SWAP, listOf(AppRoute.Home, AppRoute.Swap(SwapTab.SEND)))
+        )
+        assertNull(resolveBottomTabBackStack(BottomTab.SWAP, listOf(AppRoute.Home, AppRoute.Swap(SwapTab.RECEIVED))))
     }
 }
