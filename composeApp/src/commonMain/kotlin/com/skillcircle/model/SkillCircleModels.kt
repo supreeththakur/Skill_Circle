@@ -206,7 +206,9 @@ data class ScheduledClass(
     val gapDays: Int,
     val note: String,
     val partnerName: String,
-    val topic: String
+    val topic: String,
+    val partnerId: String? = null,
+    val completedAt: String? = null
 )
 
 data class HistoryItem(
@@ -551,6 +553,26 @@ fun parseSwapSummary(note: String): String {
     return clean.ifBlank { "Skill swap request" }
 }
 
+enum class CreditEntryType {
+    STARTER,
+    WEEKLY_REFILL,
+    CLASS_COMPLETED,
+    WORKSHOP_JOINED,
+    WORKSHOP_REFUND
+}
+
+data class CreditLedgerEntry(
+    val id: String,
+    val entryType: CreditEntryType,
+    val amount: Int,
+    val idempotencyKey: String,
+    val referenceId: String = "",
+    val title: String = "",
+    val subtitle: String = "",
+    val dateLabel: String = "",
+    val createdAt: String? = null
+)
+
 data class TimeCreditSummary(
     val earned: Int,
     val spent: Int,
@@ -567,15 +589,45 @@ fun isCreditSpentStatus(statusLabel: String): Boolean =
         statusLabel.equals("Learned", ignoreCase = true)
 
 /**
- * Only completed/taught classes add credits and completed learning sessions/workshops spend credits.
- * Pending or accepted swap proposals never deduct credits on their own.
+ * Status labels that affect or represent time credits are strictly server-only.
+ * Clients must never insert these directly into `history_logs`.
+ */
+fun isRestrictedCreditHistoryStatus(statusLabel: String): Boolean {
+    val clean = statusLabel.trim()
+    return isCreditEarnedStatus(clean) ||
+        isCreditSpentStatus(clean) ||
+        clean.equals("Refill", ignoreCase = true) ||
+        clean.equals("Refilled", ignoreCase = true) ||
+        clean.equals("Refund", ignoreCase = true) ||
+        clean.equals("Refunded", ignoreCase = true) ||
+        clean.equals("Credit", ignoreCase = true)
+}
+
+fun isClientAllowedHistoryStatus(statusLabel: String): Boolean =
+    !isRestrictedCreditHistoryStatus(statusLabel)
+
+fun classCompletionIdempotencyKey(classId: String, userId: String): String =
+    "class_complete:${classId.trim()}:${userId.trim().lowercase()}"
+
+fun weeklyRefillIdempotencyKey(weekStartDate: String, userId: String): String =
+    "weekly_refill:${weekStartDate.trim()}:${userId.trim().lowercase()}"
+
+/**
+ * Computes wallet totals exclusively from trusted server-issued [CreditLedgerEntry] rows.
+ * Arbitrary `history_logs` status labels are never trusted for credit calculations.
+ * Duplicate entries sharing the same idempotency key are counted only once.
  */
 fun calculateTimeCreditSummary(
-    starterCredits: Int,
-    historyItems: List<HistoryItem>
+    ledgerEntries: List<CreditLedgerEntry>,
+    fallbackStarterCredits: Int = 0
 ): TimeCreditSummary {
-    val earned = starterCredits + historyItems.count { isCreditEarnedStatus(it.statusLabel) }
-    val spent = historyItems.count { isCreditSpentStatus(it.statusLabel) }
+    if (ledgerEntries.isEmpty()) {
+        val starter = maxOf(0, fallbackStarterCredits)
+        return TimeCreditSummary(earned = starter, spent = 0, balance = starter)
+    }
+    val uniqueEntries = ledgerEntries.distinctBy { it.idempotencyKey.ifBlank { it.id } }
+    val earned = uniqueEntries.filter { it.amount > 0 }.sumOf { it.amount }
+    val spent = uniqueEntries.filter { it.amount < 0 }.sumOf { -it.amount }
     return TimeCreditSummary(
         earned = earned,
         spent = spent,

@@ -3,14 +3,21 @@ package com.skillcircle
 import com.skillcircle.backend.AppStorageSessionManager
 import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
+import com.skillcircle.backend.CreditLedgerRow
+import com.skillcircle.backend.CreditRpcResult
+import com.skillcircle.backend.HistoryLogRow
 import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.ProfileRow
+import com.skillcircle.backend.ScheduledClassRow
+import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.backend.SwapRequestRow
+import com.skillcircle.backend.WorkshopRegistrationRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
-import com.skillcircle.model.HistoryItem
+import com.skillcircle.model.CreditEntryType
+import com.skillcircle.model.CreditLedgerEntry
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
@@ -22,9 +29,12 @@ import com.skillcircle.model.canAcceptOrDeclineSwap
 import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
+import com.skillcircle.model.classCompletionIdempotencyKey
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isChatThreadParticipant
+import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.isExactUsernameQuery
+import com.skillcircle.model.isRestrictedCreditHistoryStatus
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
@@ -43,6 +53,7 @@ import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.shouldNotifyIncomingSwap
 import com.skillcircle.model.shouldNotifySwapStatusUpdate
 import com.skillcircle.model.shouldTriggerSundayRefill
+import com.skillcircle.model.weeklyRefillIdempotencyKey
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
 import kotlinx.coroutines.runBlocking
@@ -131,31 +142,144 @@ class SkillCircleTest {
     }
 
     @Test
-    fun pendingOrAcceptedSwapsDoNotDrainStarterCreditsToZero() {
-        val history = listOf(
-            HistoryItem("1", "Swap Request Sent", "Music", "Just now", "Sent"),
-            HistoryItem("2", "Swap Request Sent", "Design", "Just now", "Sent"),
-            HistoryItem("3", "Swap Accepted", "Coding", "Just now", "Accepted"),
-            HistoryItem("4", "Swap Request Sent", "Fitness", "Just now", "Sent"),
-            HistoryItem("5", "Swap Request Sent", "Dance", "Just now", "Sent"),
-            HistoryItem("6", "Swap Request Sent", "Photo", "Just now", "Sent"),
-            HistoryItem("7", "Scheduled Class", "Guitar", "Today", "Scheduled")
+    fun creditBalanceUsesOnlyTrustedLedgerAndDeduplicatesByIdempotencyKey() {
+        val alice = "11111111-1111-1111-1111-111111111111"
+        val starter = CreditLedgerEntry(
+            id = "starter_$alice",
+            entryType = CreditEntryType.STARTER,
+            amount = 5,
+            idempotencyKey = "starter:$alice",
+            title = "Starter credits"
         )
-        val summary = calculateTimeCreditSummary(starterCredits = 5, historyItems = history)
-        assertEquals(5, summary.earned)
-        assertEquals(0, summary.spent)
-        assertEquals(5, summary.balance)
+        // Initial starter-only ledger
+        val initial = calculateTimeCreditSummary(listOf(starter))
+        assertEquals(5, initial.earned)
+        assertEquals(0, initial.spent)
+        assertEquals(5, initial.balance)
 
-        val afterActualClasses = calculateTimeCreditSummary(
-            starterCredits = 5,
-            historyItems = history + listOf(
-                HistoryItem("8", "Taught Kotlin", "Swap", "Now", "Earned"),
-                HistoryItem("9", "Workshop", "Host", "Now", "Spent")
-            )
+        // Duplicate class completion & weekly refill rows sharing the same idempotency key never double-count
+        val classKey = classCompletionIdempotencyKey("class_42", alice)
+        val refillKey = weeklyRefillIdempotencyKey("2026-12-20", alice)
+        val entries = listOf(
+            starter,
+            CreditLedgerEntry("c1", CreditEntryType.CLASS_COMPLETED, 1, classKey, "class_42", "Taught Guitar"),
+            CreditLedgerEntry("c2", CreditEntryType.CLASS_COMPLETED, 1, classKey, "class_42", "Taught Guitar"),
+            CreditLedgerEntry("w1", CreditEntryType.WORKSHOP_JOINED, -1, "workshop_join:ws_1:$alice:1", "ws_1", "Workshop"),
+            CreditLedgerEntry("r1", CreditEntryType.WEEKLY_REFILL, 2, refillKey, "2026-12-20", "Sunday credits refill"),
+            CreditLedgerEntry("r2", CreditEntryType.WEEKLY_REFILL, 2, refillKey, "2026-12-20", "Sunday credits refill")
         )
-        assertEquals(6, afterActualClasses.earned)
-        assertEquals(1, afterActualClasses.spent)
-        assertEquals(5, afterActualClasses.balance)
+        val after = calculateTimeCreditSummary(entries)
+        assertEquals(8, after.earned)
+        assertEquals(1, after.spent)
+        assertEquals(7, after.balance)
+
+        // Empty synced ledger without fallback returns 0
+        val emptySynced = calculateTimeCreditSummary(emptyList(), fallbackStarterCredits = 0)
+        assertEquals(0, emptySynced.earned)
+        assertEquals(0, emptySynced.spent)
+        assertEquals(0, emptySynced.balance)
+    }
+
+    @Test
+    fun forgedHistoryInsertIsRejectedAndCreditStatusLabelsAreBlocked() {
+        val restrictedLabels = listOf(
+            "Earned", "earned", "  EARNED  ",
+            "Completed", "completed",
+            "Taught", "taught",
+            "Spent", "spent",
+            "Learned", "learned",
+            "Refill", "Refilled",
+            "Refund", "Refunded",
+            "Credit"
+        )
+        restrictedLabels.forEach { label ->
+            assertTrue(isRestrictedCreditHistoryStatus(label), "Expected restricted: '$label'")
+            assertFalse(isClientAllowedHistoryStatus(label), "Expected blocked: '$label'")
+        }
+
+        val allowedLabels = listOf("Sent", "Seen", "Accepted", "Declined", "Scheduled", "Active")
+        allowedLabels.forEach { label ->
+            assertFalse(isRestrictedCreditHistoryStatus(label), "Expected allowed: '$label'")
+            assertTrue(isClientAllowedHistoryStatus(label), "Expected allowed: '$label'")
+        }
+
+        // Direct client insert of forged credit history rows must fail immediately
+        val backend = SupabaseBackend()
+        val forgedStatuses = listOf("Earned", "Completed", "Taught", "Spent", "Learned")
+        runBlocking {
+            forgedStatuses.forEach { status ->
+                val result = backend.insertHistoryLog(
+                    HistoryLogRow(
+                        id = "forged_$status",
+                        userId = "11111111-1111-1111-1111-111111111111",
+                        title = "Forged credit",
+                        subtitle = "Exploit attempt",
+                        dateLabel = "Now",
+                        statusLabel = status
+                    )
+                )
+                assertTrue(result.isFailure, "Forged history insert with status '$status' must fail")
+                assertTrue(
+                    result.exceptionOrNull() is IllegalArgumentException,
+                    "Expected client guard IllegalArgumentException for '$status', got ${result.exceptionOrNull()}"
+                )
+            }
+        }
+    }
+
+    @Test
+    fun creditIdempotencyKeysAndDtosSerializeCleanly() {
+        val aliceUpper = "11111111-1111-1111-1111-111111111111".uppercase()
+        val aliceLower = aliceUpper.lowercase()
+        assertEquals(
+            "class_complete:cls_1:$aliceLower",
+            classCompletionIdempotencyKey("  cls_1 ", aliceUpper)
+        )
+        assertEquals(
+            "weekly_refill:2026-12-20:$aliceLower",
+            weeklyRefillIdempotencyKey(" 2026-12-20 ", aliceUpper)
+        )
+
+        val ledgerRow = CreditLedgerRow(
+            id = "cls_1_11111111",
+            userId = aliceLower,
+            entryType = "CLASS_COMPLETED",
+            amount = 1,
+            idempotencyKey = classCompletionIdempotencyKey("cls_1", aliceLower),
+            referenceId = "cls_1",
+            title = "Completed: Guitar",
+            subtitle = "Bob · 5★",
+            dateLabel = "Just now",
+            createdAt = "2026-12-25T10:00:00Z"
+        )
+        val encodedLedger = Json.encodeToString(ledgerRow)
+        assertTrue(encodedLedger.contains("\"entry_type\":\"CLASS_COMPLETED\""))
+        assertTrue(encodedLedger.contains("\"idempotency_key\":\"class_complete:cls_1:$aliceLower\""))
+        assertEquals(ledgerRow, tolerantJson.decodeFromString<CreditLedgerRow>(encodedLedger))
+
+        val rpcJson = """
+            {"applied":false,"duplicate":true,"amount_added":0,"awaiting_partner_confirmation":false,"earned":5,"spent":1,"balance":4,"week_start":"2026-12-20","next_refill_at":"2026-12-27T00:00:00+00:00"}
+        """.trimIndent()
+        val rpc = tolerantJson.decodeFromString<CreditRpcResult>(rpcJson)
+        assertFalse(rpc.applied)
+        assertTrue(rpc.duplicate)
+        assertEquals(4, rpc.balance)
+        assertEquals("2026-12-20", rpc.weekStart)
+
+        val regRow = WorkshopRegistrationRow(
+            workshopId = "ws_photography",
+            userId = aliceLower,
+            status = "JOINED",
+            joinCount = 2
+        )
+        assertEquals(regRow, tolerantJson.decodeFromString<WorkshopRegistrationRow>(Json.encodeToString(regRow)))
+
+        val legacyClassJson = """
+            {"id":"c1","user_id":"$aliceLower","month_name":"July","day_of_month":1,"year":2026,"timing_label":"4:00 - 6:00 pm","partner_name":"Bob","topic":"Guitar"}
+        """.trimIndent()
+        val decodedClass = tolerantJson.decodeFromString<ScheduledClassRow>(legacyClassJson)
+        assertNull(decodedClass.partnerId)
+        assertNull(decodedClass.completedAt)
     }
 
     @Test

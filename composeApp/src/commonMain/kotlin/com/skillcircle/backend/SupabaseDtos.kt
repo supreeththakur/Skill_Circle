@@ -162,6 +162,7 @@ data class ChatMessageRow(
 data class ScheduledClassRow(
     val id: String,
     @SerialName("user_id") val userId: String,
+    @SerialName("partner_id") val partnerId: String? = null,
     @SerialName("month_name") val monthName: String,
     @SerialName("day_of_month") val dayOfMonth: Int,
     val year: Int,
@@ -170,7 +171,8 @@ data class ScheduledClassRow(
     @SerialName("gap_days") val gapDays: Int = 1,
     val note: String = "",
     @SerialName("partner_name") val partnerName: String,
-    val topic: String
+    val topic: String,
+    @SerialName("completed_at") val completedAt: String? = null
 )
 
 @Serializable
@@ -188,4 +190,39 @@ data class HistoryLogRow(
     val subtitle: String,
     @SerialName("date_label") val dateLabel: String,
     @SerialName("status_label") val statusLabel: String
+)
+
+@Serializable
+data class CreditLedgerRow(
+    val id: String,
+    @SerialName("user_id") val userId: String,
+    @SerialName("entry_type") val entryType: String,
+    val amount: Int,
+    @SerialName("idempotency_key") val idempotencyKey: String,
+    @SerialName("reference_id") val referenceId: String = "",
+    val title: String = "",
+    val subtitle: String = "",
+    @SerialName("date_label") val dateLabel: String = "",
+    @SerialName("created_at") val createdAt: String? = null
+)
+
+@Serializable
+data class WorkshopRegistrationRow(
+    @SerialName("workshop_id") val workshopId: String,
+    @SerialName("user_id") val userId: String,
+    val status: String = "LEFT",
+    @SerialName("join_count") val joinCount: Int = 1
+)
+
+@Serializable
+data class CreditRpcResult(
+    val applied: Boolean = false,
+    val duplicate: Boolean = false,
+    @SerialName("amount_added") val amountAdded: Int = 0,
+    @SerialName("awaiting_partner_confirmation") val awaitingPartnerConfirmation: Boolean = false,
+    val earned: Int = 0,
+    val spent: Int = 0,
+    val balance: Int = 0,
+    @SerialName("week_start") val weekStart: String? = null,
+    @SerialName("next_refill_at") val nextRefillAt: String? = null
 )

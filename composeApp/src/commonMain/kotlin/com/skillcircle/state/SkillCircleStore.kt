@@ -13,6 +13,7 @@ import com.skillcircle.backend.BackendStatus
 import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
 import com.skillcircle.backend.CommunityRow
+import com.skillcircle.backend.CreditLedgerRow
 import com.skillcircle.backend.HistoryLogRow
 import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.ProfileRow
@@ -29,6 +30,8 @@ import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.Course
+import com.skillcircle.model.CreditEntryType
+import com.skillcircle.model.CreditLedgerEntry
 import com.skillcircle.model.ExploreArticle
 import com.skillcircle.model.HistoryItem
 import com.skillcircle.model.Mentor
@@ -51,10 +54,9 @@ import com.skillcircle.model.canAcceptOrDeclineSwap
 import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
+import com.skillcircle.model.classCompletionIdempotencyKey
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isChatThreadParticipant
-import com.skillcircle.model.isCreditEarnedStatus
-import com.skillcircle.model.isCreditSpentStatus
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
@@ -74,7 +76,6 @@ import com.skillcircle.model.resolveThreadUnreadForUser
 import com.skillcircle.model.sanitizePublicCopy
 import com.skillcircle.model.shouldNotifyIncomingSwap
 import com.skillcircle.model.shouldNotifySwapStatusUpdate
-import com.skillcircle.model.shouldTriggerSundayRefill
 import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.cancelSystemNotificationForSwaps
 import com.skillcircle.platform.cancelSystemNotificationForThread
@@ -136,6 +137,10 @@ class SkillCircleStore {
     private val knownMessageIds = mutableSetOf<String>()
     private val inFlightMessageIds = mutableSetOf<String>()
     private val pendingThreadCreations = mutableMapOf<String, Job>()
+    private val pendingClassSyncJobs = mutableMapOf<String, Job>()
+    private val pendingWorkshopIds = mutableSetOf<String>()
+    private var inFlightRefillWeekKey: String? = null
+    private var completedRefillWeekKey: String? = null
     private val knownSwapIds = mutableSetOf<String>()
     private val knownSwapStatuses = mutableMapOf<String, SwapStatus>()
     private var hasHydratedInitialChat = false
@@ -241,14 +246,19 @@ class SkillCircleStore {
     var minExperienceFilter by mutableStateOf(0)
     var minRatingFilter by mutableStateOf(0f)
 
-    // Time credits, Sunday rollout countdown & onboarding skill state
+    // Time credits (authoritative server ledger), Sunday rollout countdown & onboarding skill state
     var starterCredits by mutableStateOf(WEEKLY_CREDITS_ALLOWANCE)
+    val creditLedger = mutableStateListOf<CreditLedgerEntry>()
+    var hasSyncedCreditLedger by mutableStateOf(false)
     var weekStartSundayMs by mutableLongStateOf(0L)
     var nextSundayRefillMs by mutableLongStateOf(0L)
     var lastRefillSundayMs by mutableLongStateOf(0L)
     var clockNowMs by mutableLongStateOf(currentEpochMillis())
     private val creditSummary: TimeCreditSummary
-        get() = calculateTimeCreditSummary(starterCredits, historyItems)
+        get() = calculateTimeCreditSummary(
+            ledgerEntries = creditLedger,
+            fallbackStarterCredits = if (hasSyncedCreditLedger || currentUserId != null) 0 else starterCredits
+        )
     val earnedCredits: Int
         get() = creditSummary.earned
     val spentCredits: Int
@@ -256,7 +266,10 @@ class SkillCircleStore {
     val timeCredits: Int
         get() = creditSummary.balance
     val earnedThisWeek: Int
-        get() = maxOf(1, historyItems.count { isCreditEarnedStatus(it.statusLabel) })
+        get() = creditLedger
+            .distinctBy { it.idempotencyKey.ifBlank { it.id } }
+            .filter { it.entryType == CreditEntryType.CLASS_COMPLETED && it.amount > 0 }
+            .sumOf { it.amount }
     val weeklyRollout: WeeklyRolloutStatus
         get() = calculateWeeklyRolloutStatus(weekStartSundayMs, nextSundayRefillMs, clockNowMs)
 
@@ -300,8 +313,21 @@ class SkillCircleStore {
         restoreSupabaseSession()
     }
 
-    private fun sundayRefillKey(uid: String?): String =
-        "last_sunday_refill_ms_${uid ?: "guest"}"
+    private fun mapCreditLedgerRow(row: CreditLedgerRow): CreditLedgerEntry {
+        val type = runCatching { CreditEntryType.valueOf(row.entryType.uppercase()) }
+            .getOrDefault(CreditEntryType.CLASS_COMPLETED)
+        return CreditLedgerEntry(
+            id = row.id,
+            entryType = type,
+            amount = row.amount,
+            idempotencyKey = row.idempotencyKey,
+            referenceId = row.referenceId,
+            title = row.title,
+            subtitle = row.subtitle,
+            dateLabel = row.dateLabel,
+            createdAt = row.createdAt
+        )
+    }
 
     private fun initWeeklyRolloutState(uid: String?) {
         val now = currentEpochMillis()
@@ -309,12 +335,30 @@ class SkillCircleStore {
         clockNowMs = now
         weekStartSundayMs = sundayStart
         nextSundayRefillMs = nextSunday
-        val saved = AppStorage.getString(sundayRefillKey(uid), "").toLongOrNull()
-        if (saved == null || saved <= 0L) {
-            lastRefillSundayMs = sundayStart
-            AppStorage.putString(sundayRefillKey(uid), sundayStart.toString())
-        } else {
-            lastRefillSundayMs = saved
+        lastRefillSundayMs = sundayStart
+    }
+
+    private fun refreshWalletFromServer(uid: String) {
+        backendScope.launch {
+            runCatching { supabase.fetchCreditLedger(uid) }
+                .onSuccess { rows ->
+                    if (currentUserId == uid) {
+                        creditLedger.clear()
+                        creditLedger.addAll(rows.map(::mapCreditLedgerRow))
+                        hasSyncedCreditLedger = true
+                    }
+                }
+            runCatching { supabase.fetchHistoryLogs(uid) }
+                .onSuccess { rows ->
+                    if (currentUserId == uid) {
+                        historyItems.clear()
+                        historyItems.addAll(
+                            rows.map { h ->
+                                HistoryItem(h.id, h.title, h.subtitle, h.dateLabel, h.statusLabel)
+                            }
+                        )
+                    }
+                }
         }
     }
 
@@ -324,47 +368,44 @@ class SkillCircleStore {
         clockNowMs = now
         weekStartSundayMs = sundayStart
         nextSundayRefillMs = nextSunday
-        if (lastRefillSundayMs <= 0L) {
-            initWeeklyRolloutState(uid)
-            return
-        }
-        if (!shouldTriggerSundayRefill(lastRefillSundayMs, sundayStart)) return
-
         lastRefillSundayMs = sundayStart
-        AppStorage.putString(sundayRefillKey(uid), sundayStart.toString())
 
-        val neededRefill = maxOf(0, WEEKLY_CREDITS_ALLOWANCE - timeCredits)
-        if (neededRefill > 0) {
-            repeat(neededRefill) { idx ->
-                val itemId = if (uid != null) nextRemoteId("refill", uid) else "refill_${now}_$idx"
-                val item = HistoryItem(
-                    id = itemId,
-                    title = "Sunday credits refill",
-                    subtitle = "Weekly Sunday allowance",
-                    dateLabel = "Sunday",
-                    statusLabel = "Earned"
-                )
-                historyItems.add(0, item)
-                if (uid != null) {
-                    backendScope.launch {
-                        supabase.insertHistoryLog(
-                            HistoryLogRow(item.id, uid, item.title, item.subtitle, item.dateLabel, item.statusLabel)
-                        )
+        // Sunday refill is strictly server-controlled and idempotent across reinstalls & devices.
+        if (uid == null || !isLoggedIn) return
+        val weekKey = "$uid:$sundayStart"
+        if (inFlightRefillWeekKey == weekKey || completedRefillWeekKey == weekKey) return
+
+        inFlightRefillWeekKey = weekKey
+        backendScope.launch {
+            try {
+                supabase.claimWeeklyCreditRefill()
+                    .onSuccess { result ->
+                        if (currentUserId != uid) return@onSuccess
+                        completedRefillWeekKey = weekKey
+                        refreshWalletFromServer(uid)
+                        if (result.applied && result.amountAdded > 0) {
+                            val notifId = "sunday_refill_${result.weekStart ?: sundayStart}"
+                            if (notifications.none { it.id == notifId }) {
+                                notifications.add(
+                                    0,
+                                    UiNotification(
+                                        id = notifId,
+                                        title = "Sunday credits renewed (+${result.amountAdded})",
+                                        subtitle = "Your weekly allowance of $WEEKLY_CREDITS_ALLOWANCE time credits is ready.",
+                                        timeLabel = "Today",
+                                        isToday = true,
+                                        unread = true,
+                                        kind = "wallet"
+                                    )
+                                )
+                            }
+                        }
                     }
+            } finally {
+                if (inFlightRefillWeekKey == weekKey) {
+                    inFlightRefillWeekKey = null
                 }
             }
-            notifications.add(
-                0,
-                UiNotification(
-                    id = "sunday_refill_$now",
-                    title = "Sunday credits renewed (+$neededRefill)",
-                    subtitle = "Your weekly allowance of $WEEKLY_CREDITS_ALLOWANCE time credits is ready.",
-                    timeLabel = "Today",
-                    isToday = true,
-                    unread = true,
-                    kind = "wallet"
-                )
-            )
         }
     }
 
@@ -481,6 +522,11 @@ class SkillCircleStore {
         activeRealtimeUid = null
         pendingThreadCreations.values.forEach { it.cancel() }
         pendingThreadCreations.clear()
+        pendingClassSyncJobs.values.forEach { it.cancel() }
+        pendingClassSyncJobs.clear()
+        pendingWorkshopIds.clear()
+        inFlightRefillWeekKey = null
+        completedRefillWeekKey = null
         inFlightMessageIds.clear()
         knownMessageIds.clear()
         knownSwapIds.clear()
@@ -508,6 +554,8 @@ class SkillCircleStore {
         threads.clear()
         scheduledClasses.clear()
         historyItems.clear()
+        creditLedger.clear()
+        hasSyncedCreditLedger = false
         bookmarkedMentorIds.clear()
         bookmarkedCourseIds.clear()
         selectedRecipientThreadIds.clear()
@@ -1302,20 +1350,24 @@ class SkillCircleStore {
 
         scheduledClasses.clear()
         scheduledClasses.addAll(
-            snapshot.scheduledClasses.map { sc ->
-                ScheduledClass(
-                    id = sc.id,
-                    monthName = sc.monthName,
-                    dayOfMonth = sc.dayOfMonth,
-                    year = sc.year,
-                    timingLabel = sc.timingLabel,
-                    totalDays = sc.totalDays,
-                    gapDays = sc.gapDays,
-                    note = sc.note,
-                    partnerName = sc.partnerName,
-                    topic = sc.topic
-                )
-            }
+            snapshot.scheduledClasses
+                .filter { it.completedAt.isNullOrBlank() }
+                .map { sc ->
+                    ScheduledClass(
+                        id = sc.id,
+                        monthName = sc.monthName,
+                        dayOfMonth = sc.dayOfMonth,
+                        year = sc.year,
+                        timingLabel = sc.timingLabel,
+                        totalDays = sc.totalDays,
+                        gapDays = sc.gapDays,
+                        note = sc.note,
+                        partnerName = sc.partnerName,
+                        topic = sc.topic,
+                        partnerId = sc.partnerId,
+                        completedAt = sc.completedAt
+                    )
+                }
         )
 
         bookmarkedMentorIds.clear()
@@ -1331,6 +1383,19 @@ class SkillCircleStore {
                 HistoryItem(h.id, h.title, h.subtitle, h.dateLabel, h.statusLabel)
             }
         )
+
+        creditLedger.clear()
+        creditLedger.addAll(snapshot.creditLedger.map(::mapCreditLedgerRow))
+        hasSyncedCreditLedger = true
+
+        val joinedWorkshops = snapshot.joinedWorkshopIds
+        for (i in workshops.indices) {
+            val w = workshops[i]
+            val shouldBeJoined = w.id in joinedWorkshops
+            if (w.joined != shouldBeJoined) {
+                workshops[i] = w.copy(joined = shouldBeJoined)
+            }
+        }
     }
 
     private fun drawableForKey(key: String): DrawableResource = when (key) {
@@ -2556,9 +2621,33 @@ class SkillCircleStore {
             gapDays = draftGapDays,
             note = draftNote,
             partnerName = thread.title,
-            topic = "SkillCircle 1-on-1 Session"
+            topic = "SkillCircle 1-on-1 Session",
+            partnerId = recipientId
         )
         scheduledClasses.add(0, newClass)
+        val classSyncJob = backendScope.launch {
+            try {
+                supabase.upsertScheduledClass(
+                    ScheduledClassRow(
+                        id = newClass.id,
+                        userId = uid,
+                        partnerId = newClass.partnerId,
+                        monthName = newClass.monthName,
+                        dayOfMonth = newClass.dayOfMonth,
+                        year = newClass.year,
+                        timingLabel = newClass.timingLabel,
+                        totalDays = newClass.totalDays,
+                        gapDays = newClass.gapDays,
+                        note = newClass.note,
+                        partnerName = newClass.partnerName,
+                        topic = newClass.topic
+                    )
+                ).onFailure { reportBackendError("Save scheduled class", it) }
+            } finally {
+                pendingClassSyncJobs.remove(newClass.id)
+            }
+        }
+        pendingClassSyncJobs[newClass.id] = classSyncJob
         backendScope.launch {
             try {
                 pendingThreadCreations[thread.id]?.join()
@@ -2598,9 +2687,6 @@ class SkillCircleStore {
                     }
                     reportBackendError("Schedule confirmation", err)
                 }
-                supabase.upsertScheduledClass(
-                    ScheduledClassRow(newClass.id, uid, newClass.monthName, newClass.dayOfMonth, newClass.year, newClass.timingLabel, newClass.totalDays, newClass.gapDays, newClass.note, newClass.partnerName, newClass.topic)
-                ).onFailure { reportBackendError("Save scheduled class", it) }
             } finally {
                 inFlightMessageIds.remove(confirmMsg.id)
             }
@@ -2630,11 +2716,29 @@ class SkillCircleStore {
             topic = topic.ifBlank { "Custom Skill Swap" }
         )
         scheduledClasses.add(0, newClass)
-        backendScope.launch {
-            supabase.upsertScheduledClass(
-                ScheduledClassRow(newClass.id, uid, newClass.monthName, newClass.dayOfMonth, newClass.year, newClass.timingLabel, newClass.totalDays, newClass.gapDays, newClass.note, newClass.partnerName, newClass.topic)
-            ).onFailure { reportBackendError("Save class", it) }
+        val syncJob = backendScope.launch {
+            try {
+                supabase.upsertScheduledClass(
+                    ScheduledClassRow(
+                        id = newClass.id,
+                        userId = uid,
+                        partnerId = newClass.partnerId,
+                        monthName = newClass.monthName,
+                        dayOfMonth = newClass.dayOfMonth,
+                        year = newClass.year,
+                        timingLabel = newClass.timingLabel,
+                        totalDays = newClass.totalDays,
+                        gapDays = newClass.gapDays,
+                        note = newClass.note,
+                        partnerName = newClass.partnerName,
+                        topic = newClass.topic
+                    )
+                ).onFailure { reportBackendError("Save class", it) }
+            } finally {
+                pendingClassSyncJobs.remove(newClass.id)
+            }
         }
+        pendingClassSyncJobs[newClass.id] = syncJob
         showToast("Meeting saved for $dayOfMonth $monthName")
     }
 
@@ -2660,6 +2764,9 @@ class SkillCircleStore {
         val mName = monthNames[draftMonthIndex.coerceIn(0, 11)]
         recipients.forEach { tid ->
             val t = threads.find { it.id == tid }
+            val partnerUid = t?.let { thread ->
+                resolveChatRecipientId(uid, thread.creatorId ?: uid, thread.peerId, thread.mentorId)
+            }
             val newClass = ScheduledClass(
                 id = nextRemoteId("sched", uid),
                 monthName = mName,
@@ -2670,14 +2777,33 @@ class SkillCircleStore {
                 gapDays = draftGapDays,
                 note = draftNote,
                 partnerName = t?.title ?: "SkillCircle Partner",
-                topic = "Scheduled Class • $draftTotalDays days (${draftGapDays}d gap)"
+                topic = "Scheduled Class • $draftTotalDays days (${draftGapDays}d gap)",
+                partnerId = partnerUid
             )
             scheduledClasses.add(0, newClass)
-            backendScope.launch {
-                supabase.upsertScheduledClass(
-                    ScheduledClassRow(newClass.id, uid, newClass.monthName, newClass.dayOfMonth, newClass.year, newClass.timingLabel, newClass.totalDays, newClass.gapDays, newClass.note, newClass.partnerName, newClass.topic)
-                ).onFailure { reportBackendError("Schedule save", it) }
+            val syncJob = backendScope.launch {
+                try {
+                    supabase.upsertScheduledClass(
+                        ScheduledClassRow(
+                            id = newClass.id,
+                            userId = uid,
+                            partnerId = newClass.partnerId,
+                            monthName = newClass.monthName,
+                            dayOfMonth = newClass.dayOfMonth,
+                            year = newClass.year,
+                            timingLabel = newClass.timingLabel,
+                            totalDays = newClass.totalDays,
+                            gapDays = newClass.gapDays,
+                            note = newClass.note,
+                            partnerName = newClass.partnerName,
+                            topic = newClass.topic
+                        )
+                    ).onFailure { reportBackendError("Schedule save", it) }
+                } finally {
+                    pendingClassSyncJobs.remove(newClass.id)
+                }
             }
+            pendingClassSyncJobs[newClass.id] = syncJob
             sendScheduleInviteMessage(tid)
         }
         val hist = HistoryItem(
@@ -2873,74 +2999,106 @@ class SkillCircleStore {
         review: String
     ) {
         val uid = requireSignedInUser() ?: return
-        scheduledClasses.removeAll { it.id == scheduledClass.id }
-        swapsCount += 1
-        val tagSummary = if (tags.isEmpty()) "${stars}★" else "${stars}★ · ${tags.joinToString(", ")}"
-        val hist = HistoryItem(
-            id = nextRemoteId("hist", uid),
-            title = "Completed: ${scheduledClass.topic}",
-            subtitle = "${scheduledClass.partnerName} · $tagSummary",
-            dateLabel = "Just now",
-            statusLabel = "Earned"
-        )
-        historyItems.add(0, hist)
-        notifications.add(
-            0,
-            UiNotification(
-                id = nextRemoteId("notif", uid),
-                title = "You earned +1 time credit",
-                subtitle = "${scheduledClass.topic} with ${scheduledClass.partnerName}",
-                timeLabel = "Just now",
-                isToday = true,
-                unread = true,
-                kind = "wallet"
-            )
-        )
+        val idempotencyKey = classCompletionIdempotencyKey(scheduledClass.id, uid)
         rateSheetClass = null
         backendScope.launch {
-            supabase.insertHistoryLog(
-                HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-            ).onFailure { reportBackendError("Review sync", it) }
-            syncProfileToBackend()
+            pendingClassSyncJobs[scheduledClass.id]?.join()
+            supabase.confirmClassCompletion(
+                classId = scheduledClass.id,
+                stars = stars.coerceIn(1, 5),
+                tags = tags.toList(),
+                review = review,
+                idempotencyKey = idempotencyKey
+            ).onSuccess { result ->
+                if (currentUserId != uid) return@onSuccess
+                refreshWalletFromServer(uid)
+                when {
+                    result.awaitingPartnerConfirmation -> {
+                        showToast("Rating saved! Credit unlocks once your partner confirms too.")
+                    }
+                    result.duplicate -> {
+                        scheduledClasses.removeAll { it.id == scheduledClass.id }
+                        showToast("This class completion was already confirmed.")
+                    }
+                    result.applied -> {
+                        scheduledClasses.removeAll { it.id == scheduledClass.id }
+                        swapsCount += 1
+                        syncProfileToBackend()
+                        val notifId = "cls_credit_${scheduledClass.id}"
+                        if (notifications.none { it.id == notifId }) {
+                            notifications.add(
+                                0,
+                                UiNotification(
+                                    id = notifId,
+                                    title = "You earned +${result.amountAdded} time credit",
+                                    subtitle = "${scheduledClass.topic} with ${scheduledClass.partnerName}",
+                                    timeLabel = "Just now",
+                                    isToday = true,
+                                    unread = true,
+                                    kind = "wallet"
+                                )
+                            )
+                        }
+                        showToast("Thanks for rating! +${result.amountAdded} credit added.")
+                    }
+                    else -> {
+                        scheduledClasses.removeAll { it.id == scheduledClass.id }
+                        showToast("Thanks for rating!")
+                    }
+                }
+            }.onFailure { err ->
+                reportBackendError("Complete class", err)
+            }
         }
-        showToast("Thanks for rating! +1 credit updated.")
     }
 
     fun toggleJoinWorkshop(workshopId: String) {
         val uid = requireSignedInUser() ?: return
+        if (!pendingWorkshopIds.add(workshopId)) return
         val idx = workshops.indexOfFirst { it.id == workshopId }
-        if (idx < 0) return
+        if (idx < 0) {
+            pendingWorkshopIds.remove(workshopId)
+            return
+        }
         val w = workshops[idx]
-        val nextJoined = !w.joined
-        val nextSeats = if (nextJoined) minOf(w.totalSeats, w.filledSeats + 1) else maxOf(0, w.filledSeats - 1)
-        workshops[idx] = w.copy(joined = nextJoined, filledSeats = nextSeats)
-        if (nextJoined) {
-            val hist = HistoryItem(
-                id = nextRemoteId("hist", uid),
-                title = "Workshop: ${w.title}",
-                subtitle = "${w.host} · ${w.dateTime}",
-                dateLabel = "Just now",
-                statusLabel = "Spent"
-            )
-            historyItems.add(0, hist)
-            backendScope.launch {
-                supabase.insertHistoryLog(
-                    HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-                )
-            }
-        } else {
-            val targetTitle = "Workshop: ${w.title}"
-            val removed = historyItems.firstOrNull {
-                it.title == targetTitle && isCreditSpentStatus(it.statusLabel)
-            }
-            if (removed != null) {
-                historyItems.remove(removed)
-                backendScope.launch {
-                    supabase.deleteHistoryLog(removed.id)
+        val joining = !w.joined
+        backendScope.launch {
+            try {
+                val rpcResult = if (joining) {
+                    supabase.joinWorkshopCredit(
+                        workshopId = w.id,
+                        title = "Workshop: ${w.title}",
+                        subtitle = "${w.host} · ${w.dateTime}"
+                    )
+                } else {
+                    supabase.leaveWorkshopCredit(
+                        workshopId = w.id,
+                        title = "Workshop: ${w.title}"
+                    )
                 }
+                rpcResult.onSuccess { result ->
+                    if (currentUserId != uid) return@onSuccess
+                    val curIdx = workshops.indexOfFirst { it.id == workshopId }
+                    if (curIdx >= 0) {
+                        val cur = workshops[curIdx]
+                        val nextSeats = when {
+                            joining && result.applied -> minOf(cur.totalSeats, cur.filledSeats + 1)
+                            !joining && result.applied -> maxOf(0, cur.filledSeats - 1)
+                            else -> cur.filledSeats
+                        }
+                        workshops[curIdx] = cur.copy(joined = joining, filledSeats = nextSeats)
+                    }
+                    refreshWalletFromServer(uid)
+                    showToast(
+                        if (joining) "Joined workshop: ${w.title}" else "Left ${w.title}"
+                    )
+                }.onFailure { err ->
+                    reportBackendError(if (joining) "Join workshop" else "Leave workshop", err)
+                }
+            } finally {
+                pendingWorkshopIds.remove(workshopId)
             }
         }
-        showToast(if (nextJoined) "Joined workshop: ${w.title}" else "Left ${w.title}")
     }
 
     fun markAllNotificationsRead() {

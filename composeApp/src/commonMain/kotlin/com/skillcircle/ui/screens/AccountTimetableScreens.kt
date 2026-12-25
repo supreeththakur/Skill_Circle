@@ -724,37 +724,58 @@ fun WalletScreen(
                 }
             }
 
-            // Grouped ledger glass card
+            // Grouped ledger glass card (strictly backed by server credit_ledger when synced)
             item {
+                val ledgerRows = store.creditLedger.toList()
+                val filteredLedger = remember(filterTab, ledgerRows) {
+                    when (filterTab) {
+                        "Earned" -> ledgerRows.filter { it.amount > 0 }
+                        "Spent" -> ledgerRows.filter { it.amount < 0 }
+                        else -> ledgerRows
+                    }
+                }
                 GlassCard(
                     cornerRadius = 24.dp,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                 ) {
                     Column {
-                        filteredHistory.forEachIndexed { idx, item ->
-                            val isEarned = isCreditEarnedStatus(item.statusLabel)
-                            val isSpent = isCreditSpentStatus(item.statusLabel)
-                            WalletHistoryRow(
-                                isCredit = isEarned,
-                                isSpent = isSpent,
-                                title = item.title,
-                                subtitle = "${item.subtitle} · ${item.dateLabel}",
-                                amountText = when {
-                                    isEarned -> "+1"
-                                    isSpent -> "-1"
-                                    else -> item.statusLabel
+                        if (ledgerRows.isNotEmpty()) {
+                            filteredLedger.forEachIndexed { idx, entry ->
+                                val isEarned = entry.amount > 0
+                                val isSpent = entry.amount < 0
+                                WalletHistoryRow(
+                                    isCredit = isEarned,
+                                    isSpent = isSpent,
+                                    title = entry.title.ifBlank { entry.entryType.name },
+                                    subtitle = listOf(entry.subtitle, entry.dateLabel)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · "),
+                                    amountText = if (isEarned) "+${entry.amount}" else "${entry.amount}"
+                                )
+                                if (idx < filteredLedger.lastIndex) {
+                                    HorizontalDivider(color = SkillCircleColors.Hairline)
                                 }
-                            )
-                            HorizontalDivider(color = SkillCircleColors.Hairline)
-                        }
-                        if (filterTab != "Spent") {
-                            WalletHistoryRow(
-                                isCredit = true,
-                                isSpent = false,
-                                title = "Starter credits",
-                                subtitle = "Welcome to SkillCircle",
-                                amountText = "+${store.starterCredits}"
-                            )
+                            }
+                        } else {
+                            filteredHistory.forEach { item ->
+                                WalletHistoryRow(
+                                    isCredit = false,
+                                    isSpent = false,
+                                    title = item.title,
+                                    subtitle = "${item.subtitle} · ${item.dateLabel}",
+                                    amountText = item.statusLabel
+                                )
+                                HorizontalDivider(color = SkillCircleColors.Hairline)
+                            }
+                            if (filterTab != "Spent" && !store.hasSyncedCreditLedger && store.currentUserId == null) {
+                                WalletHistoryRow(
+                                    isCredit = true,
+                                    isSpent = false,
+                                    title = "Starter credits",
+                                    subtitle = "Welcome to SkillCircle",
+                                    amountText = "+${store.starterCredits}"
+                                )
+                            }
                         }
                     }
                 }

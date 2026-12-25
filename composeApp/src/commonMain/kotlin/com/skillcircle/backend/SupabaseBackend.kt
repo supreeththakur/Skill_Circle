@@ -1,5 +1,6 @@
 package com.skillcircle.backend
 
+import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.platform.AppStorage
 import io.github.jan.supabase.SupabaseClient
@@ -30,6 +31,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -61,6 +64,8 @@ data class RemoteSnapshot(
     val scheduledClasses: List<ScheduledClassRow> = emptyList(),
     val bookmarks: List<BookmarkRow> = emptyList(),
     val historyLogs: List<HistoryLogRow> = emptyList(),
+    val creditLedger: List<CreditLedgerRow> = emptyList(),
+    val joinedWorkshopIds: Set<String> = emptySet(),
     val members: List<MemberDirectoryRow> = emptyList()
 )
 
@@ -299,17 +304,15 @@ class SupabaseBackend {
         val threads = fetchChatThreads(userId)
         val messages = fetchChatMessages(userId, threads.map { it.id })
 
-        val classes = c.postgrest["scheduled_classes"].select {
-            filter { eq("user_id", userId) }
-        }.decodeList<ScheduledClassRow>()
+        val classes = fetchScheduledClasses(userId)
 
         val bookmarks = c.postgrest["bookmarks"].select {
             filter { eq("user_id", userId) }
         }.decodeList<BookmarkRow>()
 
-        val history = c.postgrest["history_logs"].select {
-            filter { eq("user_id", userId) }
-        }.decodeList<HistoryLogRow>()
+        val history = fetchHistoryLogs(userId)
+        val creditLedger = runCatching { fetchCreditLedger(userId) }.getOrDefault(emptyList())
+        val joinedWorkshops = runCatching { fetchJoinedWorkshopIds(userId) }.getOrDefault(emptySet())
 
         RemoteSnapshot(
             profile = profile,
@@ -323,6 +326,8 @@ class SupabaseBackend {
             scheduledClasses = classes,
             bookmarks = bookmarks,
             historyLogs = history,
+            creditLedger = creditLedger,
+            joinedWorkshopIds = joinedWorkshops,
             members = members
         )
     }
@@ -809,21 +814,136 @@ class SupabaseBackend {
         else -> null
     }
 
+    suspend fun fetchScheduledClasses(userId: String): List<ScheduledClassRow> {
+        val c = ensureClient()
+        return runCatching {
+            c.postgrest["scheduled_classes"].select {
+                filter {
+                    or {
+                        eq("user_id", userId)
+                        eq("partner_id", userId)
+                    }
+                }
+            }.decodeList<ScheduledClassRow>()
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                c.postgrest["scheduled_classes"].select {
+                    filter { eq("user_id", userId) }
+                }.decodeList<ScheduledClassRow>()
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+    }
+
     suspend fun upsertScheduledClass(row: ScheduledClassRow): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["scheduled_classes"].upsert(row)
+        val fullJson = backendJson.encodeToJsonElement(ScheduledClassRow.serializer(), row).jsonObject
+        val payload = encodeWithoutNulls(fullJson, dropKeys = setOf("completed_at"))
+        runCatching {
+            c.postgrest["scheduled_classes"].upsert(payload)
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                val legacyPayload = encodeWithoutNulls(
+                    fullJson,
+                    dropKeys = setOf("partner_id", "completed_at")
+                )
+                c.postgrest["scheduled_classes"].upsert(legacyPayload)
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+    }
+
+    suspend fun fetchHistoryLogs(userId: String): List<HistoryLogRow> {
+        val c = ensureClient()
+        return c.postgrest["history_logs"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<HistoryLogRow>()
+    }
+
+    suspend fun fetchCreditLedger(userId: String): List<CreditLedgerRow> {
+        val c = ensureClient()
+        return c.postgrest["credit_ledger"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<CreditLedgerRow>()
+            .sortedByDescending { it.createdAt.orEmpty() }
+    }
+
+    suspend fun fetchJoinedWorkshopIds(userId: String): Set<String> {
+        val c = ensureClient()
+        return c.postgrest["workshop_registrations"].select {
+            filter {
+                eq("user_id", userId)
+                eq("status", "JOINED")
+            }
+        }.decodeList<WorkshopRegistrationRow>()
+            .mapTo(mutableSetOf()) { it.workshopId }
     }
 
     suspend fun insertHistoryLog(row: HistoryLogRow): Result<Unit> = runCatching {
+        require(isClientAllowedHistoryStatus(row.statusLabel)) {
+            "Credit history entries can only be created by trusted backend logic"
+        }
         val c = ensureClient()
-        c.postgrest["history_logs"].upsert(row)
+        c.postgrest["history_logs"].insert(row)
     }
 
-    suspend fun deleteHistoryLog(historyId: String): Result<Unit> = runCatching {
+    suspend fun claimWeeklyCreditRefill(): Result<CreditRpcResult> = runCatching {
         val c = ensureClient()
-        c.postgrest["history_logs"].delete {
-            filter { eq("id", historyId) }
-        }
+        c.postgrest.rpc("claim_weekly_credit_refill").decodeAs<CreditRpcResult>()
+    }
+
+    suspend fun confirmClassCompletion(
+        classId: String,
+        stars: Int,
+        tags: List<String>,
+        review: String,
+        idempotencyKey: String
+    ): Result<CreditRpcResult> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "confirm_class_completion",
+            buildJsonObject {
+                put("p_class_id", classId.trim())
+                put("p_stars", stars)
+                put("p_tags", buildJsonArray {
+                    tags.forEach { add(it) }
+                })
+                put("p_review", review.trim())
+                put("p_idempotency_key", idempotencyKey)
+            }
+        ).decodeAs<CreditRpcResult>()
+    }
+
+    suspend fun joinWorkshopCredit(
+        workshopId: String,
+        title: String,
+        subtitle: String
+    ): Result<CreditRpcResult> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "join_workshop_credit",
+            buildJsonObject {
+                put("p_workshop_id", workshopId.trim())
+                put("p_title", title.trim())
+                put("p_subtitle", subtitle.trim())
+            }
+        ).decodeAs<CreditRpcResult>()
+    }
+
+    suspend fun leaveWorkshopCredit(
+        workshopId: String,
+        title: String
+    ): Result<CreditRpcResult> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "leave_workshop_credit",
+            buildJsonObject {
+                put("p_workshop_id", workshopId.trim())
+                put("p_title", title.trim())
+            }
+        ).decodeAs<CreditRpcResult>()
     }
 
     suspend fun subscribeToChat(

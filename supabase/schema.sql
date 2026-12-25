@@ -803,6 +803,7 @@ create policy "Users manage own device tokens"
 create table if not exists public.scheduled_classes (
     id text primary key,
     user_id uuid not null references auth.users(id) on delete cascade,
+    partner_id uuid references auth.users(id) on delete set null,
     month_name text not null,
     day_of_month int not null,
     year int not null,
@@ -812,19 +813,95 @@ create table if not exists public.scheduled_classes (
     note text not null default '',
     partner_name text not null,
     topic text not null,
+    completed_at timestamptz,
     created_at timestamptz not null default now()
 );
 
+alter table public.scheduled_classes add column if not exists partner_id uuid references auth.users(id) on delete set null;
+alter table public.scheduled_classes add column if not exists completed_at timestamptz;
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'scheduled_classes_distinct_partner'
+          and conrelid = 'public.scheduled_classes'::regclass
+    ) then
+        alter table public.scheduled_classes
+            add constraint scheduled_classes_distinct_partner
+            check (partner_id is null or partner_id <> user_id);
+    end if;
+end $$;
+
+create or replace function public.enforce_scheduled_class_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' then
+        if new.partner_id is not null and new.partner_id = new.user_id then
+            raise exception 'partner_id must differ from user_id';
+        end if;
+        if current_user in ('anon', 'authenticated') then
+            new.completed_at := null;
+        end if;
+        return new;
+    end if;
+
+    if current_user in ('anon', 'authenticated') then
+        if new.id is distinct from old.id
+           or new.user_id is distinct from old.user_id
+           or new.partner_id is distinct from old.partner_id
+           or new.completed_at is distinct from old.completed_at then
+            raise exception 'Scheduled class ownership and completion status cannot be modified directly';
+        end if;
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_scheduled_class_invariants() from public, anon, authenticated;
+
+drop trigger if exists trg_scheduled_classes_invariants on public.scheduled_classes;
+create trigger trg_scheduled_classes_invariants
+    before insert or update on public.scheduled_classes
+    for each row execute procedure public.enforce_scheduled_class_invariants();
+
 create index if not exists idx_scheduled_classes_user_id on public.scheduled_classes (user_id);
+create index if not exists idx_scheduled_classes_partner_id on public.scheduled_classes (partner_id);
 
 alter table public.scheduled_classes enable row level security;
 
 drop policy if exists "Users manage own scheduled classes" on public.scheduled_classes;
-create policy "Users manage own scheduled classes"
-    on public.scheduled_classes for all
+drop policy if exists "Participants can view scheduled classes" on public.scheduled_classes;
+create policy "Participants can view scheduled classes"
+    on public.scheduled_classes for select
     to authenticated
-    using ((select auth.uid()) = user_id)
-    with check ((select auth.uid()) = user_id);
+    using ((select auth.uid()) = user_id or (select auth.uid()) = partner_id);
+
+drop policy if exists "Users can create own scheduled classes" on public.scheduled_classes;
+create policy "Users can create own scheduled classes"
+    on public.scheduled_classes for insert
+    to authenticated
+    with check (
+        (select auth.uid()) = user_id
+        and (partner_id is null or partner_id <> (select auth.uid()))
+        and completed_at is null
+    );
+
+drop policy if exists "Users can update own pending scheduled classes" on public.scheduled_classes;
+create policy "Users can update own pending scheduled classes"
+    on public.scheduled_classes for update
+    to authenticated
+    using ((select auth.uid()) = user_id and completed_at is null)
+    with check ((select auth.uid()) = user_id and completed_at is null);
+
+drop policy if exists "Users can delete own pending scheduled classes" on public.scheduled_classes;
+create policy "Users can delete own pending scheduled classes"
+    on public.scheduled_classes for delete
+    to authenticated
+    using ((select auth.uid()) = user_id and completed_at is null);
 
 -- 8. BOOKMARKS
 create table if not exists public.bookmarks (
@@ -846,7 +923,7 @@ create policy "Users manage own bookmarks"
     using ((select auth.uid()) = user_id)
     with check ((select auth.uid()) = user_id);
 
--- 9. HISTORY LOGS
+-- 9. HISTORY LOGS (Append-only non-credit activity logs for clients; credit rows are server-only)
 create table if not exists public.history_logs (
     id text primary key,
     user_id uuid not null references auth.users(id) on delete cascade,
@@ -859,14 +936,722 @@ create table if not exists public.history_logs (
 
 create index if not exists idx_history_logs_user_id on public.history_logs (user_id);
 
+create or replace function public.enforce_history_log_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if current_user in ('anon', 'authenticated') then
+        if tg_op in ('UPDATE', 'DELETE') then
+            raise exception 'History logs cannot be modified or deleted by clients';
+        end if;
+        if lower(btrim(coalesce(new.status_label, ''))) in (
+            'earned', 'completed', 'taught', 'spent', 'learned',
+            'refill', 'refilled', 'refund', 'refunded', 'credit'
+        ) then
+            raise exception 'Credit history entries can only be created by trusted backend logic';
+        end if;
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_history_log_invariants() from public, anon, authenticated;
+
+drop trigger if exists trg_history_logs_invariants on public.history_logs;
+create trigger trg_history_logs_invariants
+    before insert or update or delete on public.history_logs
+    for each row execute procedure public.enforce_history_log_invariants();
+
 alter table public.history_logs enable row level security;
 
 drop policy if exists "Users manage own history logs" on public.history_logs;
-create policy "Users manage own history logs"
-    on public.history_logs for all
+drop policy if exists "Users can view own history logs" on public.history_logs;
+create policy "Users can view own history logs"
+    on public.history_logs for select
     to authenticated
-    using ((select auth.uid()) = user_id)
-    with check ((select auth.uid()) = user_id);
+    using ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can insert own non-credit history logs" on public.history_logs;
+create policy "Users can insert own non-credit history logs"
+    on public.history_logs for insert
+    to authenticated
+    with check (
+        (select auth.uid()) = user_id
+        and lower(btrim(status_label)) not in (
+            'earned', 'completed', 'taught', 'spent', 'learned',
+            'refill', 'refilled', 'refund', 'refunded', 'credit'
+        )
+    );
+
+revoke update, delete, truncate on table public.history_logs from anon, authenticated;
+grant select, insert on table public.history_logs to authenticated;
+
+-- 9b. TRUSTED TIME CREDIT LEDGER, WEEKLY REFILLS, CLASS COMPLETIONS & WORKSHOPS
+create table if not exists public.credit_ledger (
+    id text primary key default gen_random_uuid()::text,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    entry_type text not null,
+    amount int not null,
+    idempotency_key text not null,
+    reference_id text not null default '',
+    title text not null,
+    subtitle text not null default '',
+    date_label text not null default '',
+    created_at timestamptz not null default now(),
+    constraint credit_ledger_entry_type_check check (
+        entry_type in ('STARTER', 'WEEKLY_REFILL', 'CLASS_COMPLETED', 'WORKSHOP_JOINED', 'WORKSHOP_REFUND')
+    ),
+    constraint credit_ledger_amount_sign_check check (
+        (entry_type = 'STARTER' and amount = 5)
+        or (entry_type = 'WEEKLY_REFILL' and amount between 1 and 5)
+        or (entry_type = 'CLASS_COMPLETED' and amount = 1)
+        or (entry_type = 'WORKSHOP_JOINED' and amount = -1)
+        or (entry_type = 'WORKSHOP_REFUND' and amount = 1)
+    ),
+    constraint credit_ledger_user_idempotency_unique unique (user_id, idempotency_key)
+);
+
+create index if not exists idx_credit_ledger_user_created on public.credit_ledger (user_id, created_at desc);
+
+alter table public.credit_ledger enable row level security;
+
+drop policy if exists "Users can view own credit ledger" on public.credit_ledger;
+create policy "Users can view own credit ledger"
+    on public.credit_ledger for select
+    to authenticated
+    using ((select auth.uid()) = user_id);
+
+revoke all on table public.credit_ledger from public, anon;
+revoke insert, update, delete, truncate on table public.credit_ledger from authenticated;
+grant select on table public.credit_ledger to authenticated;
+
+create table if not exists public.credit_refills (
+    user_id uuid not null references auth.users(id) on delete cascade,
+    week_start date not null,
+    amount int not null check (amount between 0 and 5),
+    created_at timestamptz not null default now(),
+    primary key (user_id, week_start)
+);
+
+alter table public.credit_refills enable row level security;
+
+drop policy if exists "Users can view own credit refills" on public.credit_refills;
+create policy "Users can view own credit refills"
+    on public.credit_refills for select
+    to authenticated
+    using ((select auth.uid()) = user_id);
+
+revoke all on table public.credit_refills from public, anon;
+revoke insert, update, delete, truncate on table public.credit_refills from authenticated;
+grant select on table public.credit_refills to authenticated;
+
+create table if not exists public.class_completions (
+    class_id text not null,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    partner_user_id uuid references auth.users(id) on delete set null,
+    stars int not null default 5 check (stars between 1 and 5),
+    tags text[] not null default '{}',
+    review text not null default '',
+    idempotency_key text not null,
+    confirmed_at timestamptz not null default now(),
+    primary key (class_id, user_id),
+    constraint class_completions_user_idempotency_unique unique (user_id, idempotency_key)
+);
+
+create index if not exists idx_class_completions_user_id on public.class_completions (user_id);
+
+alter table public.class_completions enable row level security;
+
+drop policy if exists "Participants can view class completions" on public.class_completions;
+create policy "Participants can view class completions"
+    on public.class_completions for select
+    to authenticated
+    using ((select auth.uid()) = user_id or (select auth.uid()) = partner_user_id);
+
+revoke all on table public.class_completions from public, anon;
+revoke insert, update, delete, truncate on table public.class_completions from authenticated;
+grant select on table public.class_completions to authenticated;
+
+create table if not exists public.workshop_registrations (
+    workshop_id text not null,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    status text not null check (status in ('JOINED', 'LEFT')),
+    join_count int not null default 1 check (join_count >= 1),
+    updated_at timestamptz not null default now(),
+    primary key (workshop_id, user_id)
+);
+
+alter table public.workshop_registrations enable row level security;
+
+drop policy if exists "Users can view own workshop registrations" on public.workshop_registrations;
+create policy "Users can view own workshop registrations"
+    on public.workshop_registrations for select
+    to authenticated
+    using ((select auth.uid()) = user_id);
+
+revoke all on table public.workshop_registrations from public, anon;
+revoke insert, update, delete, truncate on table public.workshop_registrations from authenticated;
+grant select on table public.workshop_registrations to authenticated;
+
+-- Internal helpers (never callable directly by clients)
+create or replace function public.ensure_starter_credits_internal(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    insert into public.credit_ledger (
+        id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+    )
+    values (
+        'starter_' || p_user_id::text,
+        p_user_id,
+        'STARTER',
+        5,
+        'starter:' || p_user_id::text,
+        'starter',
+        'Starter credits',
+        'Welcome to SkillCircle',
+        'Welcome'
+    )
+    on conflict (user_id, idempotency_key) do nothing;
+end;
+$$;
+
+revoke execute on function public.ensure_starter_credits_internal(uuid) from public, anon, authenticated;
+
+create or replace function public.wallet_summary_json_internal(
+    p_user_id uuid,
+    p_applied boolean,
+    p_duplicate boolean,
+    p_amount_added int,
+    p_awaiting_partner boolean default false,
+    p_week_start date default null,
+    p_next_refill_at timestamptz default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_earned int;
+    v_spent int;
+    v_balance int;
+begin
+    select
+        coalesce(sum(case when amount > 0 then amount else 0 end), 0)::int,
+        coalesce(sum(case when amount < 0 then -amount else 0 end), 0)::int,
+        greatest(0, coalesce(sum(amount), 0))::int
+      into v_earned, v_spent, v_balance
+    from public.credit_ledger
+    where user_id = p_user_id;
+
+    return jsonb_build_object(
+        'applied', p_applied,
+        'duplicate', p_duplicate,
+        'amount_added', p_amount_added,
+        'awaiting_partner_confirmation', p_awaiting_partner,
+        'earned', v_earned,
+        'spent', v_spent,
+        'balance', v_balance,
+        'week_start', p_week_start,
+        'next_refill_at', p_next_refill_at
+    );
+end;
+$$;
+
+revoke execute on function public.wallet_summary_json_internal(uuid, boolean, boolean, int, boolean, date, timestamptz) from public, anon, authenticated;
+
+-- Grant starter credits once on signup
+create or replace function public.handle_new_user_credits()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    perform public.ensure_starter_credits_internal(new.id);
+    return new;
+end;
+$$;
+
+revoke execute on function public.handle_new_user_credits() from public, anon, authenticated;
+
+drop trigger if exists on_auth_user_created_credits on auth.users;
+create trigger on_auth_user_created_credits
+    after insert on auth.users
+    for each row execute procedure public.handle_new_user_credits();
+
+-- Idempotent backfill of starter credits for existing accounts
+insert into public.credit_ledger (
+    id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+)
+select
+    'starter_' || u.id::text,
+    u.id,
+    'STARTER',
+    5,
+    'starter:' || u.id::text,
+    'starter',
+    'Starter credits',
+    'Welcome to SkillCircle',
+    'Welcome'
+from auth.users u
+on conflict (user_id, idempotency_key) do nothing;
+
+-- Trusted RPC: Server-controlled Sunday weekly refill (strictly once per UTC Sunday week per user)
+create or replace function public.claim_weekly_credit_refill()
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_utc_now timestamp;
+    v_week_start date;
+    v_next_refill_at timestamptz;
+    v_balance int;
+    v_refill_amount int;
+    v_inserted_amount int;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+
+    perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_uid::text));
+    perform public.ensure_starter_credits_internal(v_uid);
+
+    v_utc_now := timezone('utc', now());
+    v_week_start := v_utc_now::date - extract(dow from v_utc_now)::int;
+    v_next_refill_at := ((v_week_start + 7)::timestamp at time zone 'UTC');
+
+    select greatest(0, coalesce(sum(amount), 0))::int
+      into v_balance
+    from public.credit_ledger
+    where user_id = v_uid;
+
+    v_refill_amount := greatest(0, 5 - v_balance);
+
+    insert into public.credit_refills (user_id, week_start, amount)
+    values (v_uid, v_week_start, v_refill_amount)
+    on conflict (user_id, week_start) do nothing
+    returning amount into v_inserted_amount;
+
+    if not found then
+        return public.wallet_summary_json_internal(
+            v_uid, false, true, 0, false, v_week_start, v_next_refill_at
+        );
+    end if;
+
+    if v_refill_amount > 0 then
+        insert into public.credit_ledger (
+            id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+        )
+        values (
+            'refill_' || replace(v_week_start::text, '-', '') || '_' || left(v_uid::text, 8),
+            v_uid,
+            'WEEKLY_REFILL',
+            v_refill_amount,
+            'weekly_refill:' || v_week_start::text || ':' || v_uid::text,
+            v_week_start::text,
+            'Sunday credits refill',
+            'Weekly Sunday allowance',
+            'Sunday'
+        )
+        on conflict (user_id, idempotency_key) do nothing;
+
+        insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
+        values (
+            'refill_' || replace(v_week_start::text, '-', '') || '_' || left(v_uid::text, 8),
+            v_uid,
+            'Sunday credits refill (+' || v_refill_amount::text || ')',
+            'Weekly Sunday allowance',
+            'Sunday',
+            'Earned'
+        )
+        on conflict (id) do nothing;
+    end if;
+
+    return public.wallet_summary_json_internal(
+        v_uid, (v_refill_amount > 0), false, v_refill_amount, false, v_week_start, v_next_refill_at
+    );
+end;
+$$;
+
+revoke execute on function public.claim_weekly_credit_refill() from public, anon;
+grant execute on function public.claim_weekly_credit_refill() to authenticated;
+
+-- Trusted RPC: Confirm class completion and mint credit idempotently per (class_id, user_id)
+create or replace function public.confirm_class_completion(
+    p_class_id text,
+    p_stars int default 5,
+    p_tags text[] default '{}',
+    p_review text default '',
+    p_idempotency_key text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_class_id text := btrim(coalesce(p_class_id, ''));
+    v_class public.scheduled_classes%rowtype;
+    v_key text;
+    v_inserted_class text;
+    v_partner_confirmed boolean := false;
+    v_tag_summary text;
+    v_first_lock text;
+    v_second_lock text;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_class_id = '' then
+        raise exception 'Class ID is required';
+    end if;
+    if p_stars < 1 or p_stars > 5 then
+        raise exception 'Rating stars must be between 1 and 5';
+    end if;
+
+    select *
+      into v_class
+    from public.scheduled_classes
+    where id = v_clean_class_id
+      and (user_id = v_uid or partner_id = v_uid)
+    for update;
+
+    if not found then
+        raise exception 'Scheduled class not found for user';
+    end if;
+
+    v_key := 'class_complete:' || v_class.id || ':' || v_uid::text;
+
+    insert into public.class_completions (
+        class_id, user_id, partner_user_id, stars, tags, review, idempotency_key
+    )
+    values (
+        v_class.id,
+        v_uid,
+        case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end,
+        p_stars,
+        coalesce(p_tags, '{}'),
+        left(btrim(coalesce(p_review, '')), 500),
+        v_key
+    )
+    on conflict (class_id, user_id) do nothing
+    returning class_id into v_inserted_class;
+
+    if v_inserted_class is null then
+        return public.wallet_summary_json_internal(
+            v_uid,
+            false,
+            true,
+            0,
+            (v_class.partner_id is not null and v_class.completed_at is null)
+        );
+    end if;
+
+    -- Peer-to-peer scheduled classes require confirmation from BOTH participants
+    if v_class.partner_id is not null then
+        select exists (
+            select 1
+            from public.class_completions cc
+            where cc.class_id = v_class.id
+              and cc.user_id = case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end
+        ) into v_partner_confirmed;
+
+        if not v_partner_confirmed then
+            return public.wallet_summary_json_internal(v_uid, false, false, 0, true);
+        end if;
+
+        v_first_lock := least(v_class.user_id::text, v_class.partner_id::text);
+        v_second_lock := greatest(v_class.user_id::text, v_class.partner_id::text);
+        perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_first_lock));
+        perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_second_lock));
+
+        perform public.ensure_starter_credits_internal(v_class.user_id);
+        perform public.ensure_starter_credits_internal(v_class.partner_id);
+
+        v_tag_summary := case
+            when coalesce(array_length(p_tags, 1), 0) = 0 then p_stars::text || '★'
+            else p_stars::text || '★ · ' || array_to_string(p_tags, ', ')
+        end;
+
+        insert into public.credit_ledger (
+            id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+        )
+        values
+            (
+                'cls_' || v_class.id || '_' || left(v_class.user_id::text, 8),
+                v_class.user_id,
+                'CLASS_COMPLETED',
+                1,
+                'class_complete:' || v_class.id || ':' || v_class.user_id::text,
+                v_class.id,
+                'Completed: ' || v_class.topic,
+                v_class.partner_name || ' · Mutual confirmation',
+                'Just now'
+            ),
+            (
+                'cls_' || v_class.id || '_' || left(v_class.partner_id::text, 8),
+                v_class.partner_id,
+                'CLASS_COMPLETED',
+                1,
+                'class_complete:' || v_class.id || ':' || v_class.partner_id::text,
+                v_class.id,
+                'Completed: ' || v_class.topic,
+                'Mutual confirmation',
+                'Just now'
+            )
+        on conflict (user_id, idempotency_key) do nothing;
+
+        insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
+        values
+            (
+                'hist_cls_' || v_class.id || '_' || left(v_class.user_id::text, 8),
+                v_class.user_id,
+                'Completed: ' || v_class.topic,
+                v_class.partner_name || ' · ' || v_tag_summary,
+                'Just now',
+                'Earned'
+            ),
+            (
+                'hist_cls_' || v_class.id || '_' || left(v_class.partner_id::text, 8),
+                v_class.partner_id,
+                'Completed: ' || v_class.topic,
+                'Confirmed session',
+                'Just now',
+                'Earned'
+            )
+        on conflict (id) do nothing;
+
+        update public.scheduled_classes
+        set completed_at = coalesce(completed_at, now())
+        where id = v_class.id;
+
+        return public.wallet_summary_json_internal(v_uid, true, false, 1, false);
+    end if;
+
+    -- Catalog / solo scheduled class confirmed via trusted backend function with idempotency key
+    perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_uid::text));
+    perform public.ensure_starter_credits_internal(v_uid);
+
+    v_tag_summary := case
+        when coalesce(array_length(p_tags, 1), 0) = 0 then p_stars::text || '★'
+        else p_stars::text || '★ · ' || array_to_string(p_tags, ', ')
+    end;
+
+    insert into public.credit_ledger (
+        id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+    )
+    values (
+        'cls_' || v_class.id || '_' || left(v_uid::text, 8),
+        v_uid,
+        'CLASS_COMPLETED',
+        1,
+        v_key,
+        v_class.id,
+        'Completed: ' || v_class.topic,
+        v_class.partner_name || ' · ' || v_tag_summary,
+        'Just now'
+    )
+    on conflict (user_id, idempotency_key) do nothing;
+
+    insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
+    values (
+        'hist_cls_' || v_class.id || '_' || left(v_uid::text, 8),
+        v_uid,
+        'Completed: ' || v_class.topic,
+        v_class.partner_name || ' · ' || v_tag_summary,
+        'Just now',
+        'Earned'
+    )
+    on conflict (id) do nothing;
+
+    update public.scheduled_classes
+    set completed_at = coalesce(completed_at, now())
+    where id = v_class.id;
+
+    return public.wallet_summary_json_internal(v_uid, true, false, 1, false);
+end;
+$$;
+
+revoke execute on function public.confirm_class_completion(text, int, text[], text, text) from public, anon;
+grant execute on function public.confirm_class_completion(text, int, text[], text, text) to authenticated;
+
+-- Trusted RPC: Join a workshop (-1 time credit, atomic balance check, idempotent)
+create or replace function public.join_workshop_credit(
+    p_workshop_id text,
+    p_title text default 'Workshop',
+    p_subtitle text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_id text := btrim(coalesce(p_workshop_id, ''));
+    v_reg public.workshop_registrations%rowtype;
+    v_balance int;
+    v_seq int;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_id = '' then
+        raise exception 'Workshop ID is required';
+    end if;
+
+    perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_uid::text));
+    perform public.ensure_starter_credits_internal(v_uid);
+
+    select *
+      into v_reg
+    from public.workshop_registrations
+    where workshop_id = v_clean_id
+      and user_id = v_uid
+    for update;
+
+    if found and v_reg.status = 'JOINED' then
+        return public.wallet_summary_json_internal(v_uid, false, true, 0, false);
+    end if;
+
+    select greatest(0, coalesce(sum(amount), 0))::int
+      into v_balance
+    from public.credit_ledger
+    where user_id = v_uid;
+
+    if v_balance < 1 then
+        raise exception 'Insufficient time credits';
+    end if;
+
+    if found then
+        v_seq := v_reg.join_count + 1;
+        update public.workshop_registrations
+        set status = 'JOINED', join_count = v_seq, updated_at = now()
+        where workshop_id = v_clean_id and user_id = v_uid;
+    else
+        v_seq := 1;
+        insert into public.workshop_registrations (workshop_id, user_id, status, join_count)
+        values (v_clean_id, v_uid, 'JOINED', v_seq);
+    end if;
+
+    insert into public.credit_ledger (
+        id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+    )
+    values (
+        'ws_join_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_seq::text,
+        v_uid,
+        'WORKSHOP_JOINED',
+        -1,
+        'workshop_join:' || v_clean_id || ':' || v_uid::text || ':' || v_seq::text,
+        v_clean_id,
+        left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 140),
+        left(btrim(coalesce(p_subtitle, '')), 200),
+        'Just now'
+    )
+    on conflict (user_id, idempotency_key) do nothing;
+
+    insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
+    values (
+        'hist_ws_join_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_seq::text,
+        v_uid,
+        left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 140),
+        left(btrim(coalesce(p_subtitle, '')), 200),
+        'Just now',
+        'Spent'
+    )
+    on conflict (id) do nothing;
+
+    return public.wallet_summary_json_internal(v_uid, true, false, -1, false);
+end;
+$$;
+
+revoke execute on function public.join_workshop_credit(text, text, text) from public, anon;
+grant execute on function public.join_workshop_credit(text, text, text) to authenticated;
+
+-- Trusted RPC: Leave a joined workshop (+1 refund ledger entry, idempotent)
+create or replace function public.leave_workshop_credit(
+    p_workshop_id text,
+    p_title text default 'Workshop'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_id text := btrim(coalesce(p_workshop_id, ''));
+    v_reg public.workshop_registrations%rowtype;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_id = '' then
+        raise exception 'Workshop ID is required';
+    end if;
+
+    perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_uid::text));
+    perform public.ensure_starter_credits_internal(v_uid);
+
+    select *
+      into v_reg
+    from public.workshop_registrations
+    where workshop_id = v_clean_id
+      and user_id = v_uid
+    for update;
+
+    if not found or v_reg.status <> 'JOINED' then
+        return public.wallet_summary_json_internal(v_uid, false, true, 0, false);
+    end if;
+
+    update public.workshop_registrations
+    set status = 'LEFT', updated_at = now()
+    where workshop_id = v_clean_id and user_id = v_uid;
+
+    insert into public.credit_ledger (
+        id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+    )
+    values (
+        'ws_refund_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_reg.join_count::text,
+        v_uid,
+        'WORKSHOP_REFUND',
+        1,
+        'workshop_refund:' || v_clean_id || ':' || v_uid::text || ':' || v_reg.join_count::text,
+        v_clean_id,
+        'Refund: ' || left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 130),
+        'Workshop registration cancelled',
+        'Just now'
+    )
+    on conflict (user_id, idempotency_key) do nothing;
+
+    insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
+    values (
+        'hist_ws_refund_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_reg.join_count::text,
+        v_uid,
+        'Refund: ' || left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 130),
+        'Workshop registration cancelled',
+        'Just now',
+        'Refunded'
+    )
+    on conflict (id) do nothing;
+
+    return public.wallet_summary_json_internal(v_uid, true, false, 1, false);
+end;
+$$;
+
+revoke execute on function public.leave_workshop_credit(text, text) from public, anon;
+grant execute on function public.leave_workshop_credit(text, text) to authenticated;
 
 -- 10. STORAGE BUCKET FOR PROFILE AVATARS
 insert into storage.buckets (id, name, public)
