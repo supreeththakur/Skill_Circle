@@ -151,6 +151,9 @@ class SkillCircleStore {
     val previousRoute: AppRoute?
         get() = if (backStack.size >= 2) backStack[backStack.lastIndex - 1] else null
 
+    val backStackDepth: Int
+        get() = backStack.size
+
     val canNavigateBack: Boolean
         get() = backStack.size > 1
 

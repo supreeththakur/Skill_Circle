@@ -2,8 +2,6 @@ package com.skillcircle
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -51,7 +49,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,14 +61,17 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.backend.BackendStatus
@@ -124,6 +127,7 @@ import com.skillcircle.ui.screens.UploadPicturesScreen
 import com.skillcircle.ui.screens.WalletScreen
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -164,8 +168,6 @@ private fun isPrimaryTabRoute(route: AppRoute): Boolean = when (route) {
 fun SkillCircleApp() {
     val store = remember { SkillCircleStore() }
     val route = store.currentRoute
-    val previousRoute = store.previousRoute
-    val scope = rememberCoroutineScope()
 
     PlatformBackHandler(
         enabled = !usesNativeAppleChrome && (
@@ -292,184 +294,48 @@ fun SkillCircleApp() {
             )
         }
 
-        // Edge-swipe back is strictly iOS-only; Android relies exclusively on system back navigation
-        val canEdgeSwipeBack = usesNativeAppleChrome &&
-            previousRoute != null &&
-            !isPrimaryTabRoute(route) &&
-            store.rateSheetClass == null
-
-        var activeSwipeRoute by remember { mutableStateOf<AppRoute?>(null) }
-        var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-        var isSettling by remember { mutableStateOf(false) }
-        var suppressPopFromRoute by remember { mutableStateOf<AppRoute?>(null) }
-
-        LaunchedEffect(route) {
-            if (activeSwipeRoute != route) {
-                activeSwipeRoute = null
-                dragOffsetPx = 0f
-                isSettling = false
-            }
-            if (suppressPopFromRoute != null && suppressPopFromRoute != route) {
-                suppressPopFromRoute = null
-            }
-        }
-
-        val currentCanSwipe by rememberUpdatedState(canEdgeSwipeBack)
-        val edgeSlopPx = with(density) { 40.dp.toPx() }
-        val minFlickVelocityPx = with(density) { 450.dp.toPx() }
-
-        val rootSwipeModifier = if (usesNativeAppleChrome) {
-            Modifier.pointerInput(route) {
-                val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    if (isSettling || !currentCanSwipe || down.position.x > edgeSlopPx) {
-                        return@awaitEachGesture
-                    }
-
-                    var detectedRightSwipe = false
-                    val dragChange = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                        if (over > 0f) {
-                            detectedRightSwipe = true
-                            change.consume()
-                        }
-                    }
-                    if (dragChange == null || !detectedRightSwipe) return@awaitEachGesture
-
-                    val swipedRoute = route
-                    val velocityTracker = VelocityTracker()
-                    velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
-                    activeSwipeRoute = swipedRoute
-                    dragOffsetPx = dragChange.positionChange().x.coerceIn(0f, widthPx)
-
-                    val completedDrag = horizontalDrag(dragChange.id) { change ->
-                        val delta = change.positionChange().x
-                        change.consume()
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        dragOffsetPx = (dragOffsetPx + delta).coerceIn(0f, widthPx)
-                    }
-
-                    val velocityX = velocityTracker.calculateVelocity().x
-                    val startOffset = dragOffsetPx
-                    val shouldPop = completedDrag && (
-                        startOffset > widthPx * 0.25f ||
-                            (velocityX > minFlickVelocityPx && startOffset > edgeSlopPx)
-                        )
-
-                    isSettling = true
-                    scope.launch {
-                        if (shouldPop) {
-                            animate(
-                                initialValue = startOffset,
-                                targetValue = widthPx,
-                                initialVelocity = velocityX.coerceAtLeast(0f),
-                                animationSpec = tween(
-                                    durationMillis = 155,
-                                    easing = FastOutSlowInEasing
-                                )
-                            ) { value, _ ->
-                                dragOffsetPx = value
-                            }
-                            triggerSelectionHaptic()
-                            Snapshot.withMutableSnapshot {
-                                suppressPopFromRoute = swipedRoute
-                                activeSwipeRoute = null
-                                dragOffsetPx = 0f
-                                isSettling = false
-                                store.navigateBack()
-                            }
-                        } else {
-                            animate(
-                                initialValue = startOffset,
-                                targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            ) { value, _ ->
-                                dragOffsetPx = value
-                            }
-                            activeSwipeRoute = null
-                            dragOffsetPx = 0f
-                            isSettling = false
-                        }
-                    }
-                }
-            }
-        } else {
-            Modifier
-        }
-
         CompositionLocalProvider(LocalHazeState provides composeHazeState) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(rootSwipeModifier)
-            ) {
-                val containerWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
-                val isSwipingThisRoute = activeSwipeRoute == route && previousRoute != null && dragOffsetPx > 0.5f
-                val swipeProgress = if (isSwipingThisRoute) (dragOffsetPx / containerWidthPx).coerceIn(0f, 1f) else 0f
-                val peekRoute = if (isSwipingThisRoute) previousRoute else null
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (usesNativeAppleChrome) {
+                    // Dedicated iOS navigation stack host: keeps the underlying screen alive
+                    // in its own keyed slot during edge-swipe and button back transitions so
+                    // popped screens slide cleanly off the right edge with zero flash or re-pop.
+                    IosNavigationStackHost(
+                        store = store,
+                        imeBottomDp = imeBottomDp,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    // Cached pastel ambient canvas (Android & Wasm)
+                    AppBackground(
+                        variant = backgroundVariantFor(route),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (composeHazeState != null) {
+                                    Modifier.hazeSource(state = composeHazeState, zIndex = 0f)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    )
 
-                // Cached pastel ambient canvas (no HazeSource on iOS!)
-                AppBackground(
-                    variant = backgroundVariantFor(route),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (composeHazeState != null) {
-                                Modifier.hazeSource(state = composeHazeState, zIndex = 0f)
-                            } else {
-                                Modifier
-                            }
-                        )
-                )
-
-                // Peek-underneath previous route during iOS left-edge swipe back
-                if (peekRoute != null) {
+                    // Active screen layer (Android & Wasm)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(bottom = imeBottomDp)
-                            .graphicsLayer {
-                                translationX = -containerWidthPx * 0.22f * (1f - swipeProgress)
-                            }
+                            .then(
+                                if (composeHazeState != null) {
+                                    Modifier.hazeSource(state = composeHazeState, zIndex = 1f)
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
-                        AppBackground(
-                            variant = backgroundVariantFor(peekRoute),
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        ScreenContent(store = store, route = peekRoute)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.08f * (1f - swipeProgress)))
-                        )
-                    }
-                }
-
-                // Active screen layer
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = imeBottomDp)
-                        .graphicsLayer {
-                            translationX = if (isSwipingThisRoute) dragOffsetPx else 0f
-                        }
-                        .then(
-                            if (composeHazeState != null) {
-                                Modifier.hazeSource(state = composeHazeState, zIndex = 1f)
-                            } else {
-                                Modifier
-                            }
-                        )
-                ) {
-                    AnimatedContent(
-                        targetState = route,
-                        transitionSpec = {
-                            if (suppressPopFromRoute != null && initialState == suppressPopFromRoute) {
-                                EnterTransition.None togetherWith ExitTransition.None
-                            } else if (!usesNativeAppleChrome) {
+                        AnimatedContent(
+                            targetState = route,
+                            transitionSpec = {
                                 // Lightweight single-pass transitions for smooth low-end Android performance
                                 when (store.navTransitionKind) {
                                     NavTransitionKind.TAB, NavTransitionKind.REPLACE ->
@@ -486,82 +352,11 @@ fun SkillCircleApp() {
                                                 targetOffsetX = { full -> full / 4 }
                                             ) + fadeOut(tween(120)))
                                 }
-                            } else when (store.navTransitionKind) {
-                                NavTransitionKind.TAB -> {
-                                    val dir = store.tabSlideDirection
-                                    (slideInHorizontally(
-                                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                                        initialOffsetX = { full -> dir * (full / 7) }
-                                    ) + fadeIn(tween(170))) togetherWith
-                                        (slideOutHorizontally(
-                                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                                            targetOffsetX = { full -> -dir * (full / 7) }
-                                        ) + fadeOut(tween(150)))
-                                }
-                                NavTransitionKind.PUSH -> {
-                                    (slideInHorizontally(
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        ),
-                                        initialOffsetX = { it }
-                                    ) + fadeIn(tween(110))) togetherWith
-                                        (slideOutHorizontally(
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            ),
-                                            targetOffsetX = { -it / 4 }
-                                        ) + fadeOut(tween(130)))
-                                }
-                                NavTransitionKind.POP -> {
-                                    (slideInHorizontally(
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        ),
-                                        initialOffsetX = { -it / 4 }
-                                    ) + fadeIn(tween(110))) togetherWith
-                                        (slideOutHorizontally(
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            ),
-                                            targetOffsetX = { it }
-                                        ) + fadeOut(tween(130)))
-                                }
-                                NavTransitionKind.REPLACE -> {
-                                    fadeIn(tween(160)) togetherWith fadeOut(tween(140))
-                                }
-                            }
-                        },
-                        label = "liquidGlassRouteTransition"
-                    ) { r ->
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            if (usesNativeAppleChrome && previousRoute != null && !isPrimaryTabRoute(r)) {
-                                // Solid canvas inside pushed routes prevents translucent card bleed during slide/swipe
-                                AppBackground(
-                                    variant = backgroundVariantFor(r),
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
+                            },
+                            label = "liquidGlassRouteTransition"
+                        ) { r ->
                             ScreenContent(store = store, route = r)
                         }
-                    }
-
-                    // Soft iOS edge-drag shadow divider when swiping back
-                    if (isSwipingThisRoute) {
-                        Box(
-                            modifier = Modifier
-                                .width(18.dp)
-                                .fillMaxHeight()
-                                .graphicsLayer { translationX = -18.dp.toPx() }
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.14f))
-                                    )
-                                )
-                        )
                     }
                 }
 
@@ -901,5 +696,411 @@ private fun ScreenContent(
         AppRoute.Portfolio -> PortfolioScreen(store)
         AppRoute.PersonaliseCoaching -> PersonaliseCoachingScreen(store)
         AppRoute.Bookmarks -> BookmarksScreen(store)
+    }
+}
+
+private data class IosRouteEntry(
+    val depth: Int,
+    val route: AppRoute
+)
+
+private enum class IosActiveTransition {
+    IDLE,
+    DRAGGING,
+    PUSH,
+    POP,
+    TAB,
+    REPLACE
+}
+
+private enum class IosLayerRole {
+    STATIC,
+    UNDER_PUSH,
+    TOP_PUSH,
+    UNDER_POP,
+    TOP_POP,
+    UNDER_DRAG,
+    TOP_DRAG,
+    TAB_FROM,
+    TAB_TO,
+    REPLACE_FROM,
+    REPLACE_TO
+}
+
+private data class IosRenderLayer(
+    val entry: IosRouteEntry,
+    val role: IosLayerRole
+)
+
+@Composable
+private fun IosNavigationStackHost(
+    store: SkillCircleStore,
+    imeBottomDp: Dp,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    val route = store.currentRoute
+    val previousRoute = store.previousRoute
+    val depth = store.backStackDepth
+    val currentEntry = IosRouteEntry(depth = depth, route = route)
+    val prevEntry = previousRoute?.let {
+        IosRouteEntry(depth = (depth - 1).coerceAtLeast(1), route = it)
+    }
+
+    var lastObservedEntry by remember { mutableStateOf(currentEntry) }
+    var settledEntry by remember { mutableStateOf(currentEntry) }
+    var activeTransition by remember { mutableStateOf(IosActiveTransition.IDLE) }
+    var transitionFrom by remember { mutableStateOf<IosRouteEntry?>(null) }
+    var transitionTo by remember { mutableStateOf<IosRouteEntry?>(null) }
+    var tabDir by remember { mutableIntStateOf(1) }
+    var transitionProgress by remember { mutableFloatStateOf(0f) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var isSettling by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+
+    val canEdgeSwipeBack = prevEntry != null &&
+        !isPrimaryTabRoute(route) &&
+        store.rateSheetClass == null &&
+        activeTransition == IosActiveTransition.IDLE
+
+    val currentCanSwipe by rememberUpdatedState(canEdgeSwipeBack)
+    val currentEntryState = rememberUpdatedState(currentEntry)
+    val currentPrevEntryState = rememberUpdatedState(prevEntry)
+
+    val edgeSlopPx = with(density) { 40.dp.toPx() }
+    val minFlickVelocityPx = with(density) { 450.dp.toPx() }
+
+    LaunchedEffect(currentEntry) {
+        if (currentEntry == lastObservedEntry) return@LaunchedEffect
+
+        settleJob?.cancel()
+        settleJob = null
+
+        val from = lastObservedEntry
+        val to = currentEntry
+        val kind = store.navTransitionKind
+        lastObservedEntry = to
+
+        val nextTransition = when (kind) {
+            NavTransitionKind.PUSH -> IosActiveTransition.PUSH
+            NavTransitionKind.POP -> IosActiveTransition.POP
+            NavTransitionKind.TAB -> IosActiveTransition.TAB
+            NavTransitionKind.REPLACE -> IosActiveTransition.REPLACE
+        }
+
+        Snapshot.withMutableSnapshot {
+            isSettling = false
+            dragOffsetPx = 0f
+            transitionFrom = from
+            transitionTo = to
+            tabDir = store.tabSlideDirection
+            transitionProgress = 0f
+            activeTransition = nextTransition
+        }
+
+        val durationMs = when (nextTransition) {
+            IosActiveTransition.PUSH -> 260
+            IosActiveTransition.POP -> 250
+            IosActiveTransition.TAB -> 200
+            IosActiveTransition.REPLACE -> 160
+            IosActiveTransition.IDLE, IosActiveTransition.DRAGGING -> 1
+        }
+
+        animate(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
+        ) { value, _ ->
+            transitionProgress = value
+        }
+
+        Snapshot.withMutableSnapshot {
+            settledEntry = to
+            activeTransition = IosActiveTransition.IDLE
+            transitionFrom = null
+            transitionTo = null
+            transitionProgress = 0f
+        }
+    }
+
+    val swipeModifier = Modifier.pointerInput(currentEntry) {
+        val widthPx = size.width.toFloat().coerceAtLeast(1f)
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (isSettling || !currentCanSwipe || down.position.x > edgeSlopPx) {
+                return@awaitEachGesture
+            }
+
+            var detectedRightSwipe = false
+            var initialOver = 0f
+            val dragChange = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                if (over > 0f) {
+                    detectedRightSwipe = true
+                    initialOver = over
+                    change.consume()
+                }
+            }
+            if (dragChange == null || !detectedRightSwipe) return@awaitEachGesture
+
+            val swipedEntry = currentEntryState.value
+            val underEntry = currentPrevEntryState.value ?: return@awaitEachGesture
+            val velocityTracker = VelocityTracker()
+            velocityTracker.addPosition(down.uptimeMillis, down.position)
+            velocityTracker.addPosition(dragChange.uptimeMillis, dragChange.position)
+
+            Snapshot.withMutableSnapshot {
+                transitionFrom = swipedEntry
+                transitionTo = underEntry
+                dragOffsetPx = initialOver.coerceIn(0f, widthPx)
+                activeTransition = IosActiveTransition.DRAGGING
+            }
+
+            val completedDrag = horizontalDrag(dragChange.id) { change ->
+                val delta = change.positionChange().x
+                change.consume()
+                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                dragOffsetPx = (dragOffsetPx + delta).coerceIn(0f, widthPx)
+            }
+
+            val velocityX = velocityTracker.calculateVelocity().x
+            val startOffset = dragOffsetPx
+            val shouldPop = completedDrag && (
+                (startOffset > widthPx * 0.25f && velocityX > -minFlickVelocityPx) ||
+                    (velocityX > minFlickVelocityPx && startOffset > edgeSlopPx)
+                )
+
+            isSettling = true
+            settleJob = scope.launch {
+                if (shouldPop) {
+                    animate(
+                        initialValue = startOffset,
+                        targetValue = widthPx,
+                        initialVelocity = velocityX.coerceAtLeast(0f),
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                            visibilityThreshold = 1f
+                        )
+                    ) { value, _ ->
+                        dragOffsetPx = value.coerceIn(0f, widthPx)
+                    }
+                    if (currentEntryState.value == swipedEntry) {
+                        triggerSelectionHaptic()
+                        Snapshot.withMutableSnapshot {
+                            if (store.navigateBack()) {
+                                val nextEntry = IosRouteEntry(
+                                    depth = store.backStackDepth,
+                                    route = store.currentRoute
+                                )
+                                settledEntry = nextEntry
+                                lastObservedEntry = nextEntry
+                            }
+                            activeTransition = IosActiveTransition.IDLE
+                            transitionFrom = null
+                            transitionTo = null
+                            dragOffsetPx = 0f
+                            isSettling = false
+                        }
+                    }
+                } else {
+                    animate(
+                        initialValue = startOffset,
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                            visibilityThreshold = 1f
+                        )
+                    ) { value, _ ->
+                        dragOffsetPx = value.coerceIn(0f, widthPx)
+                    }
+                    if (currentEntryState.value == swipedEntry && activeTransition == IosActiveTransition.DRAGGING) {
+                        Snapshot.withMutableSnapshot {
+                            activeTransition = IosActiveTransition.IDLE
+                            transitionFrom = null
+                            transitionTo = null
+                            dragOffsetPx = 0f
+                            isSettling = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.then(swipeModifier)
+    ) {
+        val containerWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
+        val shadowWidthPx = with(density) { 18.dp.toPx() }
+
+        val layers: List<IosRenderLayer> = when (activeTransition) {
+            IosActiveTransition.IDLE -> listOf(
+                IosRenderLayer(settledEntry, IosLayerRole.STATIC)
+            )
+            IosActiveTransition.DRAGGING -> {
+                val from = transitionFrom
+                val to = transitionTo
+                if (from != null && to != null) {
+                    listOf(
+                        IosRenderLayer(to, IosLayerRole.UNDER_DRAG),
+                        IosRenderLayer(from, IosLayerRole.TOP_DRAG)
+                    )
+                } else {
+                    listOf(IosRenderLayer(settledEntry, IosLayerRole.STATIC))
+                }
+            }
+            IosActiveTransition.PUSH -> {
+                val from = transitionFrom
+                val to = transitionTo
+                if (from != null && to != null) {
+                    listOf(
+                        IosRenderLayer(from, IosLayerRole.UNDER_PUSH),
+                        IosRenderLayer(to, IosLayerRole.TOP_PUSH)
+                    )
+                } else {
+                    listOf(IosRenderLayer(settledEntry, IosLayerRole.STATIC))
+                }
+            }
+            IosActiveTransition.POP -> {
+                val from = transitionFrom
+                val to = transitionTo
+                if (from != null && to != null) {
+                    listOf(
+                        IosRenderLayer(to, IosLayerRole.UNDER_POP),
+                        IosRenderLayer(from, IosLayerRole.TOP_POP)
+                    )
+                } else {
+                    listOf(IosRenderLayer(settledEntry, IosLayerRole.STATIC))
+                }
+            }
+            IosActiveTransition.TAB -> {
+                val from = transitionFrom
+                val to = transitionTo
+                if (from != null && to != null) {
+                    listOf(
+                        IosRenderLayer(from, IosLayerRole.TAB_FROM),
+                        IosRenderLayer(to, IosLayerRole.TAB_TO)
+                    )
+                } else {
+                    listOf(IosRenderLayer(settledEntry, IosLayerRole.STATIC))
+                }
+            }
+            IosActiveTransition.REPLACE -> {
+                val from = transitionFrom
+                val to = transitionTo
+                if (from != null && to != null) {
+                    listOf(
+                        IosRenderLayer(from, IosLayerRole.REPLACE_FROM),
+                        IosRenderLayer(to, IosLayerRole.REPLACE_TO)
+                    )
+                } else {
+                    listOf(IosRenderLayer(settledEntry, IosLayerRole.STATIC))
+                }
+            }
+        }
+
+        for (layer in layers) {
+            val role = layer.role
+            val showLeadingShadow = role == IosLayerRole.TOP_PUSH ||
+                role == IosLayerRole.TOP_POP ||
+                role == IosLayerRole.TOP_DRAG
+            val blockTouches = role == IosLayerRole.TOP_POP ||
+                role == IosLayerRole.UNDER_PUSH ||
+                role == IosLayerRole.UNDER_POP ||
+                role == IosLayerRole.UNDER_DRAG
+
+            key(layer.entry) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val w = containerWidthPx
+                            val p = transitionProgress
+                            val dragP = (dragOffsetPx / w).coerceIn(0f, 1f)
+                            translationX = when (role) {
+                                IosLayerRole.STATIC,
+                                IosLayerRole.REPLACE_FROM,
+                                IosLayerRole.REPLACE_TO -> 0f
+                                IosLayerRole.UNDER_PUSH -> -w * 0.22f * p
+                                IosLayerRole.TOP_PUSH -> w * (1f - p)
+                                IosLayerRole.UNDER_POP -> -w * 0.22f * (1f - p)
+                                IosLayerRole.TOP_POP -> w * p
+                                IosLayerRole.UNDER_DRAG -> -w * 0.22f * (1f - dragP)
+                                IosLayerRole.TOP_DRAG -> dragOffsetPx
+                                IosLayerRole.TAB_FROM -> -tabDir * (w / 7f) * p
+                                IosLayerRole.TAB_TO -> tabDir * (w / 7f) * (1f - p)
+                            }
+                            alpha = when (role) {
+                                IosLayerRole.TAB_TO,
+                                IosLayerRole.REPLACE_TO -> p
+                                else -> 1f
+                            }
+                        }
+                        .then(
+                            if (blockTouches) {
+                                Modifier.pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithContent {
+                                drawContent()
+                                val p = transitionProgress
+                                val dragP = (dragOffsetPx / containerWidthPx).coerceIn(0f, 1f)
+                                val scrimAlpha = when (role) {
+                                    IosLayerRole.UNDER_PUSH -> 0.08f * p
+                                    IosLayerRole.UNDER_POP -> 0.08f * (1f - p)
+                                    IosLayerRole.UNDER_DRAG -> 0.08f * (1f - dragP)
+                                    else -> 0f
+                                }
+                                if (scrimAlpha > 0.001f) {
+                                    drawRect(Color.Black.copy(alpha = scrimAlpha))
+                                }
+                            }
+                    ) {
+                        AppBackground(
+                            variant = backgroundVariantFor(layer.entry.route),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = imeBottomDp)
+                        ) {
+                            ScreenContent(store = store, route = layer.entry.route)
+                        }
+                    }
+
+                    if (showLeadingShadow) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .width(18.dp)
+                                .fillMaxHeight()
+                                .graphicsLayer { translationX = -shadowWidthPx }
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.14f))
+                                    )
+                                )
+                        )
+                    }
+                }
+            }
+        }
     }
 }
