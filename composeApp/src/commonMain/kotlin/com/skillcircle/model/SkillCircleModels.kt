@@ -79,6 +79,46 @@ fun resolveBottomTabBackStack(tab: BottomTab, currentBackStack: List<AppRoute>):
     return if (currentBackStack == desired) null else desired
 }
 
+/**
+ * Exact mentor lookup by ID across loaded mentors and directory users.
+ * Never falls back to another mentor when [mentorId] is blank or missing.
+ */
+fun resolveMentorById(
+    mentors: List<Mentor>,
+    directoryUsers: List<Mentor>,
+    mentorId: String
+): Mentor? {
+    val cleaned = mentorId.trim()
+    if (cleaned.isEmpty()) return null
+    return mentors.find { it.id == cleaned } ?: directoryUsers.find { it.id == cleaned }
+}
+
+/**
+ * Exact swap-entry lookup by partner ID.
+ * Never matches blank IDs or substitutes another swap partner.
+ */
+fun findSwapEntryByPartnerId(
+    swaps: List<SwapEntry>,
+    partnerId: String
+): SwapEntry? {
+    val cleaned = partnerId.trim()
+    if (cleaned.isEmpty()) return null
+    return swaps.firstOrNull { it.mentorId == cleaned }
+}
+
+/**
+ * Exact chat-thread lookup by ID.
+ * Never falls back to the first thread when [threadId] is blank, missing, or unknown.
+ */
+fun resolveThreadById(
+    threads: List<ChatThread>,
+    threadId: String
+): ChatThread? {
+    val cleaned = threadId.trim()
+    if (cleaned.isEmpty()) return null
+    return threads.find { it.id == cleaned }
+}
+
 sealed interface SessionVerificationResult {
     data class Active(val userId: String) : SessionVerificationResult
     data object NoSession : SessionVerificationResult

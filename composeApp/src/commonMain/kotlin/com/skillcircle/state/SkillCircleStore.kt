@@ -108,6 +108,7 @@ import com.skillcircle.model.evaluateScheduleInviteAcceptGuard
 import com.skillcircle.model.evaluateSwapRequestGuard
 import com.skillcircle.model.extractCreditedClassIds
 import com.skillcircle.model.filterActiveScheduledClasses
+import com.skillcircle.model.findSwapEntryByPartnerId
 import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
@@ -141,6 +142,8 @@ import com.skillcircle.model.resolveScheduledClassStatus
 import com.skillcircle.model.resolveSessionRestoreDecision
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.resolveBottomTabBackStack
+import com.skillcircle.model.resolveMentorById
+import com.skillcircle.model.resolveThreadById
 import com.skillcircle.model.resolveBottomTabRoute
 import com.skillcircle.model.resolveChatRecipientId
 import com.skillcircle.model.resolveMessageSenderIsMe
@@ -1607,9 +1610,8 @@ class SkillCircleStore {
         threads.clear()
         threads.addAll(mappedThreads.distinctBy { it.id })
         hasHydratedInitialChat = true
-        if (selectedRecipientThreadIds.isEmpty() && threads.isNotEmpty()) {
-            selectedRecipientThreadIds.add(threads.first().id)
-        }
+        val validThreadIds = threads.mapTo(mutableSetOf()) { it.id }
+        selectedRecipientThreadIds.removeAll { it !in validThreadIds }
 
         newlyIncoming.forEach { (thread, msg, senderLabel) ->
             notifyIncomingMessage(
@@ -2748,7 +2750,7 @@ class SkillCircleStore {
     }
 
     fun getMentor(id: String): Mentor? =
-        mentors.find { it.id == id } ?: directoryUsers.find { it.id == id }
+        resolveMentorById(mentors, directoryUsers, id)
 
     fun isMentorBookmarked(id: String): Boolean = id in bookmarkedMentorIds
 
@@ -3059,9 +3061,13 @@ class SkillCircleStore {
     }
 
     fun swapPartnerMentorById(partnerId: String): Mentor? =
-        swaps.firstOrNull { it.mentorId == partnerId }?.let { swapPartnerMentor(it) }
+        findSwapEntryByPartnerId(swaps, partnerId)?.let { swapPartnerMentor(it) }
 
     fun openChatWithSwapPartner(entry: SwapEntry) {
+        if (entry.mentorId.isBlank()) {
+            showToast("Member not found")
+            return
+        }
         openChatWithMentor(swapPartnerMentor(entry))
     }
 
@@ -3267,6 +3273,10 @@ class SkillCircleStore {
 
     fun ensureThreadForMentor(mentor: Mentor): String {
         val uid = requireSignedInUser() ?: return ""
+        if (mentor.id.isBlank()) {
+            showToast("Member not found")
+            return ""
+        }
         val isDirectUser = isUuid(mentor.id) && mentor.id != uid
         val peerId = if (isDirectUser) mentor.id else null
         val canonicalId = if (isDirectUser) {
@@ -3453,8 +3463,16 @@ class SkillCircleStore {
         val uid = requireSignedInUser() ?: return
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        val idx = threads.indexOfFirst { it.id == threadId }
-        if (idx < 0) return
+        val cleanThreadId = threadId.trim()
+        if (cleanThreadId.isEmpty()) {
+            showToast("Conversation not found")
+            return
+        }
+        val idx = threads.indexOfFirst { it.id == cleanThreadId }
+        if (idx < 0) {
+            showToast("Conversation not found")
+            return
+        }
         val thread = threads[idx]
         val creatorId = thread.creatorId ?: uid
         val peerId = thread.peerId
@@ -3540,7 +3558,7 @@ class SkillCircleStore {
 
     fun canAcceptScheduleInvite(threadId: String, message: ChatMessage): Boolean {
         val uid = currentUserId ?: return false
-        val thread = threads.firstOrNull { it.id == threadId } ?: return false
+        val thread = resolveThreadById(threads, threadId) ?: return false
         return evaluateScheduleInviteAcceptGuard(
             currentUserId = uid,
             message = message,
@@ -3559,8 +3577,15 @@ class SkillCircleStore {
             onResult?.invoke(false)
             return
         }
-        val idx = threads.indexOfFirst { it.id == threadId }
+        val cleanThreadId = threadId.trim()
+        if (cleanThreadId.isEmpty()) {
+            showToast("Conversation not found")
+            onResult?.invoke(false)
+            return
+        }
+        val idx = threads.indexOfFirst { it.id == cleanThreadId }
         if (idx < 0) {
+            showToast("Conversation not found")
             onResult?.invoke(false)
             return
         }
@@ -4075,10 +4100,16 @@ class SkillCircleStore {
             showToast("Offline catalog is read-only. Reconnect to send swap requests.")
             return
         }
-        val recipientId = mentorId.takeIf { isUuid(it) && !it.equals(uid, ignoreCase = true) }
+        val cleanMentorId = mentorId.trim()
+        val mentor = getMentor(cleanMentorId) ?: swapPartnerMentorById(cleanMentorId)
+        if (cleanMentorId.isEmpty() || mentor == null) {
+            showToast("Member not found. Cannot send swap request.")
+            return
+        }
+        val recipientId = cleanMentorId.takeIf { isUuid(it) && !it.equals(uid, ignoreCase = true) }
         val guard = evaluateSwapRequestGuard(
             currentUserId = uid,
-            targetMentorId = mentorId,
+            targetMentorId = cleanMentorId,
             targetRecipientId = recipientId,
             existingSwaps = swaps,
             availableCredits = timeCredits,
@@ -4110,15 +4141,14 @@ class SkillCircleStore {
             showToast(it)
             return
         }
-        val targetKey = mentorId.trim().lowercase()
+        val targetKey = cleanMentorId.lowercase()
         inFlightSwapTargetIds.add(targetKey)
-        val mentor = getMentor(mentorId)
         val myDisplayName = userProfile.fullName
-        val recipientDisplayName = mentor?.name.orEmpty()
+        val recipientDisplayName = mentor.name
         val noteText = formatSwapNote(cleanTeach, cleanLearn, cleanTime, cleanMode, cleanMessage)
         val newEntry = SwapEntry(
             id = nextRemoteId("swap", uid),
-            mentorId = mentorId,
+            mentorId = cleanMentorId,
             isSentByMe = true,
             status = SwapStatus.PENDING,
             note = noteText,
@@ -4145,7 +4175,7 @@ class SkillCircleStore {
                         userId = uid,
                         senderId = uid,
                         recipientId = recipientId,
-                        mentorId = mentorId,
+                        mentorId = cleanMentorId,
                         senderName = myDisplayName,
                         recipientName = recipientDisplayName,
                         teachSkill = cleanTeach,

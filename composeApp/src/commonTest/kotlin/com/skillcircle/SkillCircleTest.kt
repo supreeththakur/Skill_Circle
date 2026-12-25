@@ -38,6 +38,7 @@ import com.skillcircle.model.PastClassPolicy
 import com.skillcircle.model.currentWeekDates
 import com.skillcircle.model.datesWithScheduledClassesInWeek
 import com.skillcircle.model.filterScheduledClassesForDate
+import com.skillcircle.model.findSwapEntryByPartnerId
 import com.skillcircle.model.formatStartTimeDisplay
 import com.skillcircle.model.formatWeekHeader
 import com.skillcircle.model.isPastScheduledClass
@@ -113,6 +114,8 @@ import com.skillcircle.model.offlineCatalogBannerMessage
 import com.skillcircle.model.offlineCatalogBannerTitle
 import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.resolveBottomTabBackStack
+import com.skillcircle.model.resolveMentorById
+import com.skillcircle.model.resolveThreadById
 import com.skillcircle.model.resolveChatRecipientId
 import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.model.resolveMessageSenderIsMe
@@ -2561,5 +2564,51 @@ class SkillCircleTest {
         assertEquals("14:30", formatStartTimeDisplay("14:30 - 15:30"))
         assertTrue(parseStartTimeMinutes("9:00 - 11:00 am") < parseStartTimeMinutes("11:30 am - 1:30 pm"))
         assertTrue(parseStartTimeMinutes("11:30 am - 1:30 pm") < parseStartTimeMinutes("4:00 - 6:00 pm"))
+    }
+
+    @Test
+    fun missingOrInvalidMentorAndThreadIdsNeverFallBack() {
+        val sampleMentor = SeedData.mentors.first()
+        val blankIdMentor = sampleMentor.copy(id = "")
+        val directoryMentor = sampleMentor.copy(id = "dir_user_2", name = "Directory User")
+        val mentors = listOf(blankIdMentor, sampleMentor)
+        val directory = listOf(directoryMentor)
+
+        assertNull(resolveMentorById(mentors, directory, ""))
+        assertNull(resolveMentorById(mentors, directory, "   "))
+        assertNull(resolveMentorById(mentors, directory, "missing_mentor_id"))
+        assertEquals(sampleMentor.id, resolveMentorById(mentors, directory, sampleMentor.id)?.id)
+        assertEquals(directoryMentor.id, resolveMentorById(mentors, directory, " dir_user_2 ")?.id)
+
+        val blankSwap = SwapEntry(id = "s0", mentorId = "", isSentByMe = false, status = SwapStatus.PENDING)
+        val validSwap = SwapEntry(id = "s1", mentorId = "partner_1", isSentByMe = true, status = SwapStatus.PENDING)
+        val swaps = listOf(blankSwap, validSwap)
+
+        assertNull(findSwapEntryByPartnerId(swaps, ""))
+        assertNull(findSwapEntryByPartnerId(swaps, "   "))
+        assertNull(findSwapEntryByPartnerId(swaps, "unknown_partner"))
+        assertEquals("s1", findSwapEntryByPartnerId(swaps, "partner_1")?.id)
+        assertEquals("s1", findSwapEntryByPartnerId(swaps, " partner_1 ")?.id)
+
+        val blankThread = ChatThread(
+            id = "",
+            mentorId = "m0",
+            title = "Blank",
+            subtitlePreview = "",
+            timeLabel = "Now",
+            avatar = sampleMentor.avatar,
+            isOnline = false,
+            hasUnread = false,
+            messages = emptyList()
+        )
+        val validThread = blankThread.copy(id = "dm_a_b", mentorId = sampleMentor.id, title = sampleMentor.name)
+        val threads = listOf(blankThread, validThread)
+
+        assertNull(resolveThreadById(threads, ""))
+        assertNull(resolveThreadById(threads, "   "))
+        assertNull(resolveThreadById(threads, "thread_teams_sc"))
+        assertNull(resolveThreadById(threads, "missing_thread_id"))
+        assertEquals("dm_a_b", resolveThreadById(threads, "dm_a_b")?.id)
+        assertEquals("dm_a_b", resolveThreadById(threads, " dm_a_b ")?.id)
     }
 }

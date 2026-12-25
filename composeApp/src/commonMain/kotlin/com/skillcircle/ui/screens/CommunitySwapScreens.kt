@@ -581,10 +581,10 @@ fun SwapScreen(
                     onDecline = { store.declineReceivedSwap(entry.id) },
                     onUnswap = { store.unswap(entry.id) },
                     onMessage = {
-                        if (mentor != null) {
-                            store.openChatWithMentor(mentor)
-                        } else {
-                            store.openChatWithSwapPartner(entry)
+                        when {
+                            entry.mentorId.isBlank() -> store.showToast("Member not found")
+                            mentor != null -> store.openChatWithMentor(mentor)
+                            else -> store.openChatWithSwapPartner(entry)
                         }
                     }
                 )

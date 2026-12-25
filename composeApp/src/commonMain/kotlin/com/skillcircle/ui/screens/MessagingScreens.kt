@@ -63,6 +63,7 @@ import com.skillcircle.model.ScheduleInviteState
 import com.skillcircle.model.formatScheduleProposalSummary
 import com.skillcircle.model.isScheduleInviteSender
 import com.skillcircle.model.resolveScheduleInviteAcceptanceLabel
+import com.skillcircle.model.resolveThreadById
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.ui.components.DarkGlassCard
@@ -72,6 +73,7 @@ import com.skillcircle.ui.components.GlassChip
 import com.skillcircle.ui.components.GlassIconButton
 import com.skillcircle.ui.components.GlassTextField
 import com.skillcircle.ui.components.PrimaryButton
+import com.skillcircle.ui.components.SecondaryButton
 import com.skillcircle.ui.components.initialsFromName
 import com.skillcircle.ui.icons.CheckIcon
 import com.skillcircle.ui.icons.ChevronBackIcon
@@ -268,7 +270,7 @@ fun ChatThreadScreen(
     threadId: String,
     modifier: Modifier = Modifier
 ) {
-    val thread: ChatThread? = store.threads.find { it.id == threadId }
+    val thread: ChatThread? = resolveThreadById(store.threads, threadId)
     if (thread == null) {
         Column(modifier = modifier.fillMaxSize()) {
             Row(
@@ -286,9 +288,15 @@ fun ChatThreadScreen(
                 Text("Chats", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
             }
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Conversation not found", color = SkillCircleColors.Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                     Text("This chat thread is unavailable or has been removed.", color = SkillCircleColors.Secondary, fontSize = 14.sp)
+                    SecondaryButton(
+                        text = "Go back",
+                        height = 44.dp,
+                        onClick = { store.navigateBack() },
+                        modifier = Modifier.width(150.dp)
+                    )
                 }
             }
         }
