@@ -512,6 +512,60 @@ begin
     where btrim(peer_name) = '' and btrim(title) <> '';
 end $$;
 
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'chat_threads_distinct_participants'
+          and conrelid = 'public.chat_threads'::regclass
+    ) then
+        alter table public.chat_threads
+            add constraint chat_threads_distinct_participants
+            check (peer_id is null or peer_id <> user_id);
+    end if;
+end $$;
+
+create or replace function public.enforce_chat_thread_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' then
+        if new.peer_id is not null and new.peer_id = new.user_id then
+            raise exception 'peer_id must differ from user_id';
+        end if;
+        new.updated_at := now();
+        return new;
+    end if;
+
+    -- On UPDATE, authenticated callers cannot alter thread identity or participant membership
+    if (select auth.uid()) is not null then
+        if new.id is distinct from old.id
+           or new.user_id is distinct from old.user_id
+           or new.peer_id is distinct from old.peer_id
+           or new.mentor_id is distinct from old.mentor_id then
+            raise exception 'Chat thread participants cannot be changed';
+        end if;
+    end if;
+
+    if new.subtitle_preview is distinct from old.subtitle_preview
+       or new.time_label is distinct from old.time_label then
+        new.updated_at := now();
+    else
+        new.updated_at := old.updated_at;
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_chat_thread_invariants() from public, anon, authenticated;
+
+drop trigger if exists trg_chat_threads_invariants on public.chat_threads;
+create trigger trg_chat_threads_invariants
+    before insert or update on public.chat_threads
+    for each row execute procedure public.enforce_chat_thread_invariants();
+
 create index if not exists idx_chat_threads_user_id on public.chat_threads (user_id);
 create index if not exists idx_chat_threads_peer_id on public.chat_threads (peer_id);
 create index if not exists idx_chat_threads_updated_at on public.chat_threads (updated_at desc);
@@ -529,7 +583,10 @@ drop policy if exists "Participants can create chat threads" on public.chat_thre
 create policy "Participants can create chat threads"
     on public.chat_threads for insert
     to authenticated
-    with check ((select auth.uid()) = user_id or (select auth.uid()) = peer_id);
+    with check (
+        (select auth.uid()) = user_id
+        and (peer_id is null or peer_id <> (select auth.uid()))
+    );
 
 drop policy if exists "Participants can update chat threads" on public.chat_threads;
 create policy "Participants can update chat threads"
@@ -582,6 +639,79 @@ begin
       and t.peer_id is not null;
 end $$;
 
+create or replace function public.enforce_chat_message_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+    v_thread_user_id uuid;
+    v_thread_peer_id uuid;
+begin
+    if tg_op = 'INSERT' then
+        if new.sender_id is null then
+            new.sender_id := new.user_id;
+        end if;
+        if new.user_id is null then
+            new.user_id := new.sender_id;
+        end if;
+        if new.sender_id is distinct from new.user_id then
+            raise exception 'sender_id must match user_id';
+        end if;
+
+        select t.user_id, t.peer_id
+          into v_thread_user_id, v_thread_peer_id
+        from public.chat_threads t
+        where t.id = new.thread_id;
+
+        if not found then
+            raise exception 'Chat thread not found';
+        end if;
+
+        if v_thread_peer_id is not null then
+            if new.sender_id = v_thread_user_id then
+                new.recipient_id := v_thread_peer_id;
+            elsif new.sender_id = v_thread_peer_id then
+                new.recipient_id := v_thread_user_id;
+            else
+                raise exception 'Only thread participants can send messages';
+            end if;
+        else
+            if new.sender_id is distinct from v_thread_user_id then
+                raise exception 'Only thread participants can send messages';
+            end if;
+            new.recipient_id := null;
+        end if;
+        return new;
+    end if;
+
+    -- On UPDATE, authenticated callers may only update schedule_invite_state
+    if (select auth.uid()) is not null then
+        if new.id is distinct from old.id
+           or new.thread_id is distinct from old.thread_id
+           or new.user_id is distinct from old.user_id
+           or new.sender_id is distinct from old.sender_id
+           or new.recipient_id is distinct from old.recipient_id
+           or new.sender_name is distinct from old.sender_name
+           or new.sender_is_me is distinct from old.sender_is_me
+           or new.body is distinct from old.body
+           or new.timestamp_label is distinct from old.timestamp_label
+           or new.is_welcome_banner is distinct from old.is_welcome_banner
+           or new.created_at is distinct from old.created_at then
+            raise exception 'Only schedule_invite_state can be updated';
+        end if;
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_chat_message_invariants() from public, anon, authenticated;
+
+drop trigger if exists trg_chat_messages_invariants on public.chat_messages;
+create trigger trg_chat_messages_invariants
+    before insert or update on public.chat_messages
+    for each row execute procedure public.enforce_chat_message_invariants();
+
 create index if not exists idx_chat_messages_thread_id on public.chat_messages (thread_id);
 create index if not exists idx_chat_messages_user_id on public.chat_messages (user_id);
 create index if not exists idx_chat_messages_sender_id on public.chat_messages (sender_id);
@@ -596,9 +726,11 @@ create policy "Participants can view chat messages"
     on public.chat_messages for select
     to authenticated
     using (
-        (select auth.uid()) = user_id
-        or (select auth.uid()) = sender_id
-        or (select auth.uid()) = recipient_id
+        exists (
+            select 1 from public.chat_threads t
+            where t.id = thread_id
+              and ((select auth.uid()) = t.user_id or (select auth.uid()) = t.peer_id)
+        )
     );
 
 drop policy if exists "Participants can insert chat messages" on public.chat_messages;
@@ -606,7 +738,8 @@ create policy "Participants can insert chat messages"
     on public.chat_messages for insert
     to authenticated
     with check (
-        ((select auth.uid()) = user_id or (select auth.uid()) = sender_id)
+        (select auth.uid()) = user_id
+        and (sender_id is null or (select auth.uid()) = sender_id)
         and exists (
             select 1 from public.chat_threads t
             where t.id = thread_id
@@ -619,21 +752,32 @@ create policy "Participants can update chat messages"
     on public.chat_messages for update
     to authenticated
     using (
-        (select auth.uid()) = user_id
-        or (select auth.uid()) = sender_id
-        or (select auth.uid()) = recipient_id
+        exists (
+            select 1 from public.chat_threads t
+            where t.id = thread_id
+              and ((select auth.uid()) = t.user_id or (select auth.uid()) = t.peer_id)
+        )
     )
     with check (
-        (select auth.uid()) = user_id
-        or (select auth.uid()) = sender_id
-        or (select auth.uid()) = recipient_id
+        exists (
+            select 1 from public.chat_threads t
+            where t.id = thread_id
+              and ((select auth.uid()) = t.user_id or (select auth.uid()) = t.peer_id)
+        )
     );
 
 drop policy if exists "Participants can delete chat messages" on public.chat_messages;
 create policy "Participants can delete chat messages"
     on public.chat_messages for delete
     to authenticated
-    using ((select auth.uid()) = user_id or (select auth.uid()) = sender_id);
+    using (
+        ((select auth.uid()) = user_id or (select auth.uid()) = sender_id)
+        and exists (
+            select 1 from public.chat_threads t
+            where t.id = thread_id
+              and ((select auth.uid()) = t.user_id or (select auth.uid()) = t.peer_id)
+        )
+    );
 
 -- 6b. DEVICE PUSH TOKENS (for background FCM / APNs push delivery)
 create table if not exists public.device_tokens (

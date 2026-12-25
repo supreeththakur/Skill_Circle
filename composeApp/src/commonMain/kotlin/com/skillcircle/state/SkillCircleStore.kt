@@ -48,9 +48,11 @@ import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
 import com.skillcircle.model.canAcceptOrDeclineSwap
+import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.formatSwapNote
+import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
 import com.skillcircle.model.isExactUsernameQuery
@@ -61,6 +63,7 @@ import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveBottomTabRoute
+import com.skillcircle.model.resolveChatRecipientId
 import com.skillcircle.model.resolveMessageSenderIsMe
 import com.skillcircle.model.resolveSwapIsSentByMe
 import com.skillcircle.model.resolveSwapPartnerId
@@ -131,6 +134,8 @@ class SkillCircleStore {
     private var chatFallbackPollJob: Job? = null
     private var activeRealtimeUid: String? = null
     private val knownMessageIds = mutableSetOf<String>()
+    private val inFlightMessageIds = mutableSetOf<String>()
+    private val pendingThreadCreations = mutableMapOf<String, Job>()
     private val knownSwapIds = mutableSetOf<String>()
     private val knownSwapStatuses = mutableMapOf<String, SwapStatus>()
     private var hasHydratedInitialChat = false
@@ -474,6 +479,9 @@ class SkillCircleStore {
         chatFallbackPollJob?.cancel()
         chatFallbackPollJob = null
         activeRealtimeUid = null
+        pendingThreadCreations.values.forEach { it.cancel() }
+        pendingThreadCreations.clear()
+        inFlightMessageIds.clear()
         knownMessageIds.clear()
         knownSwapIds.clear()
         knownSwapStatuses.clear()
@@ -870,6 +878,7 @@ class SkillCircleStore {
     }
 
     private fun handleRealtimeThreadRow(uid: String, row: ChatThreadRow) {
+        if (!isChatThreadParticipant(uid, row.userId, row.peerId)) return
         val partnerId = resolveThreadPartnerId(uid, row.userId, row.peerId, row.mentorId)
         val partnerMentor = partnerId?.let { getMentor(it) }
         val displayTitle = resolveThreadDisplayTitle(
@@ -920,6 +929,8 @@ class SkillCircleStore {
             return
         }
         val thread = threads[existingIdx]
+        val threadCreatorId = thread.creatorId ?: uid
+        if (!isChatThreadParticipant(uid, threadCreatorId, thread.peerId)) return
         val senderIsMe = resolveMessageSenderIsMe(
             currentUserId = uid,
             messageSenderId = row.senderId,
@@ -1025,9 +1036,11 @@ class SkillCircleStore {
         messageRows: List<ChatMessageRow>,
         notifyNewMessages: Boolean
     ) {
+        val previousThreadsById = threads.associateBy { it.id }
+        val participantThreads = threadRows.filter { isChatThreadParticipant(uid, it.userId, it.peerId) }
         val grouped = messageRows.groupBy { it.threadId }
         val newlyIncoming = mutableListOf<Triple<ChatThread, ChatMessage, String>>()
-        val mappedThreads = threadRows.map { t ->
+        val mappedThreads = participantThreads.map { t ->
             val partnerId = resolveThreadPartnerId(uid, t.userId, t.peerId, t.mentorId)
             val partnerMentor = partnerId?.let { getMentor(it) }
             val displayTitle = resolveThreadDisplayTitle(
@@ -1039,7 +1052,7 @@ class SkillCircleStore {
                 fallbackTitle = t.title,
                 resolvedPartnerName = partnerMentor?.name
             )
-            val msgs = grouped[t.id].orEmpty()
+            val remoteMsgs = grouped[t.id].orEmpty()
                 .sortedWith(
                     compareBy<ChatMessageRow> { it.createdAt.orEmpty().ifBlank { "9999" } }
                         .thenBy { it.id }
@@ -1067,6 +1080,11 @@ class SkillCircleStore {
                         createdAt = m.createdAt
                     )
                 }
+            val remoteIds = remoteMsgs.mapTo(mutableSetOf()) { it.id }
+            val optimisticMsgs = previousThreadsById[t.id]?.messages
+                .orEmpty()
+                .filter { it.id in inFlightMessageIds && it.id !in remoteIds }
+            val msgs = if (optimisticMsgs.isEmpty()) remoteMsgs else remoteMsgs + optimisticMsgs
             val effectiveUnread = resolveThreadUnreadForUser(
                 currentUserId = uid,
                 threadUserId = t.userId,
@@ -1080,8 +1098,8 @@ class SkillCircleStore {
                 id = t.id,
                 mentorId = partnerId,
                 title = displayTitle,
-                subtitlePreview = t.subtitlePreview,
-                timeLabel = t.timeLabel,
+                subtitlePreview = if (optimisticMsgs.isNotEmpty()) previousThreadsById[t.id]?.subtitlePreview ?: t.subtitlePreview else t.subtitlePreview,
+                timeLabel = if (optimisticMsgs.isNotEmpty()) previousThreadsById[t.id]?.timeLabel ?: t.timeLabel else t.timeLabel,
                 avatar = partnerMentor?.avatar ?: drawableForKey(t.avatarKey),
                 isOnline = t.isOnline,
                 hasUnread = if (viewingThisThread) false else effectiveUnread,
@@ -1092,7 +1110,7 @@ class SkillCircleStore {
                 peerName = t.peerName,
                 updatedAt = t.updatedAt
             )
-            msgs.forEach { msg ->
+            remoteMsgs.forEach { msg ->
                 val isNew = knownMessageIds.add(msg.id)
                 if (notifyNewMessages && hasHydratedInitialChat && isNew && !msg.senderIsMe && !msg.isWelcomeBanner) {
                     val senderLabel = msg.senderName.ifBlank { displayTitle }.ifBlank { "SkillCircle" }
@@ -1100,6 +1118,14 @@ class SkillCircleStore {
                 }
             }
             chatThread
+        }.toMutableList()
+
+        // Preserve newly created local threads whose backend insert is still in flight
+        val mappedThreadIds = mappedThreads.mapTo(mutableSetOf()) { it.id }
+        previousThreadsById.values.forEach { prev ->
+            if (prev.id !in mappedThreadIds && prev.id in pendingThreadCreations) {
+                mappedThreads.add(0, prev)
+            }
         }
 
         threads.clear()
@@ -2205,6 +2231,7 @@ class SkillCircleStore {
             senderName = "SkillCircle"
         )
         knownMessageIds.add(welcomeMsg.id)
+        inFlightMessageIds.add(welcomeMsg.id)
         val newThread = ChatThread(
             id = canonicalId,
             mentorId = mentor.id,
@@ -2221,44 +2248,53 @@ class SkillCircleStore {
             peerName = mentor.name
         )
         threads.add(0, newThread)
-        backendScope.launch {
-            val threadResult = supabase.upsertChatThread(
-                ChatThreadRow(
-                    id = canonicalId,
-                    userId = uid,
-                    peerId = peerId,
-                    mentorId = mentor.id,
-                    title = newThread.title,
-                    creatorName = myDisplayName,
-                    peerName = mentor.name,
-                    subtitlePreview = newThread.subtitlePreview,
-                    timeLabel = now,
-                    avatarKey = keyForDrawable(mentor.avatar),
-                    isOnline = true,
-                    hasUnread = false,
-                    userUnread = false,
-                    peerUnread = false
-                )
-            )
-            threadResult.onFailure { reportBackendError("Chat thread sync", it) }
-            if (threadResult.isSuccess) {
-                supabase.upsertChatMessage(
-                    ChatMessageRow(
-                        id = welcomeMsg.id,
-                        threadId = canonicalId,
+        val createJob = backendScope.launch {
+            try {
+                val threadResult = supabase.ensureChatThread(
+                    ChatThreadRow(
+                        id = canonicalId,
                         userId = uid,
-                        senderId = uid,
-                        recipientId = peerId,
-                        senderName = "SkillCircle",
-                        senderIsMe = false,
-                        body = welcomeMsg.text,
-                        timestampLabel = now,
-                        isWelcomeBanner = true,
-                        scheduleInviteState = null
+                        peerId = peerId,
+                        mentorId = mentor.id,
+                        title = newThread.title,
+                        creatorName = myDisplayName,
+                        peerName = mentor.name,
+                        subtitlePreview = newThread.subtitlePreview,
+                        timeLabel = now,
+                        avatarKey = keyForDrawable(mentor.avatar),
+                        isOnline = true,
+                        hasUnread = false,
+                        userUnread = false,
+                        peerUnread = false
                     )
-                ).onFailure { reportBackendError("Chat message sync", it) }
+                )
+                threadResult.onFailure { reportBackendError("Chat thread sync", it) }
+                if (threadResult.isSuccess) {
+                    supabase.upsertChatMessage(
+                        ChatMessageRow(
+                            id = welcomeMsg.id,
+                            threadId = canonicalId,
+                            userId = uid,
+                            senderId = uid,
+                            recipientId = peerId,
+                            senderName = "SkillCircle",
+                            senderIsMe = false,
+                            body = welcomeMsg.text,
+                            timestampLabel = now,
+                            isWelcomeBanner = true,
+                            scheduleInviteState = null
+                        )
+                    ).onFailure { reportBackendError("Chat message sync", it) }
+                } else {
+                    threads.removeAll { it.id == canonicalId }
+                    knownMessageIds.remove(welcomeMsg.id)
+                }
+            } finally {
+                inFlightMessageIds.remove(welcomeMsg.id)
+                pendingThreadCreations.remove(canonicalId)
             }
         }
+        pendingThreadCreations[canonicalId] = createJob
         return canonicalId
     }
 
@@ -2318,8 +2354,11 @@ class SkillCircleStore {
         val thread = threads[idx]
         val creatorId = thread.creatorId ?: uid
         val peerId = thread.peerId
-        val recipientId = resolveThreadPartnerId(uid, creatorId, peerId, thread.mentorId)
-            ?.takeIf { isUuid(it) && it != uid }
+        if (!canSendChatMessage(uid, creatorId, peerId, uid)) {
+            showToast("Only thread participants can send messages")
+            return
+        }
+        val recipientId = resolveChatRecipientId(uid, creatorId, peerId, thread.mentorId)
         val myDisplayName = userProfile.fullName
         val now = currentTimestampLabel()
         val outgoing = ChatMessage(
@@ -2332,6 +2371,7 @@ class SkillCircleStore {
             senderName = myDisplayName
         )
         knownMessageIds.add(outgoing.id)
+        inFlightMessageIds.add(outgoing.id)
         val updated = thread.copy(
             messages = thread.messages + outgoing,
             subtitlePreview = trimmed,
@@ -2342,29 +2382,51 @@ class SkillCircleStore {
         threads.add(0, updated)
         syncBadgeCount()
         backendScope.launch {
-            supabase.upsertChatMessage(
-                ChatMessageRow(
-                    id = outgoing.id,
-                    threadId = updated.id,
-                    userId = uid,
-                    senderId = uid,
-                    recipientId = recipientId,
-                    senderName = myDisplayName,
-                    senderIsMe = true,
-                    body = outgoing.text,
-                    timestampLabel = now,
-                    isWelcomeBanner = false,
-                    scheduleInviteState = null
+            try {
+                // Ensure the thread row exists before inserting to avoid FK/RLS races
+                pendingThreadCreations[updated.id]?.join()
+                val msgResult = supabase.upsertChatMessage(
+                    ChatMessageRow(
+                        id = outgoing.id,
+                        threadId = updated.id,
+                        userId = uid,
+                        senderId = uid,
+                        recipientId = recipientId,
+                        senderName = myDisplayName,
+                        senderIsMe = true,
+                        body = outgoing.text,
+                        timestampLabel = now,
+                        isWelcomeBanner = false,
+                        scheduleInviteState = null
+                    )
                 )
-            ).onFailure { reportBackendError("Send message", it) }
-            supabase.updateChatThreadAfterMessage(
-                threadId = updated.id,
-                senderId = uid,
-                threadCreatorId = creatorId,
-                threadPeerId = peerId,
-                preview = updated.subtitlePreview,
-                timeLabel = now
-            ).onFailure { reportBackendError("Chat thread update", it) }
+                msgResult.onSuccess {
+                    supabase.updateChatThreadAfterMessage(
+                        threadId = updated.id,
+                        senderId = uid,
+                        threadCreatorId = creatorId,
+                        threadPeerId = peerId,
+                        preview = updated.subtitlePreview,
+                        timeLabel = now
+                    ).onFailure { reportBackendError("Chat thread update", it) }
+                }.onFailure { err ->
+                    knownMessageIds.remove(outgoing.id)
+                    val curIdx = threads.indexOfFirst { t -> t.id == updated.id }
+                    if (curIdx >= 0) {
+                        val cur = threads[curIdx]
+                        val remaining = cur.messages.filterNot { m -> m.id == outgoing.id }
+                        val lastMsg = remaining.lastOrNull { m -> !m.isWelcomeBanner }
+                        threads[curIdx] = cur.copy(
+                            messages = remaining,
+                            subtitlePreview = lastMsg?.text ?: thread.subtitlePreview,
+                            timeLabel = lastMsg?.timestamp ?: thread.timeLabel
+                        )
+                    }
+                    reportBackendError("Send message", err)
+                }
+            } finally {
+                inFlightMessageIds.remove(outgoing.id)
+            }
         }
     }
 
@@ -2375,8 +2437,11 @@ class SkillCircleStore {
         val thread = threads[idx]
         val creatorId = thread.creatorId ?: uid
         val peerId = thread.peerId
-        val recipientId = resolveThreadPartnerId(uid, creatorId, peerId, thread.mentorId)
-            ?.takeIf { isUuid(it) && it != uid }
+        if (!canSendChatMessage(uid, creatorId, peerId, uid)) {
+            showToast("Only thread participants can send invites")
+            return
+        }
+        val recipientId = resolveChatRecipientId(uid, creatorId, peerId, thread.mentorId)
         val myDisplayName = userProfile.fullName
         val now = currentTimestampLabel()
         val invite = ChatMessage(
@@ -2390,6 +2455,7 @@ class SkillCircleStore {
             senderName = myDisplayName
         )
         knownMessageIds.add(invite.id)
+        inFlightMessageIds.add(invite.id)
         val updated = thread.copy(
             messages = thread.messages + invite,
             subtitlePreview = "Sent a class schedule invite",
@@ -2397,29 +2463,48 @@ class SkillCircleStore {
         )
         threads[idx] = updated
         backendScope.launch {
-            supabase.upsertChatMessage(
-                ChatMessageRow(
-                    id = invite.id,
-                    threadId = updated.id,
-                    userId = uid,
-                    senderId = uid,
-                    recipientId = recipientId,
-                    senderName = myDisplayName,
-                    senderIsMe = true,
-                    body = invite.text,
-                    timestampLabel = now,
-                    isWelcomeBanner = false,
-                    scheduleInviteState = ScheduleInviteState.PENDING_TAP.name
+            try {
+                pendingThreadCreations[updated.id]?.join()
+                val res = supabase.upsertChatMessage(
+                    ChatMessageRow(
+                        id = invite.id,
+                        threadId = updated.id,
+                        userId = uid,
+                        senderId = uid,
+                        recipientId = recipientId,
+                        senderName = myDisplayName,
+                        senderIsMe = true,
+                        body = invite.text,
+                        timestampLabel = now,
+                        isWelcomeBanner = false,
+                        scheduleInviteState = ScheduleInviteState.PENDING_TAP.name
+                    )
                 )
-            ).onFailure { reportBackendError("Schedule invite", it) }
-            supabase.updateChatThreadAfterMessage(
-                threadId = updated.id,
-                senderId = uid,
-                threadCreatorId = creatorId,
-                threadPeerId = peerId,
-                preview = updated.subtitlePreview,
-                timeLabel = now
-            ).onFailure { reportBackendError("Schedule invite thread", it) }
+                res.onSuccess {
+                    supabase.updateChatThreadAfterMessage(
+                        threadId = updated.id,
+                        senderId = uid,
+                        threadCreatorId = creatorId,
+                        threadPeerId = peerId,
+                        preview = updated.subtitlePreview,
+                        timeLabel = now
+                    ).onFailure { reportBackendError("Schedule invite thread", it) }
+                }.onFailure { err ->
+                    knownMessageIds.remove(invite.id)
+                    val curIdx = threads.indexOfFirst { t -> t.id == updated.id }
+                    if (curIdx >= 0) {
+                        val cur = threads[curIdx]
+                        threads[curIdx] = cur.copy(
+                            messages = cur.messages.filterNot { m -> m.id == invite.id },
+                            subtitlePreview = thread.subtitlePreview,
+                            timeLabel = thread.timeLabel
+                        )
+                    }
+                    reportBackendError("Schedule invite", err)
+                }
+            } finally {
+                inFlightMessageIds.remove(invite.id)
+            }
         }
     }
 
@@ -2430,12 +2515,15 @@ class SkillCircleStore {
         val thread = threads[idx]
         val creatorId = thread.creatorId ?: uid
         val peerId = thread.peerId
-        val recipientId = resolveThreadPartnerId(uid, creatorId, peerId, thread.mentorId)
-            ?.takeIf { isUuid(it) && it != uid }
+        if (!canSendChatMessage(uid, creatorId, peerId, uid)) {
+            showToast("Only thread participants can confirm invites")
+            return
+        }
+        val recipientId = resolveChatRecipientId(uid, creatorId, peerId, thread.mentorId)
         val now = currentTimestampLabel()
         val confirmMsg = ChatMessage(
             id = nextRemoteId("accept", uid),
-            senderIsMe = false,
+            senderIsMe = true,
             text = "Let's find a mutually convenient time to schedule our class and make the most of our shared skills!",
             timestamp = now,
             scheduleInviteState = ScheduleInviteState.ACCEPTED,
@@ -2444,6 +2532,7 @@ class SkillCircleStore {
             senderName = userProfile.fullName
         )
         knownMessageIds.add(confirmMsg.id)
+        inFlightMessageIds.add(confirmMsg.id)
         val updatedMessages = thread.messages.map {
             if (it.id == messageId) it.copy(scheduleInviteState = ScheduleInviteState.ACCEPTED) else it
         } + confirmMsg
@@ -2471,32 +2560,50 @@ class SkillCircleStore {
         )
         scheduledClasses.add(0, newClass)
         backendScope.launch {
-            supabase.upsertChatMessage(
-                ChatMessageRow(
-                    id = confirmMsg.id,
-                    threadId = thread.id,
-                    userId = uid,
-                    senderId = uid,
-                    recipientId = recipientId,
-                    senderName = userProfile.fullName,
-                    senderIsMe = false,
-                    body = confirmMsg.text,
-                    timestampLabel = now,
-                    isWelcomeBanner = false,
-                    scheduleInviteState = ScheduleInviteState.ACCEPTED.name
-                )
-            ).onFailure { reportBackendError("Schedule confirmation", it) }
-            supabase.updateChatThreadAfterMessage(
-                threadId = thread.id,
-                senderId = uid,
-                threadCreatorId = creatorId,
-                threadPeerId = peerId,
-                preview = "Class schedule accepted!",
-                timeLabel = now
-            )
-            supabase.upsertScheduledClass(
-                ScheduledClassRow(newClass.id, uid, newClass.monthName, newClass.dayOfMonth, newClass.year, newClass.timingLabel, newClass.totalDays, newClass.gapDays, newClass.note, newClass.partnerName, newClass.topic)
-            ).onFailure { reportBackendError("Save scheduled class", it) }
+            try {
+                pendingThreadCreations[thread.id]?.join()
+                supabase.updateMessageScheduleInviteState(messageId, ScheduleInviteState.ACCEPTED.name)
+                    .onFailure { reportBackendError("Invite update", it) }
+                supabase.upsertChatMessage(
+                    ChatMessageRow(
+                        id = confirmMsg.id,
+                        threadId = thread.id,
+                        userId = uid,
+                        senderId = uid,
+                        recipientId = recipientId,
+                        senderName = userProfile.fullName,
+                        senderIsMe = true,
+                        body = confirmMsg.text,
+                        timestampLabel = now,
+                        isWelcomeBanner = false,
+                        scheduleInviteState = ScheduleInviteState.ACCEPTED.name
+                    )
+                ).onSuccess {
+                    supabase.updateChatThreadAfterMessage(
+                        threadId = thread.id,
+                        senderId = uid,
+                        threadCreatorId = creatorId,
+                        threadPeerId = peerId,
+                        preview = "Class schedule accepted!",
+                        timeLabel = now
+                    )
+                }.onFailure { err ->
+                    knownMessageIds.remove(confirmMsg.id)
+                    val curIdx = threads.indexOfFirst { t -> t.id == thread.id }
+                    if (curIdx >= 0) {
+                        val cur = threads[curIdx]
+                        threads[curIdx] = cur.copy(
+                            messages = cur.messages.filterNot { m -> m.id == confirmMsg.id }
+                        )
+                    }
+                    reportBackendError("Schedule confirmation", err)
+                }
+                supabase.upsertScheduledClass(
+                    ScheduledClassRow(newClass.id, uid, newClass.monthName, newClass.dayOfMonth, newClass.year, newClass.timingLabel, newClass.totalDays, newClass.gapDays, newClass.note, newClass.partnerName, newClass.topic)
+                ).onFailure { reportBackendError("Save scheduled class", it) }
+            } finally {
+                inFlightMessageIds.remove(confirmMsg.id)
+            }
         }
         showToast("Class confirmed & added to Time Table!")
     }

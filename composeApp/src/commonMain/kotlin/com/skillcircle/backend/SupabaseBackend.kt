@@ -584,10 +584,14 @@ class SupabaseBackend {
                 c.postgrest["chat_messages"].select {
                     filter { isIn("thread_id", threadIds) }
                 }.decodeList<ChatMessageRow>()
-            }.recoverCatching {
-                c.postgrest["chat_messages"].select {
-                    filter { eq("user_id", userId) }
-                }.decodeList<ChatMessageRow>()
+            }.recoverCatching { err ->
+                if (isMissingColumnError(err)) {
+                    c.postgrest["chat_messages"].select {
+                        filter { eq("user_id", userId) }
+                    }.decodeList<ChatMessageRow>()
+                } else {
+                    throw err
+                }
             }.getOrThrow()
         } else {
             runCatching {
@@ -623,24 +627,32 @@ class SupabaseBackend {
             threads to messages
         }
 
-    suspend fun upsertChatThread(row: ChatThreadRow): Result<Unit> = runCatching {
+    suspend fun ensureChatThread(row: ChatThreadRow): Result<Unit> = runCatching {
         val c = ensureClient()
         val fullJson = backendJson.encodeToJsonElement(ChatThreadRow.serializer(), row).jsonObject
         val payload = encodeWithoutNulls(fullJson)
         runCatching {
-            c.postgrest["chat_threads"].upsert(payload)
+            c.postgrest["chat_threads"].upsert(payload) {
+                onConflict = "id"
+                ignoreDuplicates = true
+            }
         }.recoverCatching { err ->
             if (isMissingColumnError(err)) {
                 val legacyPayload = encodeWithoutNulls(
                     fullJson,
                     dropKeys = setOf("peer_id", "creator_name", "peer_name", "user_unread", "peer_unread")
                 )
-                c.postgrest["chat_threads"].upsert(legacyPayload)
+                c.postgrest["chat_threads"].upsert(legacyPayload) {
+                    onConflict = "id"
+                    ignoreDuplicates = true
+                }
             } else {
                 throw err
             }
         }.getOrThrow()
     }
+
+    suspend fun upsertChatThread(row: ChatThreadRow): Result<Unit> = ensureChatThread(row)
 
     suspend fun updateChatThreadAfterMessage(
         threadId: String,
@@ -724,6 +736,14 @@ class SupabaseBackend {
                 filter { eq("user_id", userId) }
             }
             c.postgrest["chat_threads"].update({
+                set("has_unread", false)
+            }) {
+                filter {
+                    eq("user_id", userId)
+                    exact("peer_id", null)
+                }
+            }
+            c.postgrest["chat_threads"].update({
                 set("peer_unread", false)
             }) {
                 filter { eq("peer_id", userId) }
@@ -739,6 +759,15 @@ class SupabaseBackend {
                 throw err
             }
         }.getOrThrow()
+    }
+
+    suspend fun updateMessageScheduleInviteState(messageId: String, state: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["chat_messages"].update({
+            set("schedule_invite_state", state)
+        }) {
+            filter { eq("id", messageId) }
+        }
     }
 
     suspend fun upsertChatMessage(row: ChatMessageRow): Result<Unit> = runCatching {

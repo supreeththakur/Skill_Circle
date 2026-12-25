@@ -406,6 +406,41 @@ fun resolveMessageSenderIsMe(
     return if (messageUserId == currentUserId) legacySenderIsMe else false
 }
 
+fun isChatThreadParticipant(
+    currentUserId: String,
+    threadUserId: String,
+    threadPeerId: String?
+): Boolean {
+    if (currentUserId.isBlank()) return false
+    return currentUserId == threadUserId || (!threadPeerId.isNullOrBlank() && currentUserId == threadPeerId)
+}
+
+fun canSendChatMessage(
+    currentUserId: String,
+    threadUserId: String,
+    threadPeerId: String?,
+    messageSenderId: String
+): Boolean =
+    currentUserId.isNotBlank() &&
+        messageSenderId == currentUserId &&
+        isChatThreadParticipant(currentUserId, threadUserId, threadPeerId)
+
+fun resolveChatRecipientId(
+    senderId: String,
+    threadUserId: String,
+    threadPeerId: String?,
+    fallbackMentorId: String? = null
+): String? {
+    if (!threadPeerId.isNullOrBlank() && threadPeerId != threadUserId) {
+        return when (senderId) {
+            threadUserId -> threadPeerId
+            threadPeerId -> threadUserId
+            else -> null
+        }
+    }
+    return fallbackMentorId?.takeIf { isUuid(it) && it != senderId }
+}
+
 fun resolveSwapIsSentByMe(
     currentUserId: String,
     swapUserId: String,

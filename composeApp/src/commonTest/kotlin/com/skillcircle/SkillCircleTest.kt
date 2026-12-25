@@ -19,15 +19,18 @@ import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
 import com.skillcircle.model.canAcceptOrDeclineSwap
+import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.formatSwapNote
+import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.resolveBottomTabBackStack
+import com.skillcircle.model.resolveChatRecipientId
 import com.skillcircle.model.resolveMessageSenderIsMe
 import com.skillcircle.model.resolveSwapIsSentByMe
 import com.skillcircle.model.resolveSwapPartnerId
@@ -500,5 +503,83 @@ class SkillCircleTest {
             formatSwapNote("Python", "Guitar", "Fri 6 pm", "Online", "   ")
         )
         assertEquals("Skill swap request", formatSwapNote("", "", "", "", ""))
+    }
+
+    @Test
+    fun chatParticipantAuthorizationAndTwoAccountFlowMatchRls() {
+        val alice = "11111111-1111-1111-1111-111111111111"
+        val bob = "22222222-2222-2222-2222-222222222222"
+        val charlie = "33333333-3333-3333-3333-333333333333"
+
+        val threadId = canonicalDirectThreadId(alice, bob)
+        assertEquals(threadId, canonicalDirectThreadId(bob, alice))
+
+        // Only thread participants (Alice & Bob) can read; non-participant (Charlie) cannot
+        assertTrue(isChatThreadParticipant(alice, alice, bob))
+        assertTrue(isChatThreadParticipant(bob, alice, bob))
+        assertFalse(isChatThreadParticipant(charlie, alice, bob))
+        assertFalse(isChatThreadParticipant("", alice, bob))
+
+        // Solo/catalog mentor thread (peer_id = null) is visible only to its creator
+        assertTrue(isChatThreadParticipant(alice, alice, null))
+        assertFalse(isChatThreadParticipant(bob, alice, null))
+        assertFalse(isChatThreadParticipant(charlie, alice, null))
+
+        // Insert authorization: participants may send only as themselves; non-participants & spoofing rejected
+        assertTrue(canSendChatMessage(alice, alice, bob, alice))
+        assertTrue(canSendChatMessage(bob, alice, bob, bob))
+        assertFalse(canSendChatMessage(bob, alice, bob, alice))
+        assertFalse(canSendChatMessage(alice, alice, bob, bob))
+        assertFalse(canSendChatMessage(charlie, alice, bob, charlie))
+        assertFalse(canSendChatMessage(charlie, alice, bob, alice))
+        assertTrue(canSendChatMessage(alice, alice, null, alice))
+        assertFalse(canSendChatMessage(bob, alice, null, bob))
+
+        // Recipient resolution is always the other thread participant
+        assertEquals(bob, resolveChatRecipientId(alice, alice, bob))
+        assertEquals(alice, resolveChatRecipientId(bob, alice, bob))
+        assertNull(resolveChatRecipientId(charlie, alice, bob))
+        assertNull(resolveChatRecipientId(alice, alice, null, fallbackMentorId = "robbie_harrison"))
+        assertEquals(bob, resolveChatRecipientId(alice, alice, null, fallbackMentorId = bob))
+        assertNull(resolveChatRecipientId(alice, alice, null, fallbackMentorId = alice))
+
+        // Bidirectional two-account message flow (Alice -> Bob, Bob -> Alice)
+        val msgFromAlice = ChatMessageRow(
+            id = "m_alice_1",
+            threadId = threadId,
+            userId = alice,
+            senderId = alice,
+            recipientId = resolveChatRecipientId(alice, alice, bob),
+            senderName = "Alice",
+            senderIsMe = true,
+            body = "Hi Bob, ready for our guitar swap?",
+            timestampLabel = "10:00",
+            createdAt = "2026-12-25T10:00:00Z"
+        )
+        val msgFromBob = ChatMessageRow(
+            id = "m_bob_1",
+            threadId = threadId,
+            userId = bob,
+            senderId = bob,
+            recipientId = resolveChatRecipientId(bob, alice, bob),
+            senderName = "Bob",
+            senderIsMe = true,
+            body = "Yes! See you at 6 pm.",
+            timestampLabel = "10:01",
+            createdAt = "2026-12-25T10:01:00Z"
+        )
+
+        // Required schema fields serialize cleanly
+        val encodedAlice = Json.encodeToString(msgFromAlice)
+        assertTrue(encodedAlice.contains("\"thread_id\":\"$threadId\""))
+        assertTrue(encodedAlice.contains("\"sender_id\":\"$alice\""))
+        assertTrue(encodedAlice.contains("\"body\":\"Hi Bob, ready for our guitar swap?\""))
+        assertTrue(encodedAlice.contains("\"created_at\":\"2026-12-25T10:00:00Z\""))
+
+        // Sender side resolves accurately on BOTH devices despite sender_is_me = true in DB
+        assertTrue(resolveMessageSenderIsMe(alice, msgFromAlice.senderId, msgFromAlice.userId, msgFromAlice.senderIsMe, false))
+        assertFalse(resolveMessageSenderIsMe(bob, msgFromAlice.senderId, msgFromAlice.userId, msgFromAlice.senderIsMe, false))
+        assertFalse(resolveMessageSenderIsMe(alice, msgFromBob.senderId, msgFromBob.userId, msgFromBob.senderIsMe, false))
+        assertTrue(resolveMessageSenderIsMe(bob, msgFromBob.senderId, msgFromBob.userId, msgFromBob.senderIsMe, false))
     }
 }
