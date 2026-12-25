@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
   pull_request:
-    branches: [ main ]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -14,6 +15,7 @@ jobs:
   android:
     name: Android Unit Tests, Lint & Debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,13 +28,76 @@ jobs:
           cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Verify JDK 17 and install required Android SDK Platform 37
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_SDK_ROOT / ANDROID_HOME is not set."
+            exit 1
+          fi
+
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null
+          set -o pipefail
+
+          if [ ! -d "$SDK_ROOT/platforms/android-37" ] && [ ! -d "$SDK_ROOT/platforms/android-37.0" ]; then
+            PLATFORM_PKG="$(sdkmanager --list 2>/dev/null | awk '{print $1}' | grep -Fx -e 'platforms;android-37' -e 'platforms;android-37.0' | head -n 1 || true)"
+            if [ -z "$PLATFORM_PKG" ]; then
+              echo "::error::Android SDK Platform 37 (platforms;android-37 or platforms;android-37.0) is not available from sdkmanager."
+              exit 1
+            fi
+            echo "Installing ${PLATFORM_PKG}"
+            sdkmanager "$PLATFORM_PKG"
+          else
+            echo "Android SDK Platform 37 is already installed."
+          fi
+
+          if [ ! -d "$SDK_ROOT/platforms/android-37" ] && [ ! -d "$SDK_ROOT/platforms/android-37.0" ]; then
+            echo "::error::Android SDK Platform 37 directory is missing under ${SDK_ROOT}/platforms after installation."
+            exit 1
+          fi
+
+          if [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+            echo "Installing build-tools;36.0.0"
+            sdkmanager "build-tools;36.0.0"
+          fi
+
+          echo "Installed SDK platforms:"
+          ls -1 "$SDK_ROOT/platforms"
+          echo "Installed build-tools:"
+          ls -1 "$SDK_ROOT/build-tools"
 
       - name: Run shared unit tests
         run: ./gradlew :composeApp:testAndroidHostTest --stacktrace
 
+      - name: Upload unit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skillcircle-android-unit-test-results
+          path: |
+            composeApp/build/reports/tests/testAndroidHostTest/
+            composeApp/build/test-results/testAndroidHostTest/
+          if-no-files-found: warn
+
       - name: Run Android lint
         run: ./gradlew :androidApp:lintDebug --stacktrace
+
+      - name: Upload Android lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skillcircle-android-lint-report
+          path: androidApp/build/reports/lint-results-debug.*
+          if-no-files-found: warn
 
       - name: Assemble debug APK
         run: ./gradlew :androidApp:assembleDebug --stacktrace
@@ -42,10 +107,11 @@ jobs:
         with:
           name: skillcircle-debug-apk
           path: androidApp/build/outputs/apk/debug/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
 
   ios:
     name: iOS Build & Smoke Tests
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: macos-15
     steps:
       - name: Checkout repository
