@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -561,6 +562,7 @@ fun ChatThreadScreen(
                         cursorBrush = SolidColor(SkillCircleColors.Accent),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .testTag("chat_message_input")
                             .onFocusChanged { isInputFocused = it.isFocused }
                     )
                 }
@@ -589,6 +591,7 @@ fun ChatThreadScreen(
                     .size(48.dp)
                     .clip(CircleShape)
                     .background(SkillCircleColors.Ink)
+                    .testTag("chat_send_button")
                     .clickable {
                         if (messageInput.isNotBlank()) {
                             store.sendChatMessage(thread.id, messageInput)

@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -643,7 +644,8 @@ fun GlassTextField(
     isPassword: Boolean = false,
     passwordVisible: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null
+    trailing: (@Composable () -> Unit)? = null,
+    inputTestTag: String? = null
 ) {
     val fillBrush = SkillCircleColors.GlassStrongFillBrush
     Box(
@@ -689,7 +691,9 @@ fun GlassTextField(
                     } else {
                         VisualTransformation.None
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (inputTestTag != null) Modifier.testTag(inputTestTag) else Modifier)
                 )
             }
             if (trailing != null) {

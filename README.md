@@ -33,4 +33,5 @@ Browse all releases anytime on the [Releases page](https://github.com/supreethth
   psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/rls_and_two_user_tests.sql
   ```
 - **Shared unit tests (Android host):** Run `./gradlew :composeApp:testAndroidHostTest`.
+- **Android UI tests (device/emulator):** Run `./gradlew :androidApp:connectedDebugAndroidTest` (compile-only check: `./gradlew :androidApp:assembleDebugAndroidTest`). See [docs/ANDROID_DEVICE_TEST_CHECKLIST.md](docs/ANDROID_DEVICE_TEST_CHECKLIST.md) for the repeatable phone & emulator checklist.
 - **Product decisions & auth/push setup:** See [docs/DECISIONS.md](docs/DECISIONS.md).

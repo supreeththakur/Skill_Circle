@@ -102,6 +102,9 @@ jobs:
       - name: Assemble debug APK
         run: ./gradlew :androidApp:assembleDebug --stacktrace
 
+      - name: Compile Android UI tests
+        run: ./gradlew :androidApp:assembleDebugAndroidTest --stacktrace
+
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:

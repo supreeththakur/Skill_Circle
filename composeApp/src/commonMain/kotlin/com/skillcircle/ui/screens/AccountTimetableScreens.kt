@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -630,7 +631,8 @@ fun WalletScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                                 letterSpacing = (-1.5).sp,
-                                lineHeight = 60.sp
+                                lineHeight = 60.sp,
+                                modifier = Modifier.testTag("wallet_balance_value")
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
@@ -679,7 +681,8 @@ fun WalletScreen(
                                 text = "+${store.earnedCredits}",
                                 fontSize = 26.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = SkillCircleColors.Success
+                                color = SkillCircleColors.Success,
+                                modifier = Modifier.testTag("wallet_earned_value")
                             )
                         }
                     }
@@ -695,7 +698,8 @@ fun WalletScreen(
                                 text = "-${store.spentCredits}",
                                 fontSize = 26.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = SkillCircleColors.Accent
+                                color = SkillCircleColors.Accent,
+                                modifier = Modifier.testTag("wallet_spent_value")
                             )
                         }
                     }
@@ -776,7 +780,8 @@ fun WalletScreen(
                             GlassChip(
                                 label = f,
                                 selected = filterTab == f,
-                                onClick = { filterTab = f }
+                                onClick = { filterTab = f },
+                                modifier = Modifier.testTag("wallet_filter_${f.lowercase()}")
                             )
                         }
                     }
@@ -1350,7 +1355,8 @@ fun AccountScreen(
             GlassCard(
                 cornerRadius = 22.dp,
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
-                onClick = { store.logout() }
+                onClick = { store.logout() },
+                modifier = Modifier.testTag("account_logout_card")
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1937,7 +1943,8 @@ fun ScheduleClassScreen(
                     placeholder = "Session note for your swap partner...",
                     singleLine = false,
                     height = 88.dp,
-                    shape = RoundedCornerShape(20.dp)
+                    shape = RoundedCornerShape(20.dp),
+                    inputTestTag = "schedule_note_input"
                 )
                 Text(
                     text = "${store.draftNote.length}/$MAX_SWAP_NOTE_LENGTH",
@@ -1954,7 +1961,7 @@ fun ScheduleClassScreen(
                         meetingMinute = selectedMinute
                         showAddMeetingDialog = true
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).testTag("schedule_quick_add_button")
                 )
                 PrimaryButton(
                     text = "Choose partner",
@@ -2002,7 +2009,8 @@ fun ScheduleClassScreen(
                     GlassTextField(
                         value = meetingTopic,
                         onValueChange = { if (it.length <= MAX_CLASS_TOPIC_LENGTH) meetingTopic = it },
-                        placeholder = "Skill topic"
+                        placeholder = "Skill topic",
+                        inputTestTag = "schedule_quick_topic_input"
                     )
                     SkillCircleTimePickerControls(
                         hour24 = meetingHour24,
@@ -2041,7 +2049,7 @@ fun ScheduleClassScreen(
                             }
                         )
                     },
-                    modifier = Modifier.width(100.dp)
+                    modifier = Modifier.width(100.dp).testTag("schedule_quick_save_button")
                 )
             },
             dismissButton = {

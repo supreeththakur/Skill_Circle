@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -380,7 +381,8 @@ fun LoginScreen(store: SkillCircleStore) {
                 value = identifier,
                 onValueChange = { identifier = it },
                 placeholder = "you@email.com",
-                leading = { MailIcon(tint = SkillCircleColors.Secondary, size = 19.dp) }
+                leading = { MailIcon(tint = SkillCircleColors.Secondary, size = 19.dp) },
+                inputTestTag = "login_email_input"
             )
 
             Spacer(Modifier.height(16.dp))
@@ -400,7 +402,8 @@ fun LoginScreen(store: SkillCircleStore) {
                         size = 19.dp,
                         modifier = Modifier.clickable { showPassword = !showPassword }
                     )
-                }
+                },
+                inputTestTag = "login_password_input"
             )
 
             Spacer(Modifier.height(16.dp))
@@ -452,7 +455,7 @@ fun LoginScreen(store: SkillCircleStore) {
                     }
                 },
                 enabled = !store.isAuthBusy,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("login_submit_button"),
                 height = 52.dp
             )
         }
@@ -574,13 +577,15 @@ fun CreateAccountScreen(store: SkillCircleStore) {
                     onValueChange = { if (it.length <= MAX_NAME_LENGTH) firstName = it },
                     placeholder = "First name",
                     leading = { PersonNavIcon(size = 18.dp, tint = SkillCircleColors.Secondary) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    inputTestTag = "register_first_name_input"
                 )
                 GlassTextField(
                     value = lastName,
                     onValueChange = { if (it.length <= MAX_NAME_LENGTH) lastName = it },
                     placeholder = "Last name",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    inputTestTag = "register_last_name_input"
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -597,7 +602,8 @@ fun CreateAccountScreen(store: SkillCircleStore) {
                         fontWeight = FontWeight.Bold,
                         color = SkillCircleColors.Secondary
                     )
-                }
+                },
+                inputTestTag = "register_username_input"
             )
             val usernameError = if (username.isNotBlank()) validateUsernameFull(username) else null
             if (usernameError != null) {
@@ -612,7 +618,8 @@ fun CreateAccountScreen(store: SkillCircleStore) {
             GlassTextField(
                 value = phone,
                 onValueChange = { if (it.length <= MAX_PHONE_INPUT_LENGTH) phone = it },
-                placeholder = "Phone (optional)"
+                placeholder = "Phone (optional)",
+                inputTestTag = "register_phone_input"
             )
             val phoneError = if (phone.isNotBlank()) validatePhone(phone, required = false) else null
             if (phoneError != null) {
@@ -628,7 +635,8 @@ fun CreateAccountScreen(store: SkillCircleStore) {
                 value = email,
                 onValueChange = { if (it.length <= MAX_EMAIL_LENGTH) email = it },
                 placeholder = "Email",
-                leading = { MailIcon(size = 18.dp) }
+                leading = { MailIcon(size = 18.dp) },
+                inputTestTag = "register_email_input"
             )
             val emailError = if (email.isNotBlank()) validateEmail(email) else null
             if (emailError != null) {
@@ -653,7 +661,8 @@ fun CreateAccountScreen(store: SkillCircleStore) {
                         size = 18.dp,
                         modifier = Modifier.clickable { showPassword = !showPassword }
                     )
-                }
+                },
+                inputTestTag = "register_password_input"
             )
             val passwordError = if (password.isNotBlank()) validatePasswordStrength(password) else null
             if (passwordError != null) {
@@ -681,7 +690,7 @@ fun CreateAccountScreen(store: SkillCircleStore) {
                     }
                 },
                 enabled = !store.isAuthBusy,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().testTag("register_continue_button")
             )
             Spacer(Modifier.height(12.dp))
             Row(

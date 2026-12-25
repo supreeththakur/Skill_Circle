@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -863,7 +864,8 @@ fun SearchExploreScreen(
                             CloseXIcon(tint = SkillCircleColors.Secondary, size = 18.dp)
                         }
                     }
-                }
+                },
+                inputTestTag = "search_query_input"
             )
         }
 
@@ -1733,7 +1735,8 @@ fun RequestSwapScreen(
                     placeholder = "Introduce yourself and your schedule...",
                     singleLine = false,
                     height = 100.dp,
-                    shape = RoundedCornerShape(22.dp)
+                    shape = RoundedCornerShape(22.dp),
+                    inputTestTag = "swap_message_input"
                 )
             }
 
@@ -1808,6 +1811,7 @@ fun RequestSwapScreen(
                 },
                 enabled = canSendSwap,
                 leading = { SendPlaneIcon(tint = Color.White, size = 18.dp) },
+                modifier = Modifier.fillMaxWidth().testTag("swap_send_button"),
                 onClick = {
                     val freshNowMs = currentEpochMillis()
                     val freshEpochMs = localDateTimeToEpochMillis(selectedDate, selectedHour24, selectedMinute)
