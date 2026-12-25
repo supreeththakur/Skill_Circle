@@ -20,5 +20,17 @@ Browse all releases anytime on the [Releases page](https://github.com/supreethth
 - **iOS setup:** Copy `iosApp/Config.xcconfig.template` to `iosApp/Config.xcconfig` and set your own `DEVELOPMENT_TEAM`. iOS simulator builds currently target **Apple Silicon (`arm64`)** only.
 - **Android signing & release:** See [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
 - **Android device checklist:** See [docs/ANDROID_DEVICE_TEST_CHECKLIST.md](docs/ANDROID_DEVICE_TEST_CHECKLIST.md).
-- **RLS & two-user tests:** Run `supabase/tests/rls_and_two_user_tests.sql` against a local/staging Postgres database.
+- **RLS & two-user tests:** Run `supabase/tests/rls_and_two_user_tests.sql` against a local/staging Postgres database (never production data):
+  ```bash
+  # Local Docker Postgres (matches CI job `supabase-rls`)
+  docker run --rm -d --name skillcircle-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=skillcircle_test -p 5432:5432 postgres:16
+  psql "postgresql://postgres:postgres@localhost:5432/skillcircle_test" -v ON_ERROR_STOP=1 -f supabase/tests/ci_bootstrap.sql
+  psql "postgresql://postgres:postgres@localhost:5432/skillcircle_test" -v ON_ERROR_STOP=1 -f supabase/schema.sql
+  psql "postgresql://postgres:postgres@localhost:5432/skillcircle_test" -v ON_ERROR_STOP=1 -f supabase/tests/rls_and_two_user_tests.sql
+  docker stop skillcircle-pg
+
+  # Or against local Supabase CLI (`supabase start`) / staging Postgres:
+  psql "$LOCAL_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/rls_and_two_user_tests.sql
+  ```
+- **Shared unit tests (Android host):** Run `./gradlew :composeApp:testAndroidHostTest`.
 - **Product decisions & auth/push setup:** See [docs/DECISIONS.md](docs/DECISIONS.md).

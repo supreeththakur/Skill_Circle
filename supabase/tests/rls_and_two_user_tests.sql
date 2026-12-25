@@ -12,7 +12,7 @@ insert into auth.users (id, email) values
     ('cccccccc-cccc-cccc-cccc-cccccccccccc', 'charlie.test@example.com')
 on conflict (id) do nothing;
 
--- 1. Verify User A cannot escalate premium or profile counts directly
+-- 1. Verify User A cannot escalate premium, plan, counts, or rating directly
 set local role authenticated;
 set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
 
@@ -24,18 +24,57 @@ begin
     exception when others then
         raise notice 'PASS: Premium self-escalation blocked (%)', sqlerrm;
     end;
+    begin
+        update public.profiles set selected_plan_id = 'plan_12m' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: User A was allowed to set selected_plan_id';
+    exception when others then
+        raise notice 'PASS: Plan self-escalation blocked (%)', sqlerrm;
+    end;
+    begin
+        update public.profiles set swaps_count = 999 where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: User A was allowed to set swaps_count';
+    exception when others then
+        raise notice 'PASS: swaps_count tampering blocked (%)', sqlerrm;
+    end;
+    begin
+        update public.profiles set likes_count = 999 where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: User A was allowed to set likes_count';
+    exception when others then
+        raise notice 'PASS: likes_count tampering blocked (%)', sqlerrm;
+    end;
+    begin
+        update public.profiles set rating = 5 where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: User A was allowed to set rating';
+    exception when others then
+        raise notice 'PASS: rating tampering blocked (%)', sqlerrm;
+    end;
 end $$;
 
--- 2. Verify User A cannot read User B's private profile row
+-- 2. Verify User A cannot read, update, or delete User B's private profile row
 do $$
 declare
     v_count int;
+    v_rows int;
 begin
     select count(*) into v_count from public.profiles where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
     if v_count <> 0 then
         raise exception 'FAIL: User A could read User B private profile';
     end if;
-    raise notice 'PASS: Cross-user private profile read blocked';
+    update public.profiles set first_name = 'Hacked' where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: User A updated User B private profile';
+    end if;
+    begin
+        delete from public.profiles where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+        get diagnostics v_rows = row_count;
+        if v_rows <> 0 then
+            raise exception 'FAIL: User A deleted User B private profile';
+        end if;
+    exception when insufficient_privilege then
+        null;
+    end;
+    raise notice 'PASS: Cross-user private profile read/update/delete blocked';
 end $$;
 
 -- 3. Verify search_members escapes SQL wildcards (%, _, \), supports pagination, and returns no private email/phone (#39)
@@ -151,6 +190,42 @@ begin
     end if;
 
     raise notice 'PASS: search_members escapes %%, _, \\, paginates deterministically, and omits email/phone';
+end $$;
+
+-- 3b. Verify search_members hides current user except on exact complete username match
+reset role;
+update public.profiles
+set username = 'alice_priv_self', first_name = 'Alice', last_name = 'Tester'
+where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_count int;
+begin
+    select count(*) into v_count from public.search_members('', 50, 0) where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    if v_count <> 0 then
+        raise exception 'FAIL: Alice appeared in own empty search feed';
+    end if;
+    select count(*) into v_count from public.search_members('alice_priv', 50, 0) where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    if v_count <> 0 then
+        raise exception 'FAIL: Alice appeared in own partial username search';
+    end if;
+    select count(*) into v_count from public.search_members('@ALICE_PRIV_SELF', 50, 0) where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    if v_count <> 1 then
+        raise exception 'FAIL: Alice did not appear on exact complete username search (got %)', v_count;
+    end if;
+
+    -- User B CAN discover User A via partial username search
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select count(*) into v_count from public.search_members('alice_priv', 50, 0) where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    if v_count <> 1 then
+        raise exception 'FAIL: User B could not find User A by partial username (got %)', v_count;
+    end if;
+
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    raise notice 'PASS: search_members enforces self-visibility privacy rule';
 end $$;
 
 reset role;
@@ -593,6 +668,830 @@ begin
     exception when unique_violation then
         raise notice 'PASS: Duplicate community name blocked (%)', sqlerrm;
     end;
+end $$;
+
+-- 15. Verify two-user swap receive, accept, decline, withdraw, duplicate prevention, and third-party isolation (#42)
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+insert into public.swap_requests (
+    id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name,
+    teach_skill, learn_skill, proposed_time, mode, message, is_sent_by_me, status
+)
+values (
+    'test_swap_1', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+    'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+    'Alice', 'Bob', 'Guitar', 'Python', 'Sat 5 pm', 'Online', 'Let us swap!', true, 'PENDING'
+);
+
+do $$
+declare
+    v_count int;
+    v_rows int;
+begin
+    -- Duplicate pending A -> B blocked
+    begin
+        insert into public.swap_requests (
+            id, user_id, sender_id, recipient_id, mentor_id, status
+        )
+        values (
+            'test_swap_dup_ab', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'PENDING'
+        );
+        raise exception 'FAIL: Duplicate pending swap A -> B allowed';
+    exception when unique_violation then
+        raise notice 'PASS: Duplicate pending swap A -> B blocked';
+    end;
+
+    -- Sender spoofing (Alice claiming sender_id = Bob or user_id = Bob) blocked
+    begin
+        insert into public.swap_requests (
+            id, user_id, sender_id, recipient_id, mentor_id, status
+        )
+        values (
+            'test_swap_spoof', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+            'cccccccc-cccc-cccc-cccc-cccccccccccc', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'PENDING'
+        );
+        raise exception 'FAIL: Spoofed sender swap insert allowed';
+    exception when others then
+        raise notice 'PASS: Spoofed sender swap insert blocked (%)', sqlerrm;
+    end;
+
+    -- Sender (Alice) cannot accept or decline own swap
+    update public.swap_requests set status = 'ACCEPTED' where id = 'test_swap_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Sender Alice accepted own swap';
+    end if;
+
+    -- Reverse duplicate pending B -> A blocked
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    begin
+        insert into public.swap_requests (
+            id, user_id, sender_id, recipient_id, mentor_id, status
+        )
+        values (
+            'test_swap_dup_ba', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'PENDING'
+        );
+        raise exception 'FAIL: Reverse duplicate pending swap B -> A allowed';
+    exception when unique_violation then
+        raise notice 'PASS: Reverse duplicate pending swap B -> A blocked';
+    end;
+
+    -- Recipient (Bob) receives swap
+    select count(*) into v_count from public.swap_requests where id = 'test_swap_1';
+    if v_count <> 1 then
+        raise exception 'FAIL: Recipient Bob could not read incoming swap';
+    end if;
+
+    -- Recipient cannot tamper immutable fields while updating
+    begin
+        update public.swap_requests set teach_skill = 'Tampered', status = 'ACCEPTED' where id = 'test_swap_1';
+        raise exception 'FAIL: Recipient modified immutable swap field';
+    exception when others then
+        raise notice 'PASS: Swap immutable column tampering blocked (%)', sqlerrm;
+    end;
+
+    -- Recipient cannot delete/withdraw sender's pending swap
+    delete from public.swap_requests where id = 'test_swap_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Recipient Bob deleted sender pending swap';
+    end if;
+
+    -- Third user (Charlie) cannot read, update, delete, or counter-propose A -> B swap
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    select count(*) into v_count from public.swap_requests where id = 'test_swap_1';
+    if v_count <> 0 then
+        raise exception 'FAIL: Third user Charlie read A -> B swap';
+    end if;
+    update public.swap_requests set status = 'ACCEPTED' where id = 'test_swap_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Third user Charlie updated A -> B swap';
+    end if;
+    delete from public.swap_requests where id = 'test_swap_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Third user Charlie deleted A -> B swap';
+    end if;
+    begin
+        perform public.counter_propose_swap('test_swap_1', 'Sun 8 pm', null, 'Hijack');
+        raise exception 'FAIL: Third user Charlie counter-proposed A -> B swap';
+    exception when others then
+        raise notice 'PASS: Third user counter_propose_swap blocked (%)', sqlerrm;
+    end;
+
+    -- Bob accepts swap 1; cannot re-transition to DECLINED; Alice cannot withdraw accepted swap
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    update public.swap_requests set status = 'ACCEPTED' where id = 'test_swap_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 1 then
+        raise exception 'FAIL: Recipient Bob could not accept pending swap';
+    end if;
+    update public.swap_requests set status = 'DECLINED' where id = 'test_swap_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Recipient Bob re-transitioned accepted swap to DECLINED';
+    end if;
+
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    delete from public.swap_requests where id = 'test_swap_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Sender Alice withdrew an already ACCEPTED swap';
+    end if;
+
+    -- Decline flow: Alice creates swap 2 -> Bob declines -> cannot later accept
+    insert into public.swap_requests (
+        id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name, status
+    )
+    values (
+        'test_swap_2', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        'Alice', 'Bob', 'PENDING'
+    );
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    update public.swap_requests set status = 'DECLINED' where id = 'test_swap_2';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 1 then
+        raise exception 'FAIL: Recipient Bob could not decline pending swap';
+    end if;
+    update public.swap_requests set status = 'ACCEPTED' where id = 'test_swap_2';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Recipient Bob re-transitioned declined swap to ACCEPTED';
+    end if;
+
+    -- Withdraw flow: Alice creates swap 3 -> withdraws while PENDING
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    insert into public.swap_requests (
+        id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name, status
+    )
+    values (
+        'test_swap_3', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        'Alice', 'Bob', 'PENDING'
+    );
+    delete from public.swap_requests where id = 'test_swap_3';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 1 then
+        raise exception 'FAIL: Sender Alice could not withdraw own pending swap';
+    end if;
+
+    raise notice 'PASS: Two-user swap receive, accept, decline, withdraw, duplicate prevention, and isolation';
+end $$;
+
+-- 16. Verify two-user chat thread & message RLS, sender spoofing, and direct-update block (#42)
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_count int;
+    v_rows int;
+begin
+    insert into public.chat_threads (id, user_id, peer_id, creator_name, peer_name, title)
+    values ('test_dm_ab', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Alice', 'Bob', 'Bob');
+    insert into public.chat_threads (id, user_id, peer_id, mentor_id, creator_name, title)
+    values ('test_solo_a', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', null, 'robbie_harrison', 'Alice', 'Robbie');
+
+    -- Alice sends message to Bob
+    insert into public.chat_messages (id, thread_id, user_id, sender_id, sender_name, sender_is_me, body, timestamp_label)
+    values ('test_dm_msg_a', 'test_dm_ab', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Alice', true, 'Hi Bob!', '10:00');
+
+    -- Alice cannot spoof sender_id = Bob
+    begin
+        insert into public.chat_messages (id, thread_id, user_id, sender_id, sender_name, sender_is_me, body, timestamp_label)
+        values ('test_dm_spoof', 'test_dm_ab', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Bob', true, 'Spoof', '10:01');
+        raise exception 'FAIL: Alice spoofed sender_id = Bob in chat message';
+    exception when others then
+        raise notice 'PASS: Chat sender spoofing blocked (%)', sqlerrm;
+    end;
+
+    -- Direct UPDATE on chat_messages blocked
+    begin
+        update public.chat_messages set body = 'Tampered' where id = 'test_dm_msg_a';
+        raise exception 'FAIL: Direct UPDATE on chat_messages allowed';
+    exception when others then
+        raise notice 'PASS: Direct chat_messages UPDATE blocked (%)', sqlerrm;
+    end;
+
+    -- Bob reads thread & message, replies, and cannot see Alice's solo thread
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select count(*) into v_count from public.chat_threads where id = 'test_dm_ab';
+    if v_count <> 1 then
+        raise exception 'FAIL: Bob could not read direct thread with Alice';
+    end if;
+    select count(*) into v_count from public.chat_messages where id = 'test_dm_msg_a';
+    if v_count <> 1 then
+        raise exception 'FAIL: Bob could not read message from Alice';
+    end if;
+    select count(*) into v_count from public.chat_threads where id = 'test_solo_a';
+    if v_count <> 0 then
+        raise exception 'FAIL: Bob read Alice solo thread';
+    end if;
+    insert into public.chat_messages (id, thread_id, user_id, sender_id, sender_name, sender_is_me, body, timestamp_label)
+    values ('test_dm_msg_b', 'test_dm_ab', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Bob', true, 'Hi Alice!', '10:02');
+
+    -- Third user (Charlie) cannot read, insert, update, or delete A-B chat
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    select count(*) into v_count from public.chat_threads where id in ('test_dm_ab', 'test_solo_a');
+    if v_count <> 0 then
+        raise exception 'FAIL: Charlie read private chat threads';
+    end if;
+    select count(*) into v_count from public.chat_messages where thread_id = 'test_dm_ab';
+    if v_count <> 0 then
+        raise exception 'FAIL: Charlie read A-B chat messages';
+    end if;
+    begin
+        insert into public.chat_messages (id, thread_id, user_id, sender_id, sender_name, sender_is_me, body, timestamp_label)
+        values ('test_dm_msg_c', 'test_dm_ab', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'Charlie', true, 'Intrude', '10:03');
+        raise exception 'FAIL: Charlie inserted message into A-B thread';
+    exception when others then
+        raise notice 'PASS: Third-party chat insert blocked (%)', sqlerrm;
+    end;
+    delete from public.chat_threads where id = 'test_dm_ab';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Charlie deleted A-B chat thread';
+    end if;
+
+    -- Alice reads Bob's reply
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    select count(*) into v_count from public.chat_messages where id = 'test_dm_msg_b';
+    if v_count <> 1 then
+        raise exception 'FAIL: Alice could not read Bob reply';
+    end if;
+
+    raise notice 'PASS: Two-user chat thread & message RLS verified';
+end $$;
+
+-- 17. Verify two-user schedule invite acceptance, idempotency, and scheduled_classes RLS (#42)
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_res jsonb;
+    v_res_dup jsonb;
+    v_class_id text;
+    v_count int;
+    v_rows int;
+begin
+    -- Forged pre-accepted invite insert blocked
+    begin
+        insert into public.chat_messages (
+            id, thread_id, user_id, sender_id, sender_name, sender_is_me, body, timestamp_label,
+            schedule_invite_state, schedule_invite_accepted_by, schedule_invite_accepted_at, scheduled_class_id
+        )
+        values (
+            'test_inv_forged', 'test_dm_ab', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            'Alice', true, '', '10:04',
+            'ACCEPTED', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', now(), 'fake_cls'
+        );
+        raise exception 'FAIL: Forged pre-accepted schedule invite allowed';
+    exception when others then
+        raise notice 'PASS: Forged pre-accepted schedule invite blocked (%)', sqlerrm;
+    end;
+
+    -- Alice sends valid PENDING_TAP schedule invite
+    insert into public.chat_messages (
+        id, thread_id, user_id, sender_id, sender_name, sender_is_me, body, timestamp_label,
+        schedule_invite_state, schedule_month_name, schedule_day_of_month, schedule_year,
+        schedule_timing_label, schedule_topic
+    )
+    values (
+        'test_sched_inv_ab', 'test_dm_ab', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        'Alice', true, '', '10:05',
+        'PENDING_TAP', to_char(current_date + 4, 'FMMonth'), extract(day from current_date + 4)::int,
+        extract(year from current_date + 4)::int, '5:00 - 6:00 pm', 'Peer Guitar Swap'
+    );
+
+    -- Sender (Alice) cannot accept own invite
+    begin
+        perform public.accept_schedule_invite('test_sched_inv_ab');
+        raise exception 'FAIL: Sender Alice accepted own schedule invite';
+    exception when others then
+        raise notice 'PASS: Self-accept schedule invite blocked (%)', sqlerrm;
+    end;
+
+    -- Third user (Charlie) cannot accept invite
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    begin
+        perform public.accept_schedule_invite('test_sched_inv_ab');
+        raise exception 'FAIL: Charlie accepted A-B schedule invite';
+    exception when others then
+        raise notice 'PASS: Third-party accept_schedule_invite blocked (%)', sqlerrm;
+    end;
+
+    -- Recipient (Bob) accepts invite -> creates shared class
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    v_res := public.accept_schedule_invite('test_sched_inv_ab');
+    v_class_id := v_res->>'scheduled_class_id';
+    if (v_res->>'accepted')::boolean is not true
+       or (v_res->>'already_accepted')::boolean is not false
+       or v_res->>'accepted_by' <> 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+       or coalesce(v_class_id, '') = '' then
+        raise exception 'FAIL: Unexpected accept_schedule_invite response: %', v_res;
+    end if;
+
+    -- Repeat acceptance by Bob is idempotent and creates no duplicate class
+    v_res_dup := public.accept_schedule_invite('test_sched_inv_ab');
+    if (v_res_dup->>'already_accepted')::boolean is not true
+       or v_res_dup->>'scheduled_class_id' <> v_class_id then
+        raise exception 'FAIL: Repeat accept_schedule_invite was not idempotent: %', v_res_dup;
+    end if;
+    select count(*) into v_count from public.scheduled_classes where source_invite_message_id = 'test_sched_inv_ab';
+    if v_count <> 1 then
+        raise exception 'FAIL: Expected 1 scheduled_classes row for invite, got %', v_count;
+    end if;
+
+    -- Bob cannot delete class created by Alice's invite
+    delete from public.scheduled_classes where id = v_class_id;
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Partner Bob deleted Alice-owned scheduled class';
+    end if;
+
+    -- Charlie cannot read, reschedule, or cancel the shared class
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    select count(*) into v_count from public.scheduled_classes where id = v_class_id;
+    if v_count <> 0 then
+        raise exception 'FAIL: Charlie read A-B scheduled class';
+    end if;
+    begin
+        perform public.request_reschedule_class(
+            v_class_id,
+            to_char(current_date + 6, 'FMMonth'),
+            extract(day from current_date + 6)::int,
+            extract(year from current_date + 6)::int,
+            '7:00 - 8:00 pm',
+            'Unauthorized'
+        );
+        raise exception 'FAIL: Charlie rescheduled A-B class';
+    exception when others then
+        raise notice 'PASS: Third-party reschedule blocked (%)', sqlerrm;
+    end;
+    begin
+        perform public.cancel_scheduled_class(v_class_id);
+        raise exception 'FAIL: Charlie cancelled A-B class';
+    exception when others then
+        raise notice 'PASS: Third-party cancel blocked (%)', sqlerrm;
+    end;
+
+    -- Alice reads shared class & creates a private solo class invisible to Bob/Charlie
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    select count(*) into v_count from public.scheduled_classes where id = v_class_id;
+    if v_count <> 1 then
+        raise exception 'FAIL: Alice could not read shared class created from her invite';
+    end if;
+    insert into public.scheduled_classes (id, user_id, month_name, day_of_month, year, timing_label, topic)
+    values (
+        'test_solo_cls_a', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        to_char(current_date + 5, 'FMMonth'), extract(day from current_date + 5)::int,
+        extract(year from current_date + 5)::int, '4:00 - 5:00 pm', 'Solo Practice'
+    );
+    insert into public.scheduled_classes (id, user_id, month_name, day_of_month, year, timing_label, topic)
+    values (
+        'test_cancel_cls_a', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        to_char(current_date + 7, 'FMMonth'), extract(day from current_date + 7)::int,
+        extract(year from current_date + 7)::int, '3:00 - 4:00 pm', 'Cancelled Practice'
+    );
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select count(*) into v_count from public.scheduled_classes where id = 'test_solo_cls_a';
+    if v_count <> 0 then
+        raise exception 'FAIL: Bob read Alice private solo scheduled class';
+    end if;
+
+    raise notice 'PASS: Two-user schedule invite acceptance, idempotency, and class RLS verified';
+end $$;
+
+-- 18. Verify class completion happens exactly once with mutual peer confirmation (#42)
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_alice_bal_before int;
+    v_bob_bal_before int;
+    v_res jsonb;
+    v_peer_class_id text := 'sched_inv_test_sched_inv_ab';
+    v_count int;
+begin
+    -- Solo class completes once; second call is duplicate with no extra credit
+    select greatest(0, coalesce(sum(amount), 0))::int into v_alice_bal_before
+    from public.credit_ledger where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+    v_res := public.confirm_class_completion('test_solo_cls_a', 5, array['Clear'], 'Great!');
+    if (v_res->>'applied')::boolean is not true
+       or (v_res->>'duplicate')::boolean is not false
+       or (v_res->>'amount_added')::int <> 1
+       or v_res->>'class_status' <> 'completed'
+       or (v_res->>'balance')::int <> v_alice_bal_before + 1 then
+        raise exception 'FAIL: Unexpected solo first completion result: %', v_res;
+    end if;
+
+    v_res := public.confirm_class_completion('test_solo_cls_a', 5, array['Clear'], 'Double tap');
+    if (v_res->>'applied')::boolean is not false
+       or (v_res->>'duplicate')::boolean is not true
+       or (v_res->>'amount_added')::int <> 0
+       or (v_res->>'balance')::int <> v_alice_bal_before + 1 then
+        raise exception 'FAIL: Solo second completion double-credited: %', v_res;
+    end if;
+
+    -- Cancelled class cannot be completed
+    perform public.cancel_scheduled_class('test_cancel_cls_a');
+    begin
+        perform public.confirm_class_completion('test_cancel_cls_a', 5, array[]::text[], '');
+        raise exception 'FAIL: Cancelled class completion allowed';
+    exception when others then
+        raise notice 'PASS: Cancelled class completion blocked (%)', sqlerrm;
+    end;
+
+    -- Peer class requires BOTH Alice and Bob; credits each user exactly once
+    v_alice_bal_before := v_alice_bal_before + 1;
+    v_res := public.confirm_class_completion(v_peer_class_id, 5, array['Helpful'], 'Awesome swap');
+    if (v_res->>'applied')::boolean is not false
+       or (v_res->>'awaiting_partner_confirmation')::boolean is not true
+       or v_res->>'class_status' <> 'scheduled'
+       or (v_res->>'balance')::int <> v_alice_bal_before then
+        raise exception 'FAIL: First peer confirm should await partner: %', v_res;
+    end if;
+
+    -- Alice double-tap before Bob confirms stays awaiting_partner with duplicate=true and 0 credit
+    v_res := public.confirm_class_completion(v_peer_class_id, 5, array['Helpful'], 'Again');
+    if (v_res->>'duplicate')::boolean is not true
+       or (v_res->>'awaiting_partner_confirmation')::boolean is not true
+       or (v_res->>'amount_added')::int <> 0 then
+        raise exception 'FAIL: Duplicate first-side peer confirm misbehaved: %', v_res;
+    end if;
+
+    -- Charlie cannot confirm Alice & Bob's class
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    begin
+        perform public.confirm_class_completion(v_peer_class_id, 5, array[]::text[], 'Spoof');
+        raise exception 'FAIL: Charlie confirmed A-B peer class';
+    exception when others then
+        raise notice 'PASS: Third-party confirm_class_completion blocked (%)', sqlerrm;
+    end;
+
+    -- Bob confirms -> class completes and BOTH Alice and Bob receive +1 credit exactly once
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select greatest(0, coalesce(sum(amount), 0))::int into v_bob_bal_before
+    from public.credit_ledger where user_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+    v_res := public.confirm_class_completion(v_peer_class_id, 5, array['Patient'], 'Learned a lot');
+    if (v_res->>'applied')::boolean is not true
+       or (v_res->>'duplicate')::boolean is not false
+       or (v_res->>'amount_added')::int <> 1
+       or (v_res->>'awaiting_partner_confirmation')::boolean is not false
+       or v_res->>'class_status' <> 'completed'
+       or (v_res->>'balance')::int <> v_bob_bal_before + 1 then
+        raise exception 'FAIL: Second peer confirm failed: %', v_res;
+    end if;
+
+    -- Subsequent confirm by Bob is duplicate with 0 credit
+    v_res := public.confirm_class_completion(v_peer_class_id, 5, array[]::text[], 'Repeat');
+    if (v_res->>'duplicate')::boolean is not true or (v_res->>'amount_added')::int <> 0 then
+        raise exception 'FAIL: Repeat confirm by Bob double-credited: %', v_res;
+    end if;
+
+    -- Subsequent confirm by Alice is duplicate with exact balance v_alice_bal_before + 1
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    v_res := public.confirm_class_completion(v_peer_class_id, 5, array[]::text[], 'Repeat');
+    if (v_res->>'duplicate')::boolean is not true
+       or (v_res->>'amount_added')::int <> 0
+       or (v_res->>'balance')::int <> v_alice_bal_before + 1 then
+        raise exception 'FAIL: Repeat confirm by Alice gave wrong balance/credit: %', v_res;
+    end if;
+
+    select count(*) into v_count
+    from public.credit_ledger
+    where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and reference_id = v_peer_class_id;
+    if v_count <> 1 then
+        raise exception 'FAIL: Expected 1 peer completion credit row for Alice, got %', v_count;
+    end if;
+
+    raise notice 'PASS: Solo and mutual peer class completion mint credit strictly once';
+end $$;
+
+-- 19. Verify credit ledger forgery prevention, cross-user isolation, and weekly refill idempotency (#42)
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_count int;
+    v_bob_before int;
+    v_refill_1 jsonb;
+    v_refill_2 jsonb;
+    v_label text;
+begin
+    -- All restricted credit history labels blocked for direct client insert
+    foreach v_label in array array['Completed', 'Taught', 'Spent', 'Learned', 'Refill', 'Refilled', 'Refund', 'Refunded', 'Credit'] loop
+        begin
+            insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
+            values ('test_forged_' || lower(v_label), 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Forge', 'Hack', 'Now', v_label);
+            raise exception 'FAIL: Forged history_logs status % allowed', v_label;
+        exception when others then
+            if sqlerrm ilike 'FAIL:%' then raise; end if;
+        end;
+    end loop;
+
+    -- Direct writes to server-only credit tables blocked for authenticated users
+    begin
+        insert into public.credit_ledger (id, user_id, entry_type, amount, idempotency_key, reference_id, title)
+        values ('forge_led', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'STARTER', 100, 'forge:key', 'forge', 'Forge');
+        raise exception 'FAIL: Direct credit_ledger insert allowed';
+    exception when insufficient_privilege then
+        null;
+    end;
+    begin
+        insert into public.credit_refills (user_id, week_start, amount)
+        values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', current_date + 365, 5);
+        raise exception 'FAIL: Direct credit_refills insert allowed';
+    exception when insufficient_privilege then
+        null;
+    end;
+    begin
+        insert into public.class_completions (class_id, user_id, stars, idempotency_key)
+        values ('fake_cls', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 'fake:key');
+        raise exception 'FAIL: Direct class_completions insert allowed';
+    exception when insufficient_privilege then
+        null;
+    end;
+    begin
+        insert into public.workshop_registrations (workshop_id, user_id, status, join_count)
+        values ('test_ws_paid', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'JOINED', 1);
+        raise exception 'FAIL: Direct workshop_registrations insert allowed';
+    exception when insufficient_privilege then
+        null;
+    end;
+    begin
+        perform public.ensure_starter_credits_internal('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+        raise exception 'FAIL: Internal starter credits function callable by authenticated user';
+    exception when insufficient_privilege then
+        null;
+    end;
+
+    -- Direct update/delete on history_logs blocked
+    begin
+        update public.history_logs set status_label = 'Earned' where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: Direct history_logs update allowed';
+    exception when insufficient_privilege then
+        null;
+    end;
+    begin
+        delete from public.history_logs where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        raise exception 'FAIL: Direct history_logs delete allowed';
+    exception when insufficient_privilege then
+        null;
+    end;
+
+    -- Cross-user credit & history reads return 0 rows
+    select count(*) into v_count from public.credit_ledger where user_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    if v_count <> 0 then
+        raise exception 'FAIL: Alice read Bob credit_ledger rows';
+    end if;
+    select count(*) into v_count from public.credit_refills where user_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    if v_count <> 0 then
+        raise exception 'FAIL: Alice read Bob credit_refills rows';
+    end if;
+    select count(*) into v_count from public.history_logs where user_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    if v_count <> 0 then
+        raise exception 'FAIL: Alice read Bob history_logs rows';
+    end if;
+
+    -- Weekly refill idempotency on Bob (balance < 5 after section 13 drain)
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select greatest(0, coalesce(sum(amount), 0))::int into v_bob_before
+    from public.credit_ledger where user_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+    v_refill_1 := public.claim_weekly_credit_refill();
+    if (v_refill_1->>'duplicate')::boolean is not false
+       or (v_refill_1->>'amount_added')::int <> greatest(0, 5 - v_bob_before)
+       or (v_refill_1->>'balance')::int <> greatest(5, v_bob_before) then
+        raise exception 'FAIL: Unexpected first weekly refill result: % (before=%)', v_refill_1, v_bob_before;
+    end if;
+
+    v_refill_2 := public.claim_weekly_credit_refill();
+    if (v_refill_2->>'applied')::boolean is not false
+       or (v_refill_2->>'duplicate')::boolean is not true
+       or (v_refill_2->>'amount_added')::int <> 0
+       or (v_refill_2->>'balance')::int <> (v_refill_1->>'balance')::int then
+        raise exception 'FAIL: Repeat weekly refill double-credited: %', v_refill_2;
+    end if;
+
+    raise notice 'PASS: Credit ledger forgery, cross-user isolation, and weekly refill idempotency verified';
+end $$;
+
+-- 20. Verify admin access with a real Admin user and reports RLS (#42)
+reset role;
+insert into auth.users (id, email) values
+    ('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'admin.test@example.com')
+on conflict (id) do nothing;
+insert into public.user_roles (user_id, role) values
+    ('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'admin')
+on conflict (user_id, role) do nothing;
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_count int;
+    v_rows int;
+begin
+    -- User A submits a report against User B
+    insert into public.reports (id, reporter_id, reported_user_id, reported_name, reason, details)
+    values ('test_rpt_1', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Bob', 'Spam test', 'Synthetic test report');
+
+    -- Reporter (Alice) can see own report, cannot resolve/update it, and cannot see Admin role row
+    select count(*) into v_count from public.reports where id = 'test_rpt_1';
+    if v_count <> 1 then
+        raise exception 'FAIL: Reporter Alice could not read own report';
+    end if;
+    update public.reports set status = 'reviewed' where id = 'test_rpt_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Non-admin Alice updated report status';
+    end if;
+    select count(*) into v_count from public.user_roles where user_id = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+    if v_count <> 0 then
+        raise exception 'FAIL: Non-admin Alice read Admin user_roles row';
+    end if;
+
+    -- Reported user (Bob) and third user (Charlie) cannot read Alice's report
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select count(*) into v_count from public.reports where id = 'test_rpt_1';
+    if v_count <> 0 then
+        raise exception 'FAIL: Reported user Bob read Alice report';
+    end if;
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    select count(*) into v_count from public.reports where id = 'test_rpt_1';
+    if v_count <> 0 then
+        raise exception 'FAIL: Third user Charlie read Alice report';
+    end if;
+
+    -- Real Admin user sees is_current_user_admin() = true, reads all reports, and updates status to reviewed
+    perform set_config('request.jwt.claims', '{"sub":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee","role":"authenticated"}', true);
+    if not public.is_current_user_admin() then
+        raise exception 'FAIL: Real Admin user reported as non-admin';
+    end if;
+    select count(*) into v_count from public.reports where id = 'test_rpt_1';
+    if v_count <> 1 then
+        raise exception 'FAIL: Admin could not read submitted report';
+    end if;
+    update public.reports set status = 'reviewed', resolution_note = 'Handled in test' where id = 'test_rpt_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 1 then
+        raise exception 'FAIL: Admin could not update report status';
+    end if;
+
+    raise notice 'PASS: Admin role verification and reports RLS verified across User A, B, C, and Admin';
+end $$;
+
+-- 21. Verify mentor contact privacy via mentors/mentors_public and get_mentor_contact() RPC (#42)
+reset role;
+insert into public.swap_requests (
+    id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name, status
+)
+values
+    ('test_mc_pending', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', null, 'james_smith', 'Alice', 'James Smith', 'PENDING'),
+    ('test_mc_declined', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', null, 'robbie_harrison', 'Alice', 'Robbie Harrison', 'DECLINED'),
+    ('test_mc_collude', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'james_smith', 'Bob', 'Alice', 'ACCEPTED')
+on conflict (id) do nothing;
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_count int;
+begin
+    -- Public mentors table and view must not expose phone or email columns
+    select count(*) into v_count
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name in ('mentors', 'mentors_public')
+      and column_name in ('phone', 'email');
+    if v_count <> 0 then
+        raise exception 'FAIL: Public mentors schema exposes phone/email columns (% found)', v_count;
+    end if;
+
+    -- No accepted catalog swap -> 0 rows (PENDING, DECLINED, and colluding peer swap all blocked!)
+    select count(*) into v_count from public.get_mentor_contact('james_smith');
+    if v_count <> 0 then
+        raise exception 'FAIL: PENDING/colluding swap unlocked james_smith contact';
+    end if;
+    select count(*) into v_count from public.get_mentor_contact('robbie_harrison');
+    if v_count <> 0 then
+        raise exception 'FAIL: DECLINED swap unlocked robbie_harrison contact';
+    end if;
+    select count(*) into v_count from public.get_mentor_contact('elvin_bond');
+    if v_count <> 0 then
+        raise exception 'FAIL: No-swap caller read elvin_bond contact';
+    end if;
+
+    -- Alice cannot self-accept her own catalog mentor swap
+    update public.swap_requests set status = 'ACCEPTED' where id = 'test_mc_pending';
+    select count(*) into v_count from public.get_mentor_contact('james_smith');
+    if v_count <> 0 then
+        raise exception 'FAIL: Alice self-accepted catalog mentor swap and read contact';
+    end if;
+end $$;
+
+reset role;
+set local "request.jwt.claims" = '';
+-- Backend/service role accepts Alice's catalog swap with james_smith (recipient_id IS NULL)
+update public.swap_requests set status = 'ACCEPTED' where id = 'test_mc_pending';
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_count int;
+begin
+    -- Alice with ACCEPTED catalog swap receives contact via RPC
+    select count(*) into v_count from public.get_mentor_contact('james_smith');
+    if v_count <> 1 then
+        raise exception 'FAIL: Alice with ACCEPTED swap could not fetch james_smith contact (got %)', v_count;
+    end if;
+
+    -- Bob (no accepted swap with james_smith) and Charlie still receive 0 rows
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select count(*) into v_count from public.get_mentor_contact('james_smith');
+    if v_count <> 0 then
+        raise exception 'FAIL: Bob without accepted catalog swap read james_smith contact';
+    end if;
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    select count(*) into v_count from public.get_mentor_contact('james_smith');
+    if v_count <> 0 then
+        raise exception 'FAIL: Charlie without accepted swap read james_smith contact';
+    end if;
+
+    raise notice 'PASS: Mentor contact privacy enforced across no-swap, pending, declined, colluding, and accepted swaps';
+end $$;
+
+-- 22. Verify anon role is blocked from private data & authenticated RPCs while reading public catalog (#42)
+set local role anon;
+set local "request.jwt.claims" = '{"role":"anon"}';
+do $$
+declare
+    v_count int;
+begin
+    -- Public catalog reads succeed for anon
+    select count(*) into v_count from public.mentors;
+    if v_count = 0 then raise exception 'FAIL: anon could not read public.mentors'; end if;
+    select count(*) into v_count from public.mentors_public;
+    if v_count = 0 then raise exception 'FAIL: anon could not read public.mentors_public'; end if;
+    select count(*) into v_count from public.courses;
+    if v_count = 0 then raise exception 'FAIL: anon could not read public.courses'; end if;
+    select count(*) into v_count from public.communities;
+    if v_count = 0 then raise exception 'FAIL: anon could not read public.communities'; end if;
+    select count(*) into v_count from public.workshops;
+    if v_count = 0 then raise exception 'FAIL: anon could not read public.workshops'; end if;
+    select count(*) into v_count from public.skills;
+    if v_count = 0 then raise exception 'FAIL: anon could not read public.skills'; end if;
+    perform count(*) from public.articles;
+
+    -- Explicitly revoked private tables raise permission denied for anon
+    begin perform 1 from public.mentor_contacts limit 1; raise exception 'FAIL: anon read mentor_contacts'; exception when insufficient_privilege then null; end;
+    begin perform 1 from public.user_roles limit 1; raise exception 'FAIL: anon read user_roles'; exception when insufficient_privilege then null; end;
+    begin perform 1 from public.credit_ledger limit 1; raise exception 'FAIL: anon read credit_ledger'; exception when insufficient_privilege then null; end;
+    begin perform 1 from public.credit_refills limit 1; raise exception 'FAIL: anon read credit_refills'; exception when insufficient_privilege then null; end;
+    begin perform 1 from public.class_completions limit 1; raise exception 'FAIL: anon read class_completions'; exception when insufficient_privilege then null; end;
+    begin perform 1 from public.workshop_registrations limit 1; raise exception 'FAIL: anon read workshop_registrations'; exception when insufficient_privilege then null; end;
+
+    -- RLS-protected private tables expose 0 rows to anon
+    select count(*) into v_count from public.profiles;
+    if v_count <> 0 then raise exception 'FAIL: anon read % profiles', v_count; end if;
+    select count(*) into v_count from public.swap_requests;
+    if v_count <> 0 then raise exception 'FAIL: anon read % swap_requests', v_count; end if;
+    select count(*) into v_count from public.chat_threads;
+    if v_count <> 0 then raise exception 'FAIL: anon read % chat_threads', v_count; end if;
+    select count(*) into v_count from public.chat_messages;
+    if v_count <> 0 then raise exception 'FAIL: anon read % chat_messages', v_count; end if;
+    select count(*) into v_count from public.scheduled_classes;
+    if v_count <> 0 then raise exception 'FAIL: anon read % scheduled_classes', v_count; end if;
+    select count(*) into v_count from public.notifications;
+    if v_count <> 0 then raise exception 'FAIL: anon read % notifications', v_count; end if;
+    select count(*) into v_count from public.reports;
+    if v_count <> 0 then raise exception 'FAIL: anon read % reports', v_count; end if;
+    select count(*) into v_count from public.history_logs;
+    if v_count <> 0 then raise exception 'FAIL: anon read % history_logs', v_count; end if;
+
+    -- Authenticated RPCs are revoked from anon
+    begin perform public.search_members('', 10, 0); raise exception 'FAIL: anon executed search_members'; exception when insufficient_privilege then null; end;
+    begin perform public.is_current_user_admin(); raise exception 'FAIL: anon executed is_current_user_admin'; exception when insufficient_privilege then null; end;
+    begin perform public.get_current_user_roles(); raise exception 'FAIL: anon executed get_current_user_roles'; exception when insufficient_privilege then null; end;
+    begin perform public.get_mentor_contact('james_smith'); raise exception 'FAIL: anon executed get_mentor_contact'; exception when insufficient_privilege then null; end;
+    begin perform public.accept_schedule_invite('test_sched_inv_ab'); raise exception 'FAIL: anon executed accept_schedule_invite'; exception when insufficient_privilege then null; end;
+    begin perform public.confirm_class_completion('test_solo_cls_a', 5, array[]::text[], ''); raise exception 'FAIL: anon executed confirm_class_completion'; exception when insufficient_privilege then null; end;
+    begin perform public.cancel_scheduled_class('test_solo_cls_a'); raise exception 'FAIL: anon executed cancel_scheduled_class'; exception when insufficient_privilege then null; end;
+    begin perform public.claim_weekly_credit_refill(); raise exception 'FAIL: anon executed claim_weekly_credit_refill'; exception when insufficient_privilege then null; end;
+    begin perform public.join_workshop_credit('test_ws_free', 'Free Test Workshop', 'Host'); raise exception 'FAIL: anon executed join_workshop_credit'; exception when insufficient_privilege then null; end;
+    begin perform public.leave_workshop_credit('test_ws_free', 'Free Test Workshop'); raise exception 'FAIL: anon executed leave_workshop_credit'; exception when insufficient_privilege then null; end;
+    begin perform public.counter_propose_swap('test_swap_1', 'Mon 5 pm', null, 'Anon'); raise exception 'FAIL: anon executed counter_propose_swap'; exception when insufficient_privilege then null; end;
+    begin perform public.mark_all_notifications_read(); raise exception 'FAIL: anon executed mark_all_notifications_read'; exception when insufficient_privilege then null; end;
+    begin perform public.delete_my_account_data(); raise exception 'FAIL: anon executed delete_my_account_data'; exception when insufficient_privilege then null; end;
+
+    raise notice 'PASS: anon role restricted from private tables and authenticated RPCs while keeping public catalog readable';
 end $$;
 
 rollback;
