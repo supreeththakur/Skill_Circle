@@ -1,18 +1,93 @@
 import SwiftUI
 import UIKit
+import Security
 import UserNotifications
 import ComposeApp
+
+/// Stores sensitive auth session tokens in iOS Keychain instead of NSUserDefaults (#46).
+enum SkillCircleKeychain {
+    private static let service = "com.supreeththakur.skillcircle.auth"
+
+    static func save(key: String, value: String) {
+        guard let data = value.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key
+        ]
+        SecItemDelete(query as CFDictionary)
+        var attributes = query
+        attributes[kSecValueData as String] = data
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(attributes as CFDictionary, nil)
+    }
+
+    static func load(key: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func delete(key: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    static func bindBridge() {
+        AppleKeychainBridge.shared.onSave = { key, value in
+            save(key: key, value: value)
+        }
+        AppleKeychainBridge.shared.onLoad = { key in
+            load(key: key)
+        }
+        AppleKeychainBridge.shared.onDelete = { key in
+            delete(key: key)
+        }
+    }
+}
 
 final class SkillCircleAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        SkillCircleKeychain.bindBridge()
+
         let center = UNUserNotificationCenter.current()
         center.delegate = self
 
         AppleNotificationBridge.shared.onRequestPermission = {
-            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+            center.getNotificationSettings { settings in
+                guard settings.authorizationStatus == .notDetermined else { return }
+                center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                    if granted {
+                        DispatchQueue.main.async {
+                            application.registerForRemoteNotifications()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Register automatically if permission was already granted previously (#47).
+        center.getNotificationSettings { settings in
+            if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+                DispatchQueue.main.async {
+                    application.registerForRemoteNotifications()
+                }
+            }
         }
 
         AppleNotificationBridge.shared.onShowNotification = { id, title, body, threadId, swapTab in
@@ -34,6 +109,23 @@ final class SkillCircleAppDelegate: NSObject, UIApplicationDelegate, UNUserNotif
             }
             let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
             center.add(request, withCompletionHandler: nil)
+        }
+
+        AppleNotificationBridge.shared.onScheduleReminder = { id, title, body, triggerEpochMs in
+            let triggerDate = Date(timeIntervalSince1970: Double(truncating: triggerEpochMs) / 1000.0)
+            let interval = triggerDate.timeIntervalSinceNow
+            guard interval > 1 else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title.isEmpty ? "Upcoming class" : title
+            content.body = body
+            content.sound = .default
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+            let request = UNNotificationRequest(identifier: "reminder_\(id)", content: content, trigger: trigger)
+            center.add(request, withCompletionHandler: nil)
+        }
+
+        AppleNotificationBridge.shared.onCancelReminder = { id in
+            center.removePendingNotificationRequests(withIdentifiers: ["reminder_\(id)"])
         }
 
         AppleNotificationBridge.shared.onCancelThreadNotifications = { threadId in
@@ -72,6 +164,21 @@ final class SkillCircleAppDelegate: NSObject, UIApplicationDelegate, UNUserNotif
         return true
     }
 
+    func application(
+        _ application: UIApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        let hexToken = deviceToken.map { String(format: "%02x", $0) }.joined()
+        AppleNotificationBridge.shared.handleDeviceTokenFromSwift(hexToken: hexToken)
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFailToRegisterForRemoteNotificationsWithError error: Error
+    ) {
+        // Gracefully ignore APNs registration failure (e.g. simulator or denied permission).
+    }
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
@@ -108,9 +215,16 @@ struct SkillCircleApp: App {
     @UIApplicationDelegateAdaptor(SkillCircleAppDelegate.self) var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        SkillCircleKeychain.bindBridge()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .onOpenURL { url in
+                    AppleAuthLinkBridge.shared.handleOpenUrlFromSwift(rawUrl: url.absoluteString)
+                }
                 .onChange(of: scenePhase) { phase in
                     AppleNotificationBridge.shared.setForegroundFromSwift(foreground: phase == .active)
                 }

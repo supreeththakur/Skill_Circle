@@ -301,16 +301,28 @@ private fun WorkshopGlassCard(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
+                    val isFull = !workshop.joined && workshop.filledSeats >= workshop.totalSeats
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(if (workshop.joined) SkillCircleColors.Success else SkillCircleColors.Ink)
+                            .background(
+                                when {
+                                    workshop.joined -> SkillCircleColors.Success
+                                    isFull -> SkillCircleColors.Secondary
+                                    else -> SkillCircleColors.Ink
+                                }
+                            )
                             .clickable(onClick = onToggleJoin)
                             .padding(horizontal = 22.dp, vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (workshop.joined) "Joined" else "Join",
+                            text = when {
+                                workshop.joined -> "Joined"
+                                workshop.waitlisted -> "Waitlisted"
+                                isFull -> "Waitlist"
+                                else -> "Join"
+                            },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
@@ -629,6 +641,10 @@ private fun SwapRequestGlassCard(
             Triple("Accepted", SkillCircleColors.Success, Color.White)
         entry.status == SwapStatus.DECLINED ->
             Triple("Declined", Color.White.copy(alpha = 0.72f), SkillCircleColors.Secondary)
+        entry.status == SwapStatus.COUNTER_PROPOSED ->
+            Triple("Counter proposed", SkillCircleColors.Ink, Color.White)
+        entry.status == SwapStatus.EXPIRED ->
+            Triple("Expired", Color.White.copy(alpha = 0.72f), SkillCircleColors.Secondary)
         else ->
             Triple(
                 if (entry.status == SwapStatus.SEEN) "Seen" else "Pending",

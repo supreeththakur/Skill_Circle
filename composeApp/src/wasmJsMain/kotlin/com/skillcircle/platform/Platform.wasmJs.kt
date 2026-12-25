@@ -261,3 +261,48 @@ actual fun bindNotificationCallbacks(
     onForegroundChanged: (Boolean) -> Unit,
     onOpenSwap: (String) -> Unit
 ) = Unit
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsOpenUrl(url: String): Unit = js("window.open(url, '_blank', 'noopener,noreferrer')")
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsCurrentMinutesOfDay(): Int = js("new Date().getHours() * 60 + new Date().getMinutes()")
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun jsTimezoneName(): String = js(
+    """(() => {
+        try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; }
+        catch (e) { return 'UTC'; }
+    })()"""
+)
+
+actual fun openExternalUrl(url: String): Boolean =
+    runCatching { jsOpenUrl(url); true }.getOrDefault(false)
+
+actual fun saveSecureToken(key: String, value: String) {
+    AppStorage.putString(key, value)
+}
+
+actual fun loadSecureToken(key: String): String? =
+    AppStorage.getString(key, "").takeIf { it.isNotBlank() }
+
+actual fun removeSecureToken(key: String) {
+    AppStorage.putString(key, "")
+}
+
+actual fun currentTimeMinutesOfDay(): Int = runCatching { jsCurrentMinutesOfDay() }.getOrDefault(0)
+
+actual fun currentTimezoneLabel(): String = runCatching { jsTimezoneName() }.getOrDefault("UTC")
+
+actual fun bindAuthDeepLinkCallback(onDeepLink: (String) -> Unit) = Unit
+
+actual fun consumePendingAuthDeepLink(): String? = null
+
+actual fun scheduleLocalClassReminder(
+    id: String,
+    title: String,
+    body: String,
+    triggerAtEpochMs: Long
+) = Unit
+
+actual fun cancelLocalClassReminder(id: String) = Unit

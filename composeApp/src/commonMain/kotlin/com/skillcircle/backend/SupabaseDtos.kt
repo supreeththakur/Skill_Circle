@@ -48,7 +48,10 @@ data class ProfileRow(
     @SerialName("swaps_count") val swapsCount: Int = 0,
     @SerialName("likes_count") val likesCount: Int = 0,
     val rating: Float = 0f,
-    val language: String = "English"
+    val language: String = "English",
+    @SerialName("preferred_swap_mode") val preferredSwapMode: String = "Both",
+    @SerialName("free_days") val freeDays: List<Int> = emptyList(),
+    @SerialName("contact_visibility") val contactVisibility: String = "accepted_swaps"
 )
 
 /**
@@ -76,7 +79,10 @@ data class ProfileUpdatePayload(
     val achievements: String = "",
     @SerialName("avatar_url") val avatarUrl: String = "",
     @SerialName("secondary_avatar_url") val secondaryAvatarUrl: String = "",
-    val language: String = "English"
+    val language: String = "English",
+    @SerialName("preferred_swap_mode") val preferredSwapMode: String = "Both",
+    @SerialName("free_days") val freeDays: List<Int> = emptyList(),
+    @SerialName("contact_visibility") val contactVisibility: String = "accepted_swaps"
 ) {
     companion object {
         fun fromProfileRow(row: ProfileRow): ProfileUpdatePayload = ProfileUpdatePayload(
@@ -98,7 +104,10 @@ data class ProfileUpdatePayload(
             achievements = row.achievements,
             avatarUrl = row.avatarUrl,
             secondaryAvatarUrl = row.secondaryAvatarUrl,
-            language = row.language
+            language = row.language,
+            preferredSwapMode = row.preferredSwapMode,
+            freeDays = row.freeDays,
+            contactVisibility = row.contactVisibility
         )
     }
 }
@@ -230,6 +239,11 @@ data class SwapRequestRow(
     @SerialName("proposed_time") val proposedTime: String = "",
     val mode: String = "",
     val message: String = "",
+    @SerialName("proposed_start_at") val proposedStartAt: String? = null,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("counter_proposed_time") val counterProposedTime: String? = null,
+    @SerialName("counter_proposed_start_at") val counterProposedStartAt: String? = null,
+    @SerialName("counter_message") val counterMessage: String = "",
     @SerialName("is_sent_by_me") val isSentByMe: Boolean = true,
     val status: String = "PENDING",
     val note: String = "Skill swap request",
@@ -303,7 +317,9 @@ data class ScheduledClassRow(
     val status: String = "scheduled",
     @SerialName("completed_at") val completedAt: String? = null,
     @SerialName("source_invite_message_id") val sourceInviteMessageId: String? = null,
-    @SerialName("class_date") val classDate: String? = null
+    @SerialName("class_date") val classDate: String? = null,
+    @SerialName("reschedule_reason") val rescheduleReason: String = "",
+    @SerialName("cancel_reason") val cancelReason: String = ""
 )
 
 @Serializable

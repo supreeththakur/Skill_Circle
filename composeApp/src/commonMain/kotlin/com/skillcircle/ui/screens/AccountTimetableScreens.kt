@@ -56,7 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
+import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.PastClassPolicy
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapStatus
@@ -896,36 +898,9 @@ fun NotificationsScreen(
     store: SkillCircleStore,
     modifier: Modifier = Modifier
 ) {
-    val combinedNotifications = remember(store.notifications.toList(), store.swaps.toList()) {
-        if (store.notifications.isNotEmpty()) {
-            store.notifications.toList()
-        } else {
-            val swapNotifs = store.swaps.take(2).mapIndexed { i, swap ->
-                val m = store.getMentor(swap.mentorId)
-                val partnerName = swap.partnerDisplayName(m?.name)
-                UiNotification(
-                    id = "auto_${swap.id}",
-                    title = when {
-                        swap.status == SwapStatus.ACCEPTED -> "$partnerName accepted your request"
-                        swap.isSentByMe -> "Swap request sent to $partnerName"
-                        else -> "New swap request from $partnerName"
-                    },
-                    subtitle = m?.role ?: swap.note.substringBefore("|"),
-                    timeLabel = if (i == 0) "2 min" else "1 hr",
-                    isToday = true,
-                    unread = !swap.isSentByMe && (swap.status == SwapStatus.PENDING || swap.status == SwapStatus.SEEN),
-                    kind = if (swap.status == SwapStatus.ACCEPTED) "accept" else "swap",
-                    swapTab = if (swap.isSentByMe) SwapTab.SEND else SwapTab.RECEIVED
-                )
-            }
-            swapNotifs + listOf(
-                UiNotification("auto_class", "Class reminder", "Check upcoming classes in Timetable", "3 hr", isToday = true, unread = false, kind = "clock"),
-                UiNotification("auto_rate", "Community feedback", "Keep swapping to earn more hours", "Mon", isToday = false, unread = false, kind = "star"),
-                UiNotification("auto_ws", "New workshop near you", "Join workshops from the Community tab", "Sun", isToday = false, unread = false, kind = "community"),
-                UiNotification("auto_wallet", "Starter credits active", "${store.starterCredits} credits available in Wallet", "Fri", isToday = false, unread = false, kind = "wallet")
-            )
-        }
-    }
+    // Only show real persisted notifications from backend (#34, #70).
+    // Never generate fake notifications client-side.
+    val combinedNotifications = store.notifications.toList()
 
     val todayItems = combinedNotifications.filter { it.isToday }
     val earlierItems = combinedNotifications.filterNot { it.isToday }
@@ -939,54 +914,79 @@ fun NotificationsScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Today",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SkillCircleColors.Secondary
-                    )
-                    Text(
-                        text = "Mark all read",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = SkillCircleColors.Accent,
-                        modifier = Modifier.clickable { store.markAllNotificationsRead() }
-                    )
-                }
-            }
-
-            items(todayItems, key = { it.id }) { notif ->
-                NotificationGlassCard(
-                    item = notif,
-                    onClick = {
-                        when (notif.kind) {
-                            "message" -> {
-                                val targetThread = notif.threadId
-                                if (!targetThread.isNullOrBlank()) {
-                                    store.markThreadRead(targetThread)
-                                    store.navigate(AppRoute.ChatThread(targetThread))
-                                } else {
-                                    store.navigate(AppRoute.Messages)
-                                }
-                            }
-                            "swap", "accept" -> {
-                                val targetTab = notif.swapTab ?: SwapTab.RECEIVED
-                                store.onSwapTabViewed(targetTab)
-                                store.navigate(AppRoute.Swap(targetTab))
-                            }
-                            "clock" -> store.navigate(AppRoute.TimeTable)
-                            "community" -> store.navigate(AppRoute.Community())
-                            "wallet" -> store.navigate(AppRoute.Wallet)
-                            else -> Unit
+            if (combinedNotifications.isEmpty()) {
+                item {
+                    GlassCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "You're all caught up",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Ink
+                            )
+                            Text(
+                                text = "Swap updates, chat messages, and credit alerts will appear here.",
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary
+                            )
                         }
                     }
-                )
+                }
+            } else {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Recent",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Secondary
+                        )
+                        Text(
+                            text = "Mark all read",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Accent,
+                            modifier = Modifier.clickable { store.markAllNotificationsRead() }
+                        )
+                    }
+                }
+
+                items(todayItems, key = { it.id }) { notif ->
+                    NotificationGlassCard(
+                        item = notif,
+                        onClick = {
+                            store.markNotificationRead(notif.id)
+                            when (notif.kind) {
+                                "message" -> {
+                                    val targetThread = notif.threadId
+                                    if (!targetThread.isNullOrBlank()) {
+                                        store.markThreadRead(targetThread)
+                                        store.navigate(AppRoute.ChatThread(targetThread))
+                                    } else {
+                                        store.navigate(AppRoute.Messages)
+                                    }
+                                }
+                                "swap", "accept" -> {
+                                    val targetTab = notif.swapTab ?: SwapTab.RECEIVED
+                                    store.onSwapTabViewed(targetTab)
+                                    store.navigate(AppRoute.Swap(targetTab))
+                                }
+                                "clock" -> store.navigate(AppRoute.TimeTable)
+                                "community" -> store.navigate(AppRoute.Community())
+                                "wallet" -> store.navigate(AppRoute.Wallet)
+                                else -> Unit
+                            }
+                        }
+                    )
+                }
             }
 
             if (earlierItems.isNotEmpty()) {
@@ -1257,7 +1257,7 @@ fun AccountScreen(
                     modifier = Modifier.weight(1f)
                 )
                 AccountStatGlassCard(
-                    value = "4.8",
+                    value = if (store.profileRating > 0f) "${store.profileRating}" else "—",
                     label = "Rating",
                     onClick = { store.navigate(AppRoute.History) },
                     modifier = Modifier.weight(1f)
@@ -1303,9 +1303,15 @@ fun AccountScreen(
                     )
                     HorizontalDivider(color = SkillCircleColors.Hairline)
                     AccountMenuRow(
+                        label = "Account settings",
+                        icon = { SettingsSunIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.navigate(AppRoute.Settings) }
+                    )
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    AccountMenuRow(
                         label = "Privacy and safety",
                         icon = { ShieldCheckIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
-                        onClick = { store.showPolicyDialog = true }
+                        onClick = { store.openExternalLink(AppLinks.PRIVACY_POLICY_URL) }
                     )
                     HorizontalDivider(color = SkillCircleColors.Hairline)
                     AccountMenuRow(
@@ -1491,7 +1497,7 @@ fun AdminScreen(
                                 letterSpacing = (-0.6).sp
                             )
                             Text(
-                                text = "November 2026",
+                                text = currentLocalDate().formatMonthYearHeader(),
                                 fontSize = 14.sp,
                                 color = SkillCircleColors.Secondary
                             )
@@ -1510,9 +1516,9 @@ fun AdminScreen(
                                     contentPadding = PaddingValues(18.dp)
                                 ) {
                                     Column {
-                                        Text("1,240", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        Text("${store.mentors.size + store.directoryUsers.size}", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                         Spacer(Modifier.height(4.dp))
-                                        Text("Users", fontSize = 13.sp, color = Color.White.copy(alpha = 0.72f))
+                                        Text("Profiles", fontSize = 13.sp, color = Color.White.copy(alpha = 0.72f))
                                     }
                                 }
                                 GlassCard(
@@ -1521,9 +1527,9 @@ fun AdminScreen(
                                     contentPadding = PaddingValues(18.dp)
                                 ) {
                                     Column {
-                                        Text("86", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                        Text("${store.swaps.size}", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
                                         Spacer(Modifier.height(4.dp))
-                                        Text("Active today", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                        Text("Swaps loaded", fontSize = 13.sp, color = SkillCircleColors.Secondary)
                                     }
                                 }
                             }
@@ -1537,9 +1543,9 @@ fun AdminScreen(
                                     contentPadding = PaddingValues(18.dp)
                                 ) {
                                     Column {
-                                        Text("3,800", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                        Text("${store.scheduledClasses.size}", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
                                         Spacer(Modifier.height(4.dp))
-                                        Text("Hours swapped", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                        Text("Classes", fontSize = 13.sp, color = SkillCircleColors.Secondary)
                                     }
                                 }
                                 GlassCard(
@@ -2139,7 +2145,7 @@ fun PersonaliseCoachingScreen(
                             checked = onlineOnly,
                             onCheckedChange = {
                                 onlineOnly = it
-                                store.preferredSwapMode = if (it) "Online" else "Both"
+                                store.updatePreferredSwapMode(if (it) "Online" else "Both")
                             },
                             colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
                         )
@@ -2174,6 +2180,175 @@ fun PersonaliseCoachingScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+// ==================== ACCOUNT SETTINGS & PRIVACY (#55, #69) ====================
+
+@Composable
+fun SettingsScreen(
+    store: SkillCircleStore,
+    modifier: Modifier = Modifier
+) {
+    var newEmail by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        GlassTopBar(title = "Account settings", onBack = { store.navigateBack() })
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Profile Completeness (#64)
+            val comp = store.profileCompleteness
+            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Profile completeness: ${comp.completedSteps}/${comp.totalSteps}",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                    Text(
+                        text = if (comp.missingItems.isEmpty()) {
+                            "Your profile is complete and ready for matching."
+                        } else {
+                            "Missing: ${comp.missingItems.joinToString(", ")}"
+                        },
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                }
+            }
+
+            // Contact Visibility (#69)
+            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Contact visibility",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                    Text(
+                        text = "Choose who can see your phone and email.",
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                    ContactVisibility.entries.forEach { option ->
+                        val selected = store.contactVisibility == option
+                        GlassChip(
+                            label = option.label,
+                            selected = selected,
+                            onClick = { store.updateContactVisibility(option) }
+                        )
+                    }
+                }
+            }
+
+            // Change Email (#69)
+            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Change email", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                    GlassTextField(
+                        value = newEmail,
+                        onValueChange = { newEmail = it },
+                        placeholder = "New email address",
+                        height = 48.dp
+                    )
+                    SecondaryButton(
+                        text = "Update email",
+                        height = 44.dp,
+                        onClick = {
+                            store.changeAccountEmail(newEmail) { ok -> if (ok) newEmail = "" }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // Change Password (#69)
+            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Change password", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                    GlassTextField(
+                        value = newPassword,
+                        onValueChange = { newPassword = it },
+                        placeholder = "New password (8+ chars, letter & number)",
+                        isPassword = true,
+                        height = 48.dp
+                    )
+                    GlassTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it },
+                        placeholder = "Confirm new password",
+                        isPassword = true,
+                        height = 48.dp
+                    )
+                    SecondaryButton(
+                        text = "Update password",
+                        height = 44.dp,
+                        onClick = {
+                            if (newPassword != confirmPassword) {
+                                store.showToast("Passwords do not match.")
+                            } else {
+                                store.changeAccountPassword(newPassword) { ok ->
+                                    if (ok) {
+                                        newPassword = ""
+                                        confirmPassword = ""
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // Legal links (#55, #69)
+            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)) {
+                Column {
+                    AccountMenuRow(
+                        label = "Privacy policy",
+                        icon = { ShieldCheckIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.openExternalLink(AppLinks.PRIVACY_POLICY_URL) }
+                    )
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    AccountMenuRow(
+                        label = "Terms of service",
+                        icon = { HelpCircleIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.openExternalLink(AppLinks.TERMS_OF_SERVICE_URL) }
+                    )
+                }
+            }
+
+            // Delete account (#55, #69)
+            GlassCard(
+                cornerRadius = 22.dp,
+                contentPadding = PaddingValues(18.dp),
+                onClick = { store.showDeleteAccountConfirm = true }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Delete account",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Accent
+                    )
+                    Text(
+                        text = "Permanently remove your profile, swaps, chats, and saved data.",
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }

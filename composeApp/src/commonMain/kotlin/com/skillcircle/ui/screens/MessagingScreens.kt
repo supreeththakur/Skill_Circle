@@ -269,7 +269,6 @@ fun ChatThreadScreen(
     modifier: Modifier = Modifier
 ) {
     val thread: ChatThread? = store.threads.find { it.id == threadId }
-        ?: if (threadId == "thread_teams_sc") store.threads.firstOrNull() else null
     if (thread == null) {
         Column(modifier = modifier.fillMaxSize()) {
             Row(
@@ -286,8 +285,11 @@ fun ChatThreadScreen(
                 Spacer(Modifier.width(12.dp))
                 Text("Chats", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
             }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Loading chat...", color = SkillCircleColors.Secondary, fontSize = 15.sp)
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Conversation not found", color = SkillCircleColors.Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("This chat thread is unavailable or has been removed.", color = SkillCircleColors.Secondary, fontSize = 14.sp)
+                }
             }
         }
         return
@@ -371,7 +373,9 @@ fun ChatThreadScreen(
                         )
                     }
                 }
-                GlassIconButton(onClick = { store.activeCallThreadName = thread.title }) {
+                GlassIconButton(onClick = {
+                    store.showToast("In-app voice calls aren't available yet. Share a meeting link in chat.")
+                }) {
                     VideoCamIcon(tint = SkillCircleColors.Ink, size = 19.dp)
                 }
                 Spacer(Modifier.width(8.dp))
@@ -558,9 +562,11 @@ fun ChatThreadScreen(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                PaperclipIcon(
-                    tint = SkillCircleColors.Secondary,
-                    size = 18.dp,
+                Text(
+                    text = "Invite",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkillCircleColors.Accent,
                     modifier = Modifier.clickable {
                         store.sendScheduleInviteMessage(thread.id)
                     }

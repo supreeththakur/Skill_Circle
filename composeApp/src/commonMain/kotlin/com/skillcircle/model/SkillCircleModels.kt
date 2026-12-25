@@ -20,7 +20,9 @@ enum class SwapStatus(val label: String) {
     PENDING("Pending"),
     SEEN("Seen"),
     ACCEPTED("Accepted"),
-    DECLINED("Declined")
+    DECLINED("Declined"),
+    COUNTER_PROPOSED("Counter proposed"),
+    EXPIRED("Expired")
 }
 
 sealed interface AppRoute {
@@ -51,6 +53,7 @@ sealed interface AppRoute {
     data object Portfolio : AppRoute
     data object PersonaliseCoaching : AppRoute
     data object Bookmarks : AppRoute
+    data object Settings : AppRoute
 }
 
 fun resolveBottomTabRoute(tab: BottomTab): AppRoute = when (tab) {
@@ -184,7 +187,12 @@ data class Mentor(
     val description: String,
     val achievements: List<String>,
     val categoryTags: List<String>,
-    val username: String = ""
+    val username: String = "",
+    val language: String = "English",
+    val preferredMode: String = "Both",
+    val freeDays: List<Int> = emptyList(),
+    val teachSkills: List<String> = emptyList(),
+    val wantSkills: List<String> = emptyList()
 ) {
     val effectiveUsername: String
         get() = normalizeUsername(username)
@@ -239,6 +247,11 @@ data class SwapEntry(
     val proposedTime: String = "",
     val mode: String = "",
     val message: String = "",
+    val proposedStartAt: String? = null,
+    val expiresAt: String? = null,
+    val counterProposedTime: String? = null,
+    val counterProposedStartAt: String? = null,
+    val counterMessage: String = "",
     val createdAt: String? = null,
     val updatedAt: String? = null
 ) {
@@ -305,14 +318,18 @@ data class ChatThread(
 
 enum class ScheduledClassStatus(val wireValue: String) {
     SCHEDULED("scheduled"),
+    RESCHEDULED("rescheduled"),
     COMPLETED("completed"),
-    CANCELLED("cancelled");
+    CANCELLED("cancelled"),
+    NO_SHOW("no_show");
 
     companion object {
         fun fromWire(raw: String?): ScheduledClassStatus =
             when (raw?.trim()?.lowercase()) {
+                "rescheduled" -> RESCHEDULED
                 "completed" -> COMPLETED
                 "cancelled", "canceled" -> CANCELLED
+                "no_show", "no-show", "noshow" -> NO_SHOW
                 else -> SCHEDULED
             }
     }
@@ -334,7 +351,9 @@ data class ScheduledClass(
     val sourceInviteMessageId: String? = null,
     val status: ScheduledClassStatus = ScheduledClassStatus.SCHEDULED,
     val completedAt: String? = null,
-    val classDate: String? = null
+    val classDate: String? = null,
+    val rescheduleReason: String = "",
+    val cancelReason: String = ""
 )
 
 data class HistoryItem(
@@ -397,7 +416,9 @@ data class UiNotification(
     val unread: Boolean,
     val kind: String, // "swap", "accept", "clock", "star", "community", "wallet", "message"
     val threadId: String? = null,
-    val swapTab: SwapTab? = null
+    val swapTab: SwapTab? = null,
+    val relatedId: String? = null,
+    val createdAt: String? = null
 )
 
 data class WorkshopItem(
@@ -409,7 +430,11 @@ data class WorkshopItem(
     val filledSeats: Int,
     val totalSeats: Int,
     val toneIndex: Int = 0,
-    val joined: Boolean = false
+    val joined: Boolean = false,
+    val waitlisted: Boolean = false,
+    val creditCost: Int = 1,
+    val hostId: String? = null,
+    val communityId: String? = null
 )
 
 const val ROLE_USER = "user"
@@ -1037,7 +1062,8 @@ fun resolveScheduledClassStatus(rawStatus: String?, completedAt: String?): Sched
     }
 
 fun isActiveScheduledClass(cls: ScheduledClass): Boolean =
-    cls.status == ScheduledClassStatus.SCHEDULED && cls.completedAt.isNullOrBlank()
+    (cls.status == ScheduledClassStatus.SCHEDULED || cls.status == ScheduledClassStatus.RESCHEDULED) &&
+        cls.completedAt.isNullOrBlank()
 
 fun extractCreditedClassIds(ledgerEntries: List<CreditLedgerEntry>): Set<String> =
     ledgerEntries

@@ -24,7 +24,26 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Supabase email confirmation & password reset return links (#44) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="skillcircle"
+                    android:host="auth"
+                    android:pathPrefix="/callback" />
+            </intent-filter>
         </activity>
+
+        <!-- Local class reminder alarm receiver (#71) -->
+        <receiver
+            android:name=".ClassReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.skillcircle.app.CLASS_REMINDER" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

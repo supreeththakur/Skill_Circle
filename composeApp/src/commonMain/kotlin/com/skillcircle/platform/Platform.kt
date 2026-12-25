@@ -76,3 +76,28 @@ expect fun bindNotificationCallbacks(
     onForegroundChanged: (Boolean) -> Unit,
     onOpenSwap: (String) -> Unit = {}
 )
+
+expect fun openExternalUrl(url: String): Boolean
+
+expect fun saveSecureToken(key: String, value: String)
+
+expect fun loadSecureToken(key: String): String?
+
+expect fun removeSecureToken(key: String)
+
+expect fun currentTimeMinutesOfDay(): Int
+
+expect fun currentTimezoneLabel(): String
+
+expect fun bindAuthDeepLinkCallback(onDeepLink: (String) -> Unit)
+
+expect fun consumePendingAuthDeepLink(): String?
+
+expect fun scheduleLocalClassReminder(
+    id: String,
+    title: String,
+    body: String,
+    triggerAtEpochMs: Long
+)
+
+expect fun cancelLocalClassReminder(id: String)

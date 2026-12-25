@@ -53,15 +53,20 @@ import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.Course
 import com.skillcircle.model.ExploreArticle
+import com.skillcircle.model.ExploreSortOption
+import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
 import com.skillcircle.model.Mentor
+import com.skillcircle.model.ReciprocalMatchResult
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapRequestGuard
+import com.skillcircle.model.WEEKDAY_SHORT_NAMES_MON_FIRST
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.resolveScheduledClassDate
 import com.skillcircle.model.selectNextUpcomingClass
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.swapRequestGuardMessage
 import com.skillcircle.platform.currentLocalDate
+import com.skillcircle.platform.currentTimezoneLabel
 import com.skillcircle.backend.BackendStatus
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -94,13 +99,6 @@ import com.skillcircle.ui.icons.SwapArrowsIcon
 import com.skillcircle.ui.icons.UsersGroupIcon
 import com.skillcircle.ui.icons.VideoCamIcon
 import org.jetbrains.compose.resources.painterResource
-
-private fun distanceLabel(index: Int): String {
-    val kmTenths = 12 + (index % 5) * 9
-    return "${kmTenths / 10}.${kmTenths % 10} km"
-}
-
-private fun matchPercent(index: Int): Int = (96 - index * 3).coerceIn(82, 98)
 
 private fun levelForMentor(mentor: Mentor): String = when {
     mentor.experienceYears >= 8 -> "Advanced"
@@ -485,16 +483,30 @@ fun HomeScreen(
                         }
                     }
                 } else {
+                    val rankedMentors = remember(
+                        store.mentors.toList(),
+                        store.blockedUserIds.toList(),
+                        store.userProfile.skillOwned,
+                        store.userProfile.achievements,
+                        store.selectedLanguage,
+                        store.preferredSwapMode,
+                        store.freeDays.toList()
+                    ) {
+                        store.mentors
+                            .filterNot { store.isUserBlocked(it.id) }
+                            .map { it to store.computeMatchFor(it) }
+                            .sortedByDescending { it.second.score }
+                            .take(6)
+                    }
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(store.mentors.take(6), key = { _, mentor -> mentor.id }) { index, mentor ->
+                        itemsIndexed(rankedMentors, key = { _, pair -> pair.first.id }) { _, (mentor, match) ->
                             BestMatchGlassCard(
                                 mentor = mentor,
-                                matchPct = matchPercent(index),
-                                distance = distanceLabel(index),
+                                match = match,
                                 onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) }
                             )
                         }
@@ -573,13 +585,9 @@ fun HomeScreen(
 @Composable
 private fun BestMatchGlassCard(
     mentor: Mentor,
-    matchPct: Int,
-    distance: String,
+    match: ReciprocalMatchResult,
     onClick: () -> Unit
 ) {
-    val wantsLabel = mentor.categoryTags.lastOrNull()?.takeIf {
-        !it.equals(mentor.role, ignoreCase = true)
-    } ?: "Design"
     GlassCard(
         modifier = Modifier.width(214.dp),
         cornerRadius = 24.dp,
@@ -597,19 +605,21 @@ private fun BestMatchGlassCard(
                     size = 44.dp,
                     toneSeed = mentor.id
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(SkillCircleColors.Ink)
-                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "$matchPct%",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
+                if (match.score > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(SkillCircleColors.Ink)
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${match.score}%",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -623,34 +633,38 @@ private fun BestMatchGlassCard(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Teaches ${mentor.role}",
+                text = match.reason,
                 fontSize = 13.sp,
                 color = SkillCircleColors.Secondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "Wants $wantsLabel",
-                fontSize = 13.sp,
-                color = SkillCircleColors.Secondary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StarRatingRow(
-                    rating = mentor.rating,
-                    starSize = 14.dp
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "${mentor.rating} · $distance",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SkillCircleColors.Secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (mentor.rating > 0f) {
+                    StarRatingRow(
+                        rating = mentor.rating,
+                        starSize = 14.dp
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "${mentor.rating} · ${levelForMentor(mentor)}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        text = "No reviews yet · ${levelForMentor(mentor)}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -740,15 +754,21 @@ fun SearchExploreScreen(
         selectedCategory,
         store.mentors.toList(),
         store.directoryUsers.toList(),
+        store.blockedUserIds.toList(),
         store.minExperienceFilter,
         store.minRatingFilter,
+        store.exploreFilter,
         store.currentUserId,
-        store.userProfile.username
+        store.userProfile.username,
+        store.userProfile.skillOwned,
+        store.userProfile.achievements
     ) {
         val qRaw = query.trim()
         val qClean = qRaw.removePrefix("@")
-        val combined = (store.directoryUsers.toList() + store.mentors.toList()).distinctBy { it.id }
-        combined.filter { m ->
+        val combined = (store.directoryUsers.toList() + store.mentors.toList())
+            .distinctBy { it.id }
+            .filterNot { store.isUserBlocked(it.id) }
+        val filtered = combined.filter { m ->
             if (!shouldDisplayMemberInExplore(
                     memberId = m.id,
                     memberUsername = m.effectiveUsername,
@@ -775,9 +795,19 @@ fun SearchExploreScreen(
                 m.role.contains(qClean, ignoreCase = true) ||
                 m.description.contains(qClean, ignoreCase = true) ||
                 m.categoryTags.any { it.contains(qClean, ignoreCase = true) }
+            val modeOk = store.exploreFilter.mode == "All" ||
+                m.preferredMode.equals("Both", ignoreCase = true) ||
+                m.preferredMode.equals(store.exploreFilter.mode, ignoreCase = true)
             val filterOk = explicitHandleSearch ||
-                (m.experienceYears >= store.minExperienceFilter && m.rating >= store.minRatingFilter)
+                (m.experienceYears >= store.minExperienceFilter &&
+                    m.rating >= store.minRatingFilter &&
+                    modeOk)
             catOk && queryOk && filterOk
+        }
+        when (store.exploreFilter.sortBy) {
+            ExploreSortOption.BEST_MATCH -> filtered.sortedByDescending { store.computeMatchFor(it).score }
+            ExploreSortOption.HIGHEST_RATED -> filtered.sortedByDescending { it.rating }
+            ExploreSortOption.MOST_EXPERIENCED -> filtered.sortedByDescending { it.experienceYears }
         }
     }
 
@@ -825,14 +855,6 @@ fun SearchExploreScreen(
                         Box(modifier = Modifier.clickable { query = "" }) {
                             CloseXIcon(tint = SkillCircleColors.Secondary, size = 18.dp)
                         }
-                    } else {
-                        Box(modifier = Modifier.clickable {
-                            val nextSample = SeedData.quickLearnChips.firstOrNull() ?: "Guitar"
-                            query = nextSample
-                            store.showToast("Searching \"$nextSample\"")
-                        }) {
-                            MicIcon(tint = SkillCircleColors.Secondary, size = 19.dp)
-                        }
                     }
                 }
             )
@@ -871,11 +893,11 @@ fun SearchExploreScreen(
             }
         }
 
-        // Caption count
+        // Caption count (honest wording — no fake "near you" claim #62)
         item {
             val subject = if (selectedCategory == "All") "skills" else selectedCategory
             Text(
-                text = "${filteredMentors.size} ${if (filteredMentors.size == 1) "person teaches" else "people teach"} $subject near you",
+                text = "${filteredMentors.size} ${if (filteredMentors.size == 1) "member teaches" else "members teach"} $subject",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 color = SkillCircleColors.Secondary,
@@ -911,6 +933,11 @@ fun SearchExploreScreen(
                                 modifier = Modifier.width(150.dp)
                             )
                         } else {
+                            Text(
+                                text = "Try removing a filter or searching another skill.",
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary
+                            )
                             SecondaryButton(
                                 text = "Reset filters",
                                 height = 42.dp,
@@ -919,6 +946,14 @@ fun SearchExploreScreen(
                                     selectedCategory = "All"
                                     store.minExperienceFilter = 0
                                     store.minRatingFilter = 0f
+                                    store.exploreFilter = store.exploreFilter.copy(
+                                        minExperience = 0,
+                                        minRating = 0f,
+                                        mode = "All",
+                                        level = "All",
+                                        language = "All",
+                                        availabilityDay = null
+                                    )
                                 },
                                 modifier = Modifier.width(150.dp)
                             )
@@ -927,10 +962,12 @@ fun SearchExploreScreen(
                 }
             }
         } else {
-            itemsIndexed(filteredMentors, key = { _, mentor -> mentor.id }) { index, mentor ->
+            itemsIndexed(filteredMentors, key = { _, mentor -> mentor.id }) { _, mentor ->
+                val match = store.computeMatchFor(mentor)
                 ExplorePersonGlassCard(
                     mentor = mentor,
-                    distance = distanceLabel(index),
+                    matchReason = match.reason,
+                    matchScore = match.score,
                     isBookmarked = store.isMentorBookmarked(mentor.id),
                     onBookmark = { store.toggleMentorBookmark(mentor.id) },
                     onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) },
@@ -1013,7 +1050,8 @@ fun SearchExploreScreen(
 @Composable
 private fun ExplorePersonGlassCard(
     mentor: Mentor,
-    distance: String,
+    matchReason: String,
+    matchScore: Int,
     isBookmarked: Boolean,
     onBookmark: () -> Unit,
     onClick: () -> Unit,
@@ -1046,9 +1084,9 @@ private fun ExplorePersonGlassCard(
                 )
                 Spacer(Modifier.height(1.dp))
                 val subtitleRole = if (mentor.effectiveUsername.isNotBlank()) {
-                    "@${mentor.effectiveUsername} · ${mentor.role} · ${levelForMentor(mentor)}"
+                    "@${mentor.effectiveUsername} · $matchReason"
                 } else {
-                    "${mentor.role} · ${levelForMentor(mentor)}"
+                    "$matchReason · ${levelForMentor(mentor)}"
                 }
                 Text(
                     text = subtitleRole,
@@ -1059,20 +1097,32 @@ private fun ExplorePersonGlassCard(
                 )
                 Spacer(Modifier.height(5.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    SingleStarIcon(
-                        filled = true,
-                        tint = SkillCircleColors.Accent,
-                        size = 14.dp
-                    )
-                    Spacer(Modifier.width(5.dp))
+                    if (mentor.rating > 0f) {
+                        SingleStarIcon(
+                            filled = true,
+                            tint = SkillCircleColors.Accent,
+                            size = 14.dp
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "${mentor.rating}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Ink
+                        )
+                    } else {
+                        Text(
+                            text = "New",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Ink
+                        )
+                    }
                     Text(
-                        text = "${mentor.rating}",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = SkillCircleColors.Ink
-                    )
-                    Text(
-                        text = " · $distance · 1 credit / hr",
+                        text = buildString {
+                            if (matchScore > 0) append(" · $matchScore% match")
+                            append(" · 1 credit / hr")
+                        },
                         fontSize = 13.sp,
                         color = SkillCircleColors.Secondary,
                         maxLines = 1,
@@ -1105,15 +1155,32 @@ fun MentorProfileScreen(
 ) {
     val mentor = store.getMentor(mentorId)
         ?: store.swapPartnerMentorById(mentorId)
-        ?: store.mentors.firstOrNull()
-        ?: return
+    if (mentor == null) {
+        Column(modifier = modifier.fillMaxSize()) {
+            GlassTopBar(title = "Profile", onBack = { store.navigateBack() })
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Profile not found", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                    Text("This member could not be found or is no longer available.", fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                    SecondaryButton(text = "Go back", height = 44.dp, onClick = { store.navigateBack() }, modifier = Modifier.width(150.dp))
+                }
+            }
+        }
+        return
+    }
+    LaunchedEffect(mentor.id) { store.loadReviewsFor(mentor.id) }
     val isBookmarked = store.isMentorBookmarked(mentor.id)
     var showMenu by remember { mutableStateOf(false) }
 
-    val teachesList = (listOf(mentor.role) + mentor.categoryTags.take(2)).distinct()
-    val wantsList = mentor.categoryTags.drop(1).ifEmpty { listOf("Python Basics", "Photography") }
-    val hoursTaught = mentor.experienceYears * 6 + 12
-    val swapsDone = mentor.swapsLabel.filter { it.isDigit() }.ifBlank { "18" }
+    val teachesList = mentor.teachSkills.ifEmpty { (listOf(mentor.role) + mentor.categoryTags.take(2)).distinct() }
+    val wantsList = mentor.wantSkills.ifEmpty { mentor.categoryTags.drop(1) }
+    val profileReviews = remember(mentor.id, store.reviewsRevision) { store.reviewsFor(mentor.id) }
+    val displayedRating = store.realRatingFor(mentor.id, mentor.rating)
+    val swapsDone = mentor.swapsLabel.filter { it.isDigit() }.ifBlank { "0" }
+    val availabilityLabel = remember(mentor.freeDays) {
+        if (mentor.freeDays.isEmpty()) "Flexible / ask in chat"
+        else mentor.freeDays.sorted().mapNotNull { WEEKDAY_SHORT_NAMES_MON_FIRST.getOrNull(it) }.joinToString(", ")
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         GlassTopBar(
@@ -1148,7 +1215,14 @@ fun MentorProfileScreen(
                                 text = { Text("Report user issue") },
                                 onClick = {
                                     showMenu = false
-                                    store.showToast("Reported to moderation team")
+                                    store.reportTargetMentor = mentor
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Block user") },
+                                onClick = {
+                                    showMenu = false
+                                    store.blockUser(mentor.id, mentor.name)
                                 }
                             )
                         }
@@ -1199,7 +1273,7 @@ fun MentorProfileScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ProfileStatColumn(
-                            value = "${mentor.rating}",
+                            value = if (displayedRating > 0f) "$displayedRating" else "—",
                             label = "Rating",
                             modifier = Modifier.weight(1f)
                         )
@@ -1210,8 +1284,8 @@ fun MentorProfileScreen(
                                 .background(SkillCircleColors.Hairline)
                         )
                         ProfileStatColumn(
-                            value = "$hoursTaught",
-                            label = "Hours taught",
+                            value = "${mentor.experienceYears}y",
+                            label = "Experience",
                             modifier = Modifier.weight(1f)
                         )
                         Box(
@@ -1264,7 +1338,24 @@ fun MentorProfileScreen(
                 }
             }
 
-            // Reviews card
+            // Availability & Reviews card (real data only #36, #57, #60)
+            GlassCard(cornerRadius = 24.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Availability",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary
+                    )
+                    Text(
+                        text = "$availabilityLabel · ${mentor.preferredMode}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkillCircleColors.Ink
+                    )
+                }
+            }
+
             GlassCard(cornerRadius = 24.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -1279,35 +1370,50 @@ fun MentorProfileScreen(
                             color = SkillCircleColors.Ink
                         )
                         Text(
-                            text = "See all ${mentor.reviewsCount}",
+                            text = if (profileReviews.isNotEmpty()) "${profileReviews.size} total" else "0 reviews",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = SkillCircleColors.Secondary
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        GlassAvatar(
-                            initials = "SP",
-                            size = 36.dp,
-                            toneSeed = "review_${mentor.id}"
+                    if (profileReviews.isEmpty()) {
+                        Text(
+                            text = "No reviews yet. Complete a session with ${mentor.name.substringBefore(" ")} to leave the first review.",
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            color = SkillCircleColors.Secondary
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Sneha Patil",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SkillCircleColors.Ink
-                            )
-                            StarRatingRow(rating = 5f, starSize = 13.dp)
+                    } else {
+                        profileReviews.take(5).forEach { rev ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    GlassAvatar(
+                                        initials = initialsFromName(rev.reviewerName),
+                                        size = 34.dp,
+                                        toneSeed = rev.reviewerId
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = rev.reviewerName,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SkillCircleColors.Ink
+                                        )
+                                        StarRatingRow(rating = rev.stars.toFloat(), starSize = 13.dp)
+                                    }
+                                }
+                                if (rev.reviewText.isNotBlank()) {
+                                    Text(
+                                        text = rev.reviewText,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                        color = SkillCircleColors.Secondary
+                                    )
+                                }
+                            }
                         }
                     }
-                    Text(
-                        text = mentor.description,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        color = SkillCircleColors.Secondary
-                    )
                     if (mentor.achievements.isNotEmpty()) {
                         Text(
                             text = mentor.achievements.joinToString(" · "),
@@ -1391,22 +1497,41 @@ fun RequestSwapScreen(
 ) {
     val mentor = store.getMentor(mentorId)
         ?: store.swapPartnerMentorById(mentorId)
-        ?: store.mentors.firstOrNull()
-        ?: return
+    if (mentor == null) {
+        Column(modifier = modifier.fillMaxSize()) {
+            GlassTopBar(title = "Request a swap", onBack = { store.navigateBack() })
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Member not found", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                    Text("Cannot create a swap request without a valid member profile.", fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                    SecondaryButton(text = "Go back", height = 44.dp, onClick = { store.navigateBack() }, modifier = Modifier.width(150.dp))
+                }
+            }
+        }
+        return
+    }
     val learnOptions = remember(mentor.id) {
         (listOf(mentor.role) + mentor.categoryTags).distinct()
     }
     val teachOptions = remember(store.userProfile.skillOwned) {
         store.parsedTeachSkills().map { it.name }.ifEmpty {
-            listOf(store.userProfile.occupation.ifBlank { "Python Basics" })
+            listOf(store.userProfile.occupation.ifBlank { "General Mentoring" })
         }
     }
-    val timeSlots = remember {
-        listOf(
-            "Tue, 24 Nov · 5:00 to 6:00 pm",
-            "Thu, 26 Nov · 6:00 to 7:00 pm",
-            "Sat, 28 Nov · 11:00 am to 12:00 pm"
-        )
+    val timezoneLabel = remember { currentTimezoneLabel() }
+    val timeSlots = remember(mentor.id, mentor.freeDays) {
+        val today = currentLocalDate()
+        val futureDates = (1..14).map { today.plusDays(it) }
+        val preferred = if (mentor.freeDays.isNotEmpty()) {
+            futureDates.filter { it.dayOfWeekMonday0() in mentor.freeDays }
+        } else {
+            emptyList()
+        }
+        val chosenDates = (preferred.ifEmpty { futureDates }).take(5)
+        val hours = listOf("5:00 - 6:00 pm", "6:00 - 7:00 pm", "11:00 am - 12:00 pm")
+        chosenDates.mapIndexed { idx, d ->
+            "${d.shortDayName}, ${d.dayOfMonth} ${d.shortMonthName} ${d.year} · ${hours[idx % hours.size]} ($timezoneLabel)"
+        }
     }
 
     var learnIdx by remember { mutableStateOf(0) }
@@ -1542,7 +1667,7 @@ fun RequestSwapScreen(
                 )
                 GlassTextField(
                     value = message,
-                    onValueChange = { message = it },
+                    onValueChange = { if (it.length <= MAX_SWAP_NOTE_LENGTH) message = it },
                     placeholder = "Introduce yourself and your schedule...",
                     singleLine = false,
                     height = 100.dp,

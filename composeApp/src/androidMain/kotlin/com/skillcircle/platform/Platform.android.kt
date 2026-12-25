@@ -683,3 +683,119 @@ actual fun bindNotificationCallbacks(
     AndroidNotificationBridge.onForegroundChangedCallback = onForegroundChanged
     AndroidNotificationBridge.onOpenSwapCallback = onOpenSwap
 }
+
+object AndroidAuthLinkBridge {
+    private var pendingUri: String? = null
+    var onDeepLinkCallback: ((String) -> Unit)? = null
+
+    fun handleIncomingUri(rawUri: String?) {
+        val cleaned = rawUri?.trim().orEmpty()
+        if (cleaned.isEmpty()) return
+        val cb = onDeepLinkCallback
+        if (cb != null) {
+            cb(cleaned)
+        } else {
+            pendingUri = cleaned
+        }
+    }
+
+    fun consumePending(): String? {
+        val cur = pendingUri
+        pendingUri = null
+        return cur
+    }
+}
+
+object AndroidPushTokenBridge {
+    var onTokenReceived: ((String) -> Unit)? = null
+    private var lastToken: String? = null
+
+    fun handleNewToken(token: String?) {
+        val cleaned = token?.trim().orEmpty()
+        if (cleaned.isEmpty()) return
+        lastToken = cleaned
+        onTokenReceived?.invoke(cleaned)
+    }
+
+    fun currentToken(): String? = lastToken
+}
+
+actual fun openExternalUrl(url: String): Boolean {
+    val context = AndroidContextHolder.contextOrNull() ?: return false
+    return runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
+actual fun saveSecureToken(key: String, value: String) {
+    AppStorage.putString(key, value)
+}
+
+actual fun loadSecureToken(key: String): String? =
+    AppStorage.getString(key, "").takeIf { it.isNotBlank() }
+
+actual fun removeSecureToken(key: String) {
+    AppStorage.putString(key, "")
+}
+
+actual fun currentTimeMinutesOfDay(): Int {
+    val cal = Calendar.getInstance()
+    return cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+}
+
+actual fun currentTimezoneLabel(): String =
+    runCatching { java.util.TimeZone.getDefault().id }.getOrDefault("UTC")
+
+actual fun bindAuthDeepLinkCallback(onDeepLink: (String) -> Unit) {
+    AndroidAuthLinkBridge.onDeepLinkCallback = onDeepLink
+}
+
+actual fun consumePendingAuthDeepLink(): String? = AndroidAuthLinkBridge.consumePending()
+
+actual fun scheduleLocalClassReminder(
+    id: String,
+    title: String,
+    body: String,
+    triggerAtEpochMs: Long
+) {
+    val context = AndroidContextHolder.contextOrNull() ?: return
+    if (triggerAtEpochMs <= System.currentTimeMillis()) return
+    runCatching {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
+        val intent = Intent("com.skillcircle.app.CLASS_REMINDER").apply {
+            setPackage(context.packageName)
+            putExtra("reminder_id", id)
+            putExtra("reminder_title", title)
+            putExtra("reminder_body", body)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            id.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAtEpochMs, pi)
+    }
+}
+
+actual fun cancelLocalClassReminder(id: String) {
+    val context = AndroidContextHolder.contextOrNull() ?: return
+    runCatching {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
+        val intent = Intent("com.skillcircle.app.CLASS_REMINDER").apply {
+            setPackage(context.packageName)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            id.hashCode(),
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        ) ?: return
+        alarmManager.cancel(pi)
+        pi.cancel()
+    }
+}

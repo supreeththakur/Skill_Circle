@@ -14,28 +14,39 @@ import kotlinx.cinterop.usePinned
 import org.jetbrains.skia.Image as SkiaImage
 import platform.Foundation.NSCalendar
 import platform.Foundation.NSCalendarUnitDay
+import platform.Foundation.NSCalendarUnitHour
+import platform.Foundation.NSCalendarUnitMinute
 import platform.Foundation.NSCalendarUnitMonth
 import platform.Foundation.NSCalendarUnitWeekday
 import platform.Foundation.NSCalendarUnitYear
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
+import platform.Foundation.NSTimeZone
+import platform.Foundation.NSURL
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.getBytes
+import platform.Foundation.localTimeZone
 import platform.Foundation.timeIntervalSince1970
+import platform.Photos.PHAccessLevelReadWrite
+import platform.Photos.PHAuthorizationStatusDenied
+import platform.Photos.PHAuthorizationStatusRestricted
+import platform.Photos.PHPhotoLibrary
+import platform.PhotosUI.PHPickerConfiguration
+import platform.PhotosUI.PHPickerFilter
+import platform.PhotosUI.PHPickerResult
+import platform.PhotosUI.PHPickerViewController
+import platform.PhotosUI.PHPickerViewControllerDelegateProtocol
 import platform.UIKit.UIApplication
 import platform.UIKit.UIImage
 import platform.UIKit.UIImageJPEGRepresentation
-import platform.UIKit.UIImagePickerController
-import platform.UIKit.UIImagePickerControllerDelegateProtocol
-import platform.UIKit.UIImagePickerControllerOriginalImage
-import platform.UIKit.UIImagePickerControllerSourceType
-import platform.UIKit.UINavigationControllerDelegateProtocol
 import platform.UIKit.UIImpactFeedbackGenerator
 import platform.UIKit.UIImpactFeedbackStyle
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
 import platform.darwin.NSObject
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 
 data class AppleChromeState(
     val showTabBar: Boolean = false,
@@ -74,6 +85,19 @@ object AppleNotificationBridge {
     var onOpenThreadCallback: ((String) -> Unit)? = null
     var onOpenSwapCallback: ((String) -> Unit)? = null
     var onForegroundChangedCallback: ((Boolean) -> Unit)? = null
+    var onDeviceTokenReceived: ((String) -> Unit)? = null
+    var onScheduleReminder: ((String, String, String, Long) -> Unit)? = null
+    var onCancelReminder: ((String) -> Unit)? = null
+    private var lastDeviceToken: String? = null
+
+    fun handleDeviceTokenFromSwift(hexToken: String) {
+        val cleaned = hexToken.trim()
+        if (cleaned.isEmpty()) return
+        lastDeviceToken = cleaned
+        onDeviceTokenReceived?.invoke(cleaned)
+    }
+
+    fun currentDeviceToken(): String? = lastDeviceToken
 
     fun handleOpenThreadFromSwift(threadId: String) {
         val cleaned = threadId.trim()
@@ -117,6 +141,59 @@ object AppleNotificationBridge {
     }
 }
 
+object AppleKeychainBridge {
+    var onSave: ((String, String) -> Unit)? = null
+    var onLoad: ((String) -> String?)? = null
+    var onDelete: ((String) -> Unit)? = null
+}
+
+object AppleAuthLinkBridge {
+    private var pendingUri: String? = null
+    var onDeepLinkCallback: ((String) -> Unit)? = null
+
+    fun handleOpenUrlFromSwift(rawUrl: String) {
+        val cleaned = rawUrl.trim()
+        if (cleaned.isEmpty()) return
+        val cb = onDeepLinkCallback
+        if (cb != null) {
+            cb(cleaned)
+        } else {
+            pendingUri = cleaned
+        }
+    }
+
+    fun consumePending(): String? {
+        val current = pendingUri
+        pendingUri = null
+        return current
+    }
+}
+
+object AppleBackHandlerBridge {
+    var isEnabled: Boolean = false
+    var onBackAction: (() -> Unit)? = null
+
+    fun triggerBackFromSwift(): Boolean {
+        if (!isEnabled) return false
+        val action = onBackAction ?: return false
+        action()
+        return true
+    }
+}
+
+private val SKILLCIRCLE_DEFAULT_KEYS = setOf(
+    "sb_auth_session_v1",
+    "sb_logged_in",
+    "sb_user_id",
+    "sb_cached_profile_v1",
+    "sb_cached_public_catalog_v1",
+    "remember_pw",
+    "remembered_email",
+    "notifications_enabled",
+    "supabase_url",
+    "supabase_anon_key"
+)
+
 actual object AppStorage {
     private val defaults: NSUserDefaults
         get() = NSUserDefaults.standardUserDefaults
@@ -146,46 +223,80 @@ actual object AppStorage {
     }
 
     actual fun clearAll() {
-        val domain = platform.Foundation.NSBundle.mainBundle.bundleIdentifier
-        if (domain != null) {
-            defaults.removePersistentDomainForName(domain)
+        // Remove only SkillCircle-owned keys instead of wiping the entire NSUserDefaults domain (#46).
+        val allKeys = defaults.dictionaryRepresentation().keys.mapNotNull { it as? String }
+        allKeys.filter { key ->
+            key in SKILLCIRCLE_DEFAULT_KEYS ||
+                key.startsWith("sb_") ||
+                key.startsWith("skillcircle_") ||
+                key.startsWith("cached_username_") ||
+                key.startsWith("weekly_")
+        }.forEach { key ->
+            defaults.removeObjectForKey(key)
         }
+        defaults.synchronize()
     }
 }
 
 @Composable
 actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
-    // iOS uses top-bar back actions and edge gestures.
-}
-
-private class IosPhotoPickerDelegate(
-    private val onResult: (ImageBitmap?, ByteArray?, String) -> Unit,
-    private val onError: (String) -> Unit
-) : NSObject(), UIImagePickerControllerDelegateProtocol, UINavigationControllerDelegateProtocol {
-    override fun imagePickerController(
-        picker: UIImagePickerController,
-        didFinishPickingMediaWithInfo: Map<Any?, *>
-    ) {
-        val uiImage = didFinishPickingMediaWithInfo[UIImagePickerControllerOriginalImage] as? UIImage
-        val bytes = uiImage?.toJpegBytes()
-        val validationError = bytes?.let { validateAvatarUploadBytes(it) }
-        val bitmap = if (bytes != null && validationError == null) {
-            runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
-        } else {
-            null
-        }
-        picker.dismissViewControllerAnimated(true) {
-            when {
-                bytes == null -> onError("Selected file could not be read as an image.")
-                validationError != null -> onError(validationError)
-                bitmap == null -> onError("Selected file could not be decoded as an image.")
-                else -> onResult(bitmap, bytes, "avatar.jpg")
-            }
+    androidx.compose.runtime.SideEffect {
+        AppleBackHandlerBridge.isEnabled = enabled
+        AppleBackHandlerBridge.onBackAction = if (enabled) onBack else null
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            AppleBackHandlerBridge.isEnabled = false
+            AppleBackHandlerBridge.onBackAction = null
         }
     }
+}
 
-    override fun imagePickerControllerDidCancel(picker: UIImagePickerController) {
-        picker.dismissViewControllerAnimated(true, completion = null)
+private class IosPHPickerDelegate(
+    private val onResult: (ImageBitmap?, ByteArray?, String) -> Unit,
+    private val onError: (String) -> Unit,
+    private val onFinished: () -> Unit
+) : NSObject(), PHPickerViewControllerDelegateProtocol {
+    override fun picker(picker: PHPickerViewController, didFinishPicking: List<*>) {
+        val result = didFinishPicking.firstOrNull() as? PHPickerResult
+        if (result == null) {
+            // User cancelled picker: clear delegate cleanly without error (#49).
+            picker.dismissViewControllerAnimated(true) {
+                onFinished()
+            }
+            return
+        }
+        val provider = result.itemProvider
+        val typeId = "public.image"
+        if (!provider.hasItemConformingToTypeIdentifier(typeId)) {
+            picker.dismissViewControllerAnimated(true) {
+                onFinished()
+                onError("Selected item is not a supported image.")
+            }
+            return
+        }
+        provider.loadDataRepresentationForTypeIdentifier(typeId) { data, error ->
+            dispatch_async(dispatch_get_main_queue()) {
+                val uiImage = if (data != null && error == null) UIImage(data = data) else null
+                val bytes = uiImage?.toJpegBytes()
+                val validationError = bytes?.let { validateAvatarUploadBytes(it) }
+                val bitmap = if (bytes != null && validationError == null) {
+                    runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+                } else {
+                    null
+                }
+                picker.dismissViewControllerAnimated(true) {
+                    onFinished()
+                    when {
+                        error != null -> onError("Could not load the selected photo. Please try another.")
+                        bytes == null -> onError("Selected file could not be read as an image.")
+                        validationError != null -> onError(validationError)
+                        bitmap == null -> onError("Selected file could not be decoded as an image.")
+                        else -> onResult(bitmap, bytes, "avatar.jpg")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -207,7 +318,7 @@ private fun UIImage.toJpegBytes(): ByteArray? {
     return lastBytes
 }
 
-private var activePickerDelegate: IosPhotoPickerDelegate? = null
+private var activePickerDelegate: IosPHPickerDelegate? = null
 
 @Composable
 actual fun rememberPhotoPicker(
@@ -215,7 +326,7 @@ actual fun rememberPhotoPicker(
     onError: (String) -> Unit
 ): () -> Unit {
     return remember {
-        {
+        launch@{
             var rootController: UIViewController? =
                 (UIApplication.sharedApplication.windows.firstOrNull { (it as? UIWindow)?.isKeyWindow() == true } as? UIWindow)
                     ?.rootViewController
@@ -223,29 +334,34 @@ actual fun rememberPhotoPicker(
             while (rootController?.presentedViewController != null) {
                 rootController = rootController.presentedViewController
             }
-            if (rootController != null &&
-                UIImagePickerController.isSourceTypeAvailable(
-                    UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary
-                )
-            ) {
-                val picker = UIImagePickerController().apply {
-                    sourceType =
-                        UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary
-                }
-                val delegate = IosPhotoPickerDelegate(
-                    onResult = { bmp, rawBytes, tag ->
-                        activePickerDelegate = null
-                        onImagePicked(bmp, rawBytes, tag)
-                    },
-                    onError = { message ->
-                        activePickerDelegate = null
-                        onError(message)
-                    }
-                )
-                activePickerDelegate = delegate
-                picker.delegate = delegate
-                rootController.presentViewController(picker, animated = true, completion = null)
+            if (rootController == null) {
+                onError("Unable to open the photo picker right now. Please try again.")
+                return@launch
             }
+            val authStatus = PHPhotoLibrary.authorizationStatusForAccessLevel(PHAccessLevelReadWrite)
+            if (authStatus == PHAuthorizationStatusDenied || authStatus == PHAuthorizationStatusRestricted) {
+                onError("Photo access is disabled. Open Settings to allow selecting a profile photo.")
+                return@launch
+            }
+            val config = PHPickerConfiguration().apply {
+                selectionLimit = 1
+                filter = PHPickerFilter.imagesFilter()
+            }
+            val picker = PHPickerViewController(configuration = config)
+            val delegate = IosPHPickerDelegate(
+                onResult = { bmp, rawBytes, tag ->
+                    onImagePicked(bmp, rawBytes, tag)
+                },
+                onError = { message ->
+                    onError(message)
+                },
+                onFinished = {
+                    activePickerDelegate = null
+                }
+            )
+            activePickerDelegate = delegate
+            picker.delegate = delegate
+            rootController.presentViewController(picker, animated = true, completion = null)
         }
     }
 }
@@ -380,4 +496,75 @@ actual fun bindNotificationCallbacks(
     AppleNotificationBridge.onOpenThreadCallback = onOpenThread
     AppleNotificationBridge.onForegroundChangedCallback = onForegroundChanged
     AppleNotificationBridge.onOpenSwapCallback = onOpenSwap
+}
+
+actual fun openExternalUrl(url: String): Boolean {
+    val nsUrl = NSURL.URLWithString(url) ?: return false
+    return runCatching {
+        UIApplication.sharedApplication.openURL(nsUrl, options = emptyMap<Any?, Any>(), completionHandler = null)
+        true
+    }.getOrDefault(false)
+}
+
+actual fun saveSecureToken(key: String, value: String) {
+    val saver = AppleKeychainBridge.onSave
+    if (saver != null) {
+        saver(key, value)
+        // Ensure legacy plaintext copy in NSUserDefaults is removed after Keychain save (#46).
+        NSUserDefaults.standardUserDefaults.removeObjectForKey(key)
+        NSUserDefaults.standardUserDefaults.synchronize()
+    } else {
+        AppStorage.putString(key, value)
+    }
+}
+
+actual fun loadSecureToken(key: String): String? {
+    val loader = AppleKeychainBridge.onLoad
+    if (loader != null) {
+        val fromKeychain = loader(key)
+        if (!fromKeychain.isNullOrBlank()) return fromKeychain
+        // One-time migration from NSUserDefaults to Keychain (#46).
+        val legacy = NSUserDefaults.standardUserDefaults.stringForKey(key)
+        if (!legacy.isNullOrBlank()) {
+            AppleKeychainBridge.onSave?.invoke(key, legacy)
+            NSUserDefaults.standardUserDefaults.removeObjectForKey(key)
+            NSUserDefaults.standardUserDefaults.synchronize()
+            return legacy
+        }
+        return null
+    }
+    return AppStorage.getString(key, "").takeIf { it.isNotBlank() }
+}
+
+actual fun removeSecureToken(key: String) {
+    AppleKeychainBridge.onDelete?.invoke(key)
+    NSUserDefaults.standardUserDefaults.removeObjectForKey(key)
+    NSUserDefaults.standardUserDefaults.synchronize()
+}
+
+actual fun currentTimeMinutesOfDay(): Int {
+    val cal = NSCalendar.currentCalendar
+    val comps = cal.components(NSCalendarUnitHour or NSCalendarUnitMinute, fromDate = NSDate())
+    return comps.hour.toInt() * 60 + comps.minute.toInt()
+}
+
+actual fun currentTimezoneLabel(): String = NSTimeZone.localTimeZone.name
+
+actual fun bindAuthDeepLinkCallback(onDeepLink: (String) -> Unit) {
+    AppleAuthLinkBridge.onDeepLinkCallback = onDeepLink
+}
+
+actual fun consumePendingAuthDeepLink(): String? = AppleAuthLinkBridge.consumePending()
+
+actual fun scheduleLocalClassReminder(
+    id: String,
+    title: String,
+    body: String,
+    triggerAtEpochMs: Long
+) {
+    AppleNotificationBridge.onScheduleReminder?.invoke(id, title, body, triggerAtEpochMs)
+}
+
+actual fun cancelLocalClassReminder(id: String) {
+    AppleNotificationBridge.onCancelReminder?.invoke(id)
 }

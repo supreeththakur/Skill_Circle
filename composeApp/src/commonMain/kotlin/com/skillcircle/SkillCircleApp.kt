@@ -79,8 +79,10 @@ import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
 import com.skillcircle.platform.PlatformBackHandler
+import com.skillcircle.platform.bindAuthDeepLinkCallback
 import com.skillcircle.platform.bindNativeAppleTabCallbacks
 import com.skillcircle.platform.bindNotificationCallbacks
+import com.skillcircle.platform.consumePendingAuthDeepLink
 import com.skillcircle.platform.consumePendingNotificationSwapTab
 import com.skillcircle.platform.consumePendingNotificationThreadId
 import com.skillcircle.platform.syncAppleChrome
@@ -121,6 +123,7 @@ import com.skillcircle.ui.screens.RequestSwapScreen
 import com.skillcircle.ui.screens.ScheduleClassScreen
 import com.skillcircle.ui.screens.ScheduleRecipientsScreen
 import com.skillcircle.ui.screens.SearchExploreScreen
+import com.skillcircle.ui.screens.SettingsScreen
 import com.skillcircle.ui.screens.SplashScreen
 import com.skillcircle.ui.screens.SwapScreen
 import com.skillcircle.ui.screens.TimeTableScreen
@@ -170,8 +173,9 @@ fun SkillCircleApp() {
     val store = remember { SkillCircleStore() }
     val route = store.currentRoute
 
+    // Active on both Android AND iOS so modals/dialogs/drawer/back follow the exact same order (#50).
     PlatformBackHandler(
-        enabled = !usesNativeAppleChrome && (
+        enabled = (
             store.isDrawerOpen ||
                 store.selectedCourseModal != null ||
                 store.selectedArticleModal != null ||
@@ -179,6 +183,9 @@ fun SkillCircleApp() {
                 store.showSettingsDialog ||
                 store.showHelpDialog ||
                 store.showPolicyDialog ||
+                store.showPasswordResetModal ||
+                store.showDeleteAccountConfirm ||
+                store.reportTargetMentor != null ||
                 store.activeCallThreadName != null ||
                 store.rateSheetClass != null ||
                 store.canNavigateBack
@@ -189,10 +196,14 @@ fun SkillCircleApp() {
             store.selectedCourseModal != null -> store.selectedCourseModal = null
             store.selectedArticleModal != null -> store.selectedArticleModal = null
             store.activeCallThreadName != null -> store.activeCallThreadName = null
+            store.reportTargetMentor != null -> store.reportTargetMentor = null
+            store.showPasswordResetModal -> store.showPasswordResetModal = false
+            store.showDeleteAccountConfirm -> store.showDeleteAccountConfirm = false
             store.showLanguageDialog -> store.showLanguageDialog = false
             store.showSettingsDialog -> store.showSettingsDialog = false
             store.showHelpDialog -> store.showHelpDialog = false
             store.showPolicyDialog -> store.showPolicyDialog = false
+            store.isDrawerOpen -> store.isDrawerOpen = false
             else -> store.navigateBack()
         }
     }
@@ -231,6 +242,12 @@ fun SkillCircleApp() {
         }
         consumePendingNotificationSwapTab()?.let { swapTab ->
             store.handleNotificationSwapOpen(swapTab)
+        }
+        bindAuthDeepLinkCallback { uri ->
+            store.handleAuthDeepLink(uri)
+        }
+        consumePendingAuthDeepLink()?.let { uri ->
+            store.handleAuthDeepLink(uri)
         }
         onDispose { }
     }
@@ -629,41 +646,161 @@ fun SkillCircleApp() {
         if (activeCallTarget != null) {
             AlertDialog(
                 onDismissRequest = { store.activeCallThreadName = null },
-                containerColor = SkillCircleColors.DarkGlassTop,
+                containerColor = SkillCircleColors.Base,
                 shape = RoundedCornerShape(26.dp),
                 title = {
                     Text(
-                        text = "SkillCircle Session Call",
-                        color = Color.White,
+                        text = "Voice calling unavailable",
+                        color = SkillCircleColors.Ink,
                         fontWeight = FontWeight.Bold
                     )
                 },
                 text = {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Connecting to $activeCallTarget...",
-                            color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "HD peer session audio",
-                            color = Color.White.copy(alpha = 0.68f),
-                            fontSize = 13.sp
+                    Text(
+                        text = "In-app voice calling with $activeCallTarget is not enabled yet. Send a meeting link directly in chat.",
+                        color = SkillCircleColors.Secondary,
+                        fontSize = 14.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { store.activeCallThreadName = null }) {
+                        Text(text = "OK", color = SkillCircleColors.Ink, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
+        // Report User dialog (#61)
+        val reportTarget = store.reportTargetMentor
+        if (reportTarget != null) {
+            val reasons = listOf("Spam or scam", "Harassment", "No-show", "Inappropriate content", "Other")
+            var selectedReason by remember(reportTarget.id) { mutableStateOf(reasons.first()) }
+            var reportDetails by remember(reportTarget.id) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { store.reportTargetMentor = null },
+                containerColor = SkillCircleColors.Base,
+                shape = RoundedCornerShape(26.dp),
+                title = { Text("Report ${reportTarget.name}", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        reasons.forEach { reason ->
+                            val selected = selectedReason == reason
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) SkillCircleColors.Ink else Color.White.copy(alpha = 0.78f))
+                                    .clickable { selectedReason = reason }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = reason,
+                                    color = if (selected) Color.White else SkillCircleColors.Ink,
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
+                        com.skillcircle.ui.components.GlassTextField(
+                            value = reportDetails,
+                            onValueChange = { if (it.length <= 500) reportDetails = it },
+                            placeholder = "Optional details for moderators...",
+                            height = 68.dp,
+                            singleLine = false
                         )
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { store.activeCallThreadName = null }) {
-                        Text(
-                            text = "End call",
-                            color = SkillCircleColors.Accent,
-                            fontWeight = FontWeight.Bold
+                    PrimaryButton(
+                        text = "Submit report",
+                        height = 42.dp,
+                        fontSize = 14,
+                        onClick = {
+                            store.submitUserReport(reportTarget, selectedReason, reportDetails)
+                            store.reportTargetMentor = null
+                        },
+                        modifier = Modifier.width(142.dp)
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { store.reportTargetMentor = null }) {
+                        Text("Cancel", color = SkillCircleColors.Secondary)
+                    }
+                }
+            )
+        }
+
+        // Password Reset completion dialog (#44)
+        if (store.showPasswordResetModal) {
+            var newPw by remember { mutableStateOf("") }
+            var confirmPw by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { store.showPasswordResetModal = false },
+                containerColor = SkillCircleColors.Base,
+                shape = RoundedCornerShape(26.dp),
+                title = { Text("Set new password", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        com.skillcircle.ui.components.GlassTextField(
+                            value = newPw,
+                            onValueChange = { newPw = it },
+                            placeholder = "New password (8+ chars)",
+                            isPassword = true,
+                            height = 48.dp
                         )
+                        com.skillcircle.ui.components.GlassTextField(
+                            value = confirmPw,
+                            onValueChange = { confirmPw = it },
+                            placeholder = "Confirm password",
+                            isPassword = true,
+                            height = 48.dp
+                        )
+                    }
+                },
+                confirmButton = {
+                    PrimaryButton(
+                        text = "Save password",
+                        height = 42.dp,
+                        fontSize = 14,
+                        onClick = {
+                            if (newPw != confirmPw) store.showToast("Passwords do not match.")
+                            else store.changeAccountPassword(newPw)
+                        },
+                        modifier = Modifier.width(148.dp)
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { store.showPasswordResetModal = false }) {
+                        Text("Cancel", color = SkillCircleColors.Secondary)
+                    }
+                }
+            )
+        }
+
+        // Delete Account confirmation dialog (#55, #69)
+        if (store.showDeleteAccountConfirm) {
+            AlertDialog(
+                onDismissRequest = { store.showDeleteAccountConfirm = false },
+                containerColor = SkillCircleColors.Base,
+                shape = RoundedCornerShape(26.dp),
+                title = { Text("Delete account?", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
+                text = {
+                    Text(
+                        text = "This permanently removes your profile, swaps, messages, and saved data. This action cannot be undone.",
+                        fontSize = 14.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        store.showDeleteAccountConfirm = false
+                        store.deleteAccount()
+                    }) {
+                        Text("Delete permanently", color = SkillCircleColors.Accent, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { store.showDeleteAccountConfirm = false }) {
+                        Text("Cancel", color = SkillCircleColors.Ink)
                     }
                 }
             )
@@ -704,6 +841,7 @@ private fun ScreenContent(
         AppRoute.Portfolio -> PortfolioScreen(store)
         AppRoute.PersonaliseCoaching -> PersonaliseCoachingScreen(store)
         AppRoute.Bookmarks -> BookmarksScreen(store)
+        AppRoute.Settings -> SettingsScreen(store)
     }
 }
 

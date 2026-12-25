@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import com.skillcircle.SkillCircleApp
+import com.skillcircle.platform.AndroidAuthLinkBridge
 import com.skillcircle.platform.AndroidNotificationBridge
 
 class MainActivity : ComponentActivity() {
@@ -58,6 +59,11 @@ class MainActivity : ComponentActivity() {
         if (!swapTab.isNullOrBlank()) {
             AndroidNotificationBridge.handleOpenSwapIntent(swapTab)
             intent.removeExtra(AndroidNotificationBridge.EXTRA_SWAP_TAB)
+        }
+        val deepLinkData = intent?.data?.toString()
+        if (!deepLinkData.isNullOrBlank() && deepLinkData.startsWith("skillcircle://")) {
+            AndroidAuthLinkBridge.handleIncomingUri(deepLinkData)
+            intent.data = null
         }
     }
 }

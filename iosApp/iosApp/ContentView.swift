@@ -74,6 +74,16 @@ struct ContentView: View {
         ZStack(alignment: .bottom) {
             ComposeView()
                 .ignoresSafeArea()
+                .simultaneousGesture(
+                    // Leading-edge back gesture for modals/dialogs/drawer & pushed screens (#50).
+                    // Strictly gated to starting within 24pt of the left edge so carousels & tabs aren't affected.
+                    DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                        .onEnded { value in
+                            if value.startLocation.x <= 24 && value.translation.width > 80 && abs(value.translation.height) < 60 {
+                                _ = AppleBackHandlerBridge.shared.triggerBackFromSwift()
+                            }
+                        }
+                )
 
             VStack(spacing: 10) {
                 if let toast = chrome.toastMessage, !toast.isEmpty {

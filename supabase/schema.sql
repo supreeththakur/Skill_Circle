@@ -211,8 +211,23 @@ create trigger trg_profiles_trusted_fields
     before insert or update on public.profiles
     for each row execute procedure public.enforce_profile_trusted_fields();
 
--- Public member search by username/name without exposing private email/phone columns
-create or replace function public.search_members(search_query text default '')
+-- Public member search by username/name without exposing private email/phone columns.
+-- Escapes SQL LIKE wildcards (\\, %, _) and supports limit/offset pagination (#39).
+create or replace function public.escape_like_pattern(raw_text text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+    select replace(replace(replace(coalesce(raw_text, ''), '\', '\\'), '%', '\%'), '_', '\_');
+$$;
+
+drop function if exists public.search_members(text);
+create or replace function public.search_members(
+    search_query text default '',
+    page_limit int default 25,
+    page_offset int default 0
+)
 returns table (
     id uuid,
     username text,
@@ -251,10 +266,10 @@ as $$
     from public.profiles p
     where (
         btrim(coalesce(search_query, '')) = ''
-        or lower(p.username) like '%' || lower(ltrim(btrim(search_query), '@')) || '%'
-        or lower(trim(p.first_name || ' ' || p.last_name)) like '%' || lower(btrim(search_query)) || '%'
-        or lower(p.occupation) like '%' || lower(btrim(search_query)) || '%'
-        or lower(p.skill_owned) like '%' || lower(btrim(search_query)) || '%'
+        or lower(p.username) like '%' || public.escape_like_pattern(lower(ltrim(btrim(search_query), '@'))) || '%' escape '\'
+        or lower(trim(p.first_name || ' ' || p.last_name)) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+        or lower(p.occupation) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+        or lower(p.skill_owned) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
     )
     and (btrim(p.username) <> '' or btrim(p.first_name) <> '')
     and (
@@ -267,11 +282,12 @@ as $$
     order by
         case when lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@')) then 0 else 1 end,
         p.updated_at desc
-    limit 25;
+    limit least(greatest(coalesce(page_limit, 25), 1), 50)
+    offset greatest(coalesce(page_offset, 0), 0);
 $$;
 
-revoke execute on function public.search_members(text) from public;
-grant execute on function public.search_members(text) to authenticated;
+revoke execute on function public.search_members(text, int, int) from public;
+grant execute on function public.search_members(text, int, int) to authenticated;
 
 -- Auto-create profile row on auth.users signup
 create or replace function public.handle_new_user()
@@ -3071,3 +3087,876 @@ values
 ('rhythm_pulse', 'RhythmPulse Studio', 'DANCER', 'Share choreography breakdowns, footwork drills, and rhythm workshops in an encouraging peer studio', '90+', '50+'),
 ('kotlin_guild', 'CodeCraft Guild', 'CODER', 'Trade mobile UI craft, backend APIs, system design, and code review sessions with fellow builders', '210+', '99+')
 on conflict (id) do nothing;
+
+-- ============================================================================
+-- 13. FEATURE & HARDENING MIGRATIONS (Issues #31, #33, #34, #40, #55, #57–#71)
+-- ============================================================================
+
+-- 13a. Profile contact visibility, availability preferences & account deletion (#55, #57, #69)
+alter table public.profiles add column if not exists preferred_swap_mode text not null default 'Both';
+alter table public.profiles add column if not exists free_days int[] not null default '{0,2,4,5}';
+alter table public.profiles add column if not exists contact_visibility text not null default 'accepted_swaps';
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'profiles_contact_visibility_check'
+          and conrelid = 'public.profiles'::regclass
+    ) then
+        alter table public.profiles
+            add constraint profiles_contact_visibility_check
+            check (contact_visibility in ('accepted_swaps', 'nobody', 'everyone'));
+    end if;
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'profiles_text_lengths_check'
+          and conrelid = 'public.profiles'::regclass
+    ) then
+        alter table public.profiles
+            add constraint profiles_text_lengths_check
+            check (
+                char_length(description) <= 500
+                and char_length(location) <= 100
+                and char_length(skill_owned) <= 500
+                and char_length(achievements) <= 500
+            );
+    end if;
+end $$;
+
+grant insert (preferred_swap_mode, free_days, contact_visibility)
+    on table public.profiles to authenticated;
+grant update (preferred_swap_mode, free_days, contact_visibility)
+    on table public.profiles to authenticated;
+
+-- User availability table (#57)
+create table if not exists public.user_availability (
+    user_id uuid not null references auth.users(id) on delete cascade,
+    day_of_week int not null check (day_of_week between 0 and 6),
+    start_hour int not null default 17 check (start_hour between 0 and 23),
+    end_hour int not null default 19 check (end_hour between 1 and 24 and end_hour > start_hour),
+    mode text not null default 'Both' check (mode in ('Online', 'In person', 'Both')),
+    updated_at timestamptz not null default now(),
+    primary key (user_id, day_of_week)
+);
+
+alter table public.user_availability enable row level security;
+drop policy if exists "Availability readable by authenticated users" on public.user_availability;
+create policy "Availability readable by authenticated users"
+    on public.user_availability for select
+    to authenticated
+    using (true);
+drop policy if exists "Users manage own availability" on public.user_availability;
+create policy "Users manage own availability"
+    on public.user_availability for all
+    to authenticated
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
+
+-- 13b. Persistent Notifications (#34, #70)
+create table if not exists public.notifications (
+    id text primary key,
+    recipient_id uuid not null references auth.users(id) on delete cascade,
+    type text not null default 'info',
+    title text not null,
+    body text not null default '',
+    related_id text,
+    is_read boolean not null default false,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_notifications_recipient_created
+    on public.notifications (recipient_id, created_at desc);
+
+alter table public.notifications enable row level security;
+drop policy if exists "Users read own notifications" on public.notifications;
+create policy "Users read own notifications"
+    on public.notifications for select
+    to authenticated
+    using ((select auth.uid()) = recipient_id);
+drop policy if exists "Users update own notifications" on public.notifications;
+create policy "Users update own notifications"
+    on public.notifications for update
+    to authenticated
+    using ((select auth.uid()) = recipient_id)
+    with check ((select auth.uid()) = recipient_id);
+drop policy if exists "Users delete own notifications" on public.notifications;
+create policy "Users delete own notifications"
+    on public.notifications for delete
+    to authenticated
+    using ((select auth.uid()) = recipient_id);
+
+create or replace function public.mark_all_notifications_read()
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_count int := 0;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    update public.notifications
+    set is_read = true
+    where recipient_id = v_uid and is_read = false;
+    get diagnostics v_count = row_count;
+    return v_count;
+end;
+$$;
+
+revoke execute on function public.mark_all_notifications_read() from public, anon;
+grant execute on function public.mark_all_notifications_read() to authenticated;
+
+create or replace function public.create_notification_internal(
+    p_recipient_id uuid,
+    p_type text,
+    p_title text,
+    p_body text,
+    p_related_id text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if p_recipient_id is null then
+        return;
+    end if;
+    insert into public.notifications (id, recipient_id, type, title, body, related_id)
+    values (
+        'ntf_' || p_type || '_' || gen_random_uuid()::text,
+        p_recipient_id,
+        left(coalesce(nullif(btrim(p_type), ''), 'info'), 40),
+        left(coalesce(nullif(btrim(p_title), ''), 'SkillCircle update'), 140),
+        left(btrim(coalesce(p_body, '')), 400),
+        p_related_id
+    );
+end;
+$$;
+
+revoke execute on function public.create_notification_internal(uuid, text, text, text, text) from public, anon, authenticated;
+
+-- Trigger: swap request received / accepted / declined / counter-proposed
+create or replace function public.notify_on_swap_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' and new.recipient_id is not null and new.recipient_id <> new.user_id then
+        perform public.create_notification_internal(
+            new.recipient_id,
+            'swap',
+            'New swap request from ' || coalesce(nullif(btrim(new.sender_name), ''), 'a member'),
+            coalesce(nullif(btrim(new.learn_skill), ''), 'Skill swap') || ' · ' || coalesce(nullif(btrim(new.proposed_time), ''), 'Flexible time'),
+            new.id
+        );
+    elsif tg_op = 'UPDATE' and new.status is distinct from old.status then
+        if new.status = 'ACCEPTED' and new.user_id is not null then
+            perform public.create_notification_internal(
+                new.user_id,
+                'accept',
+                coalesce(nullif(btrim(new.recipient_name), ''), 'Your partner') || ' accepted your swap',
+                coalesce(nullif(btrim(new.learn_skill), ''), 'Skill swap request accepted'),
+                new.id
+            );
+        elsif new.status = 'DECLINED' and new.user_id is not null then
+            perform public.create_notification_internal(
+                new.user_id,
+                'swap',
+                'Swap request declined',
+                coalesce(nullif(btrim(new.recipient_name), ''), 'Your partner') || ' declined your request',
+                new.id
+            );
+        elsif new.status = 'COUNTER_PROPOSED' and new.user_id is not null then
+            perform public.create_notification_internal(
+                new.user_id,
+                'swap',
+                'New time proposed for swap',
+                coalesce(nullif(btrim(new.recipient_name), ''), 'Your partner') || ' proposed another time',
+                new.id
+            );
+        end if;
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_notify_swap_change on public.swap_requests;
+create trigger trg_notify_swap_change
+    after insert or update on public.swap_requests
+    for each row execute procedure public.notify_on_swap_change();
+
+-- Trigger: chat message notification for recipient only
+create or replace function public.notify_on_chat_message()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if not coalesce(new.is_welcome_banner, false)
+       and new.recipient_id is not null
+       and new.recipient_id <> coalesce(new.sender_id, new.user_id) then
+        perform public.create_notification_internal(
+            new.recipient_id,
+            'message',
+            coalesce(nullif(btrim(new.sender_name), ''), 'New message'),
+            left(btrim(coalesce(new.body, 'Sent a message')), 180),
+            new.thread_id
+        );
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_notify_chat_message on public.chat_messages;
+create trigger trg_notify_chat_message
+    after insert on public.chat_messages
+    for each row execute procedure public.notify_on_chat_message();
+
+-- Trigger: credit ledger events create notification rows
+create or replace function public.notify_on_credit_ledger()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if new.entry_type in ('CLASS_COMPLETED', 'WEEKLY_REFILL', 'WORKSHOP_REFUND') and new.amount > 0 then
+        perform public.create_notification_internal(
+            new.user_id,
+            'wallet',
+            'You received +' || new.amount::text || ' time credit' || case when new.amount > 1 then 's' else '' end,
+            coalesce(nullif(btrim(new.title), ''), 'Time credit update'),
+            new.reference_id
+        );
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_notify_credit_ledger on public.credit_ledger;
+create trigger trg_notify_credit_ledger
+    after insert on public.credit_ledger
+    for each row execute procedure public.notify_on_credit_ledger();
+
+-- 13c. Structured swap expiry & counter-propose (#31, #58)
+alter table public.swap_requests add column if not exists proposed_start_at timestamptz;
+alter table public.swap_requests add column if not exists expires_at timestamptz default (now() + interval '72 hours');
+alter table public.swap_requests add column if not exists counter_proposed_time text not null default '';
+alter table public.swap_requests add column if not exists counter_proposed_start_at timestamptz;
+alter table public.swap_requests add column if not exists counter_message text not null default '';
+
+do $$
+begin
+    alter table public.swap_requests drop constraint if exists swap_requests_status_check;
+    alter table public.swap_requests
+        add constraint swap_requests_status_check
+        check (status in ('PENDING', 'SEEN', 'ACCEPTED', 'DECLINED', 'COUNTER_PROPOSED', 'EXPIRED'));
+exception when others then null;
+end $$;
+
+create or replace function public.expire_stale_swap_requests()
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_count int := 0;
+begin
+    update public.swap_requests
+    set status = 'EXPIRED', updated_at = now()
+    where status in ('PENDING', 'SEEN')
+      and expires_at is not null
+      and expires_at < now();
+    get diagnostics v_count = row_count;
+    return v_count;
+end;
+$$;
+
+revoke execute on function public.expire_stale_swap_requests() from public, anon;
+grant execute on function public.expire_stale_swap_requests() to authenticated;
+
+create or replace function public.counter_propose_swap(
+    p_swap_id text,
+    p_counter_time text,
+    p_counter_start_at timestamptz default null,
+    p_counter_message text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_row public.swap_requests%rowtype;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if p_counter_start_at is not null and p_counter_start_at <= now() then
+        raise exception 'Counter-proposed time must be in the future';
+    end if;
+
+    select * into v_row from public.swap_requests where id = p_swap_id for update;
+    if not found then
+        raise exception 'Swap request not found';
+    end if;
+    if v_row.recipient_id is distinct from v_uid and v_row.user_id is distinct from v_uid then
+        raise exception 'Not a participant of this swap';
+    end if;
+
+    update public.swap_requests
+    set status = 'COUNTER_PROPOSED',
+        counter_proposed_time = left(btrim(coalesce(p_counter_time, '')), 120),
+        counter_proposed_start_at = p_counter_start_at,
+        counter_message = left(btrim(coalesce(p_counter_message, '')), 500),
+        expires_at = now() + interval '72 hours',
+        updated_at = now()
+    where id = p_swap_id
+    returning * into v_row;
+
+    return jsonb_build_object('id', v_row.id, 'status', v_row.status);
+end;
+$$;
+
+revoke execute on function public.counter_propose_swap(text, text, timestamptz, text) from public, anon;
+grant execute on function public.counter_propose_swap(text, text, timestamptz, text) to authenticated;
+
+-- 13d. Session lifecycle: reschedule, cancel with reason, no-show (#59)
+alter table public.scheduled_classes add column if not exists reschedule_reason text not null default '';
+alter table public.scheduled_classes add column if not exists cancel_reason text not null default '';
+alter table public.scheduled_classes add column if not exists rescheduled_by uuid references auth.users(id) on delete set null;
+alter table public.scheduled_classes add column if not exists cancelled_by uuid references auth.users(id) on delete set null;
+
+do $$
+begin
+    alter table public.scheduled_classes drop constraint if exists scheduled_classes_status_check;
+    alter table public.scheduled_classes
+        add constraint scheduled_classes_status_check
+        check (status in ('scheduled', 'rescheduled', 'completed', 'cancelled', 'no_show'));
+exception when others then null;
+end $$;
+
+create or replace function public.request_reschedule_class(
+    p_class_id text,
+    p_month_name text,
+    p_day_of_month int,
+    p_year int,
+    p_timing_label text,
+    p_reason text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_cls public.scheduled_classes%rowtype;
+    v_other uuid;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    select * into v_cls from public.scheduled_classes where id = p_class_id for update;
+    if not found then
+        raise exception 'Class not found';
+    end if;
+    if v_cls.user_id <> v_uid and v_cls.partner_id is distinct from v_uid then
+        raise exception 'Not authorized to reschedule this class';
+    end if;
+    if v_cls.status in ('completed', 'cancelled') then
+        raise exception 'Completed or cancelled classes cannot be rescheduled';
+    end if;
+
+    update public.scheduled_classes
+    set month_name = p_month_name,
+        day_of_month = p_day_of_month,
+        year = p_year,
+        timing_label = p_timing_label,
+        class_date = public.parse_scheduled_class_date(p_year, p_month_name, p_day_of_month),
+        status = 'rescheduled',
+        reschedule_reason = left(btrim(coalesce(p_reason, '')), 300),
+        rescheduled_by = v_uid
+    where id = p_class_id
+    returning * into v_cls;
+
+    v_other := case when v_cls.user_id = v_uid then v_cls.partner_id else v_cls.user_id end;
+    if v_other is not null then
+        perform public.create_notification_internal(
+            v_other,
+            'clock',
+            'Class rescheduled: ' || coalesce(nullif(btrim(v_cls.topic), ''), 'Session'),
+            p_day_of_month::text || ' ' || p_month_name || ' · ' || p_timing_label,
+            v_cls.id
+        );
+    end if;
+
+    return jsonb_build_object('id', v_cls.id, 'status', v_cls.status);
+end;
+$$;
+
+revoke execute on function public.request_reschedule_class(text, text, int, int, text, text) from public, anon;
+grant execute on function public.request_reschedule_class(text, text, int, int, text, text) to authenticated;
+
+-- 13e. Real Reviews table & rating aggregation (#60)
+create table if not exists public.reviews (
+    id text primary key,
+    session_id text not null,
+    reviewer_id uuid not null references auth.users(id) on delete cascade,
+    reviewee_id uuid not null references auth.users(id) on delete cascade,
+    reviewer_name text not null default '',
+    stars int not null check (stars between 1 and 5),
+    tags jsonb not null default '[]'::jsonb,
+    review_text text not null default '' check (char_length(review_text) <= 600),
+    created_at timestamptz not null default now(),
+    unique (session_id, reviewer_id),
+    check (reviewer_id <> reviewee_id)
+);
+
+create index if not exists idx_reviews_reviewee_id on public.reviews (reviewee_id, created_at desc);
+
+alter table public.reviews enable row level security;
+drop policy if exists "Reviews readable by authenticated users" on public.reviews;
+create policy "Reviews readable by authenticated users"
+    on public.reviews for select
+    to authenticated
+    using (true);
+drop policy if exists "Session participants can insert own review" on public.reviews;
+create policy "Session participants can insert own review"
+    on public.reviews for insert
+    to authenticated
+    with check (
+        (select auth.uid()) = reviewer_id
+        and reviewer_id <> reviewee_id
+        and exists (
+            select 1 from public.scheduled_classes sc
+            where sc.id = session_id
+              and ((sc.user_id = reviewer_id and sc.partner_id = reviewee_id)
+                or (sc.partner_id = reviewer_id and sc.user_id = reviewee_id))
+        )
+    );
+
+create or replace function public.sync_profile_rating_from_reviews()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_target uuid := coalesce(new.reviewee_id, old.reviewee_id);
+    v_avg double precision;
+begin
+    select coalesce(round(avg(stars)::numeric, 1)::double precision, 0)
+      into v_avg
+    from public.reviews
+    where reviewee_id = v_target;
+
+    update public.profiles
+    set rating = least(5, greatest(0, v_avg)),
+        updated_at = now()
+    where id = v_target;
+    return coalesce(new, old);
+end;
+$$;
+
+drop trigger if exists trg_reviews_sync_rating on public.reviews;
+create trigger trg_reviews_sync_rating
+    after insert or update or delete on public.reviews
+    for each row execute procedure public.sync_profile_rating_from_reviews();
+
+-- 13f. Reports & Blocks Moderation Queue (#61)
+create table if not exists public.reports (
+    id text primary key,
+    reporter_id uuid not null references auth.users(id) on delete cascade,
+    reported_user_id uuid references auth.users(id) on delete set null,
+    reported_name text not null default '',
+    reason text not null check (char_length(reason) between 3 and 300),
+    details text not null default '' check (char_length(details) <= 1000),
+    status text not null default 'open' check (status in ('open', 'reviewed', 'dismissed')),
+    resolution_note text not null default '',
+    resolved_by uuid references auth.users(id) on delete set null,
+    resolved_at timestamptz,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_reports_status_created on public.reports (status, created_at desc);
+
+alter table public.reports enable row level security;
+drop policy if exists "Users insert own reports" on public.reports;
+create policy "Users insert own reports"
+    on public.reports for insert
+    to authenticated
+    with check ((select auth.uid()) = reporter_id);
+drop policy if exists "Reporters and admins read reports" on public.reports;
+create policy "Reporters and admins read reports"
+    on public.reports for select
+    to authenticated
+    using ((select auth.uid()) = reporter_id or public.is_current_user_admin());
+drop policy if exists "Admins update reports" on public.reports;
+create policy "Admins update reports"
+    on public.reports for update
+    to authenticated
+    using (public.is_current_user_admin())
+    with check (public.is_current_user_admin());
+
+create table if not exists public.blocks (
+    blocker_id uuid not null references auth.users(id) on delete cascade,
+    blocked_user_id uuid not null references auth.users(id) on delete cascade,
+    created_at timestamptz not null default now(),
+    primary key (blocker_id, blocked_user_id),
+    check (blocker_id <> blocked_user_id)
+);
+
+alter table public.blocks enable row level security;
+drop policy if exists "Users manage own blocks" on public.blocks;
+create policy "Users manage own blocks"
+    on public.blocks for all
+    to authenticated
+    using ((select auth.uid()) = blocker_id)
+    with check ((select auth.uid()) = blocker_id);
+
+-- 13g. Skill Taxonomy & Structured User Skills (#63)
+create table if not exists public.skills (
+    id text primary key,
+    name text not null unique,
+    category text not null,
+    created_at timestamptz not null default now()
+);
+
+alter table public.skills enable row level security;
+drop policy if exists "Skills readable by everyone" on public.skills;
+create policy "Skills readable by everyone"
+    on public.skills for select
+    to anon, authenticated
+    using (true);
+
+create table if not exists public.user_skills (
+    user_id uuid not null references auth.users(id) on delete cascade,
+    skill_id text not null references public.skills(id) on delete cascade,
+    kind text not null check (kind in ('teach', 'want')),
+    level text not null default 'Intermediate' check (level in ('Beginner', 'Intermediate', 'Advanced')),
+    created_at timestamptz not null default now(),
+    primary key (user_id, skill_id, kind)
+);
+
+alter table public.user_skills enable row level security;
+drop policy if exists "User skills readable by authenticated users" on public.user_skills;
+create policy "User skills readable by authenticated users"
+    on public.user_skills for select
+    to authenticated
+    using (true);
+drop policy if exists "Users manage own skills" on public.user_skills;
+create policy "Users manage own skills"
+    on public.user_skills for all
+    to authenticated
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
+
+insert into public.skills (id, name, category) values
+('guitar', 'Guitar', 'Music'),
+('piano', 'Piano', 'Music'),
+('vocals', 'Vocals', 'Music'),
+('python', 'Python Basics', 'Coding'),
+('mobile_ui', 'Mobile UI', 'Coding'),
+('web_dev', 'Web Development', 'Coding'),
+('figma', 'Figma', 'Design'),
+('ui_ux', 'UI/UX Design', 'Design'),
+('photography', 'Photography', 'Creative'),
+('video_editing', 'Video Editing', 'Creative'),
+('public_speaking', 'Public Speaking', 'Communication'),
+('spanish', 'Spanish', 'Languages'),
+('french', 'French', 'Languages'),
+('yoga', 'Yoga & Mobility', 'Fitness'),
+('finance', 'Personal Finance', 'Finance')
+on conflict (id) do nothing;
+
+-- 13h. Community Posts & Comments (#65)
+create table if not exists public.community_posts (
+    id text primary key,
+    community_id text not null references public.communities(id) on delete cascade,
+    author_id uuid not null references auth.users(id) on delete cascade,
+    author_name text not null default '',
+    body text not null check (char_length(body) between 1 and 1000),
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_community_posts_community on public.community_posts (community_id, created_at desc);
+
+alter table public.community_posts enable row level security;
+drop policy if exists "Community posts readable by authenticated users" on public.community_posts;
+create policy "Community posts readable by authenticated users"
+    on public.community_posts for select
+    to authenticated
+    using (true);
+drop policy if exists "Community members can create posts" on public.community_posts;
+create policy "Community members can create posts"
+    on public.community_posts for insert
+    to authenticated
+    with check (
+        (select auth.uid()) = author_id
+        and exists (
+            select 1 from public.community_members cm
+            where cm.community_id = community_posts.community_id
+              and cm.user_id = (select auth.uid())
+        )
+    );
+
+-- 13i. Real Workshops Backend with Capacity & Waitlist (#33, #66)
+create table if not exists public.workshops (
+    id text primary key,
+    title text not null check (char_length(title) between 3 and 80),
+    host_id uuid references auth.users(id) on delete set null,
+    host_name text not null default '',
+    community_id text references public.communities(id) on delete set null,
+    date_time_label text not null default '',
+    location text not null default '',
+    filled_seats int not null default 0 check (filled_seats >= 0),
+    total_seats int not null default 20 check (total_seats between 1 and 500),
+    credit_cost int not null default 1 check (credit_cost >= 0),
+    tone_index int not null default 0,
+    created_at timestamptz not null default now()
+);
+
+alter table public.workshops enable row level security;
+drop policy if exists "Workshops readable by everyone" on public.workshops;
+create policy "Workshops readable by everyone"
+    on public.workshops for select
+    to anon, authenticated
+    using (true);
+drop policy if exists "Authenticated users create workshops" on public.workshops;
+create policy "Authenticated users create workshops"
+    on public.workshops for insert
+    to authenticated
+    with check ((select auth.uid()) = host_id);
+
+create table if not exists public.workshop_attendees (
+    workshop_id text not null references public.workshops(id) on delete cascade,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    status text not null default 'JOINED' check (status in ('JOINED', 'WAITLISTED', 'LEFT')),
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    primary key (workshop_id, user_id)
+);
+
+alter table public.workshop_attendees enable row level security;
+drop policy if exists "Users read workshop attendance" on public.workshop_attendees;
+create policy "Users read workshop attendance"
+    on public.workshop_attendees for select
+    to authenticated
+    using (
+        user_id = (select auth.uid())
+        or exists (select 1 from public.workshops w where w.id = workshop_id and w.host_id = (select auth.uid()))
+    );
+
+-- Strengthen join_workshop_credit to check workshop seat capacity atomically (#33, #66)
+create or replace function public.join_workshop_credit(
+    p_workshop_id text,
+    p_title text default 'Workshop',
+    p_subtitle text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_id text := btrim(coalesce(p_workshop_id, ''));
+    v_ws public.workshops%rowtype;
+    v_has_ws boolean := false;
+    v_reg public.workshop_registrations%rowtype;
+    v_balance int;
+    v_cost int := 1;
+    v_seq int;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_id = '' then
+        raise exception 'Workshop ID is required';
+    end if;
+
+    perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_uid::text));
+    perform public.ensure_starter_credits_internal(v_uid);
+
+    select * into v_ws from public.workshops where id = v_clean_id for update;
+    if found then
+        v_has_ws := true;
+        v_cost := greatest(0, coalesce(v_ws.credit_cost, 1));
+    end if;
+
+    select *
+      into v_reg
+    from public.workshop_registrations
+    where workshop_id = v_clean_id
+      and user_id = v_uid
+    for update;
+
+    if found and v_reg.status = 'JOINED' then
+        return public.wallet_summary_json_internal(v_uid, false, true, 0, false);
+    end if;
+
+    if v_has_ws and v_ws.filled_seats >= v_ws.total_seats then
+        insert into public.workshop_attendees (workshop_id, user_id, status, updated_at)
+        values (v_clean_id, v_uid, 'WAITLISTED', now())
+        on conflict (workshop_id, user_id) do update
+        set status = 'WAITLISTED', updated_at = now();
+        raise exception 'Workshop is full. You have been added to the waitlist.';
+    end if;
+
+    select greatest(0, coalesce(sum(amount), 0))::int
+      into v_balance
+    from public.credit_ledger
+    where user_id = v_uid;
+
+    if v_cost > 0 and v_balance < v_cost then
+        raise exception 'Insufficient time credits';
+    end if;
+
+    if found then
+        v_seq := v_reg.join_count + 1;
+        update public.workshop_registrations
+        set status = 'JOINED', join_count = v_seq, updated_at = now()
+        where workshop_id = v_clean_id and user_id = v_uid;
+    else
+        v_seq := 1;
+        insert into public.workshop_registrations (workshop_id, user_id, status, join_count)
+        values (v_clean_id, v_uid, 'JOINED', v_seq);
+    end if;
+
+    if v_has_ws then
+        update public.workshops
+        set filled_seats = least(total_seats, filled_seats + 1)
+        where id = v_clean_id;
+        insert into public.workshop_attendees (workshop_id, user_id, status, updated_at)
+        values (v_clean_id, v_uid, 'JOINED', now())
+        on conflict (workshop_id, user_id) do update
+        set status = 'JOINED', updated_at = now();
+    end if;
+
+    if v_cost > 0 then
+        insert into public.credit_ledger (
+            id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+        )
+        values (
+            'ws_join_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_seq::text,
+            v_uid,
+            'WORKSHOP_JOINED',
+            -v_cost,
+            'workshop_join:' || v_clean_id || ':' || v_uid::text || ':' || v_seq::text,
+            v_clean_id,
+            left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 140),
+            left(btrim(coalesce(p_subtitle, '')), 200),
+            'Just now'
+        )
+        on conflict (user_id, idempotency_key) do nothing;
+    end if;
+
+    return public.wallet_summary_json_internal(v_uid, true, false, -v_cost, false);
+end;
+$$;
+
+-- 13j. Articles & Course Progress (#67)
+create table if not exists public.articles (
+    id text primary key,
+    title text not null,
+    excerpt text not null,
+    full_body text not null,
+    author_name text,
+    is_featured boolean not null default false,
+    updated_at timestamptz not null default now()
+);
+
+alter table public.articles enable row level security;
+drop policy if exists "Articles readable by everyone" on public.articles;
+create policy "Articles readable by everyone"
+    on public.articles for select
+    to anon, authenticated
+    using (true);
+
+create table if not exists public.course_progress (
+    user_id uuid not null references auth.users(id) on delete cascade,
+    course_id text not null references public.courses(id) on delete cascade,
+    completed_lessons int[] not null default '{}',
+    updated_at timestamptz not null default now(),
+    primary key (user_id, course_id)
+);
+
+alter table public.course_progress enable row level security;
+drop policy if exists "Users manage own course progress" on public.course_progress;
+create policy "Users manage own course progress"
+    on public.course_progress for all
+    to authenticated
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
+
+-- 13k. Stale device token cleanup (#47, #71)
+create or replace function public.cleanup_stale_device_tokens(p_days int default 60)
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_count int := 0;
+begin
+    delete from public.device_tokens
+    where updated_at < now() - make_interval(days => greatest(p_days, 7));
+    get diagnostics v_count = row_count;
+    return v_count;
+end;
+$$;
+
+revoke execute on function public.cleanup_stale_device_tokens(int) from public, anon, authenticated;
+
+-- 13l. In-app Account Deletion RPC (#55, #69)
+-- Deletes user profile and cascades all user-owned rows from public schema.
+-- Note: For deleting the auth.users record itself, invoke a Supabase Edge Function
+-- using the service_role key after this RPC succeeds.
+create or replace function public.delete_my_account_data()
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    delete from public.device_tokens where user_id = v_uid;
+    delete from public.notifications where recipient_id = v_uid;
+    delete from public.blocks where blocker_id = v_uid or blocked_user_id = v_uid;
+    delete from public.user_availability where user_id = v_uid;
+    delete from public.user_skills where user_id = v_uid;
+    delete from public.course_progress where user_id = v_uid;
+    delete from public.community_members where user_id = v_uid;
+    delete from public.bookmarks where user_id = v_uid;
+    delete from public.swap_requests where user_id = v_uid or sender_id = v_uid or recipient_id = v_uid;
+    delete from public.chat_threads where user_id = v_uid or peer_id = v_uid;
+    delete from public.scheduled_classes where user_id = v_uid or partner_id = v_uid;
+    delete from public.profiles where id = v_uid;
+    return true;
+end;
+$$;
+
+revoke execute on function public.delete_my_account_data() from public, anon;
+grant execute on function public.delete_my_account_data() to authenticated;
+
+-- Realtime for notifications
+do $$
+begin
+    alter publication supabase_realtime add table public.notifications;
+exception when duplicate_object then null;
+end $$;

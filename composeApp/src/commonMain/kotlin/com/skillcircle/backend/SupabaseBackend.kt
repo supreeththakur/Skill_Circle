@@ -10,12 +10,16 @@ import com.skillcircle.model.isAuthRejectionStatusCode
 import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.isDuplicateUsernameError
 import com.skillcircle.model.isSelfSwapTarget
+import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.requireValidAvatarUpload
 import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.currentEpochMillis
+import com.skillcircle.platform.loadSecureToken
+import com.skillcircle.platform.removeSecureToken
+import com.skillcircle.platform.saveSecureToken
 import io.ktor.http.ContentType
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
@@ -104,7 +108,7 @@ internal object AppStorageSessionManager : SessionManager {
     override suspend fun saveSession(session: UserSession) {
         runCatching {
             val encoded = backendJson.encodeToString(UserSession.serializer(), session)
-            AppStorage.putString(SESSION_STORAGE_KEY, encoded)
+            saveSecureToken(SESSION_STORAGE_KEY, encoded)
             val uid = session.user?.id
             if (!uid.isNullOrBlank()) {
                 AppStorage.putString("cached_uid", uid)
@@ -122,7 +126,7 @@ internal object AppStorageSessionManager : SessionManager {
     }
 
     fun loadStoredSessionSync(): UserSession? {
-        val raw = AppStorage.getString(SESSION_STORAGE_KEY, "")
+        val raw = loadSecureToken(SESSION_STORAGE_KEY).orEmpty()
         if (raw.isBlank()) return null
         return runCatching {
             backendJson.decodeFromString(UserSession.serializer(), raw)
@@ -141,7 +145,7 @@ internal object AppStorageSessionManager : SessionManager {
     fun clearAllAuthCache() {
         val sessionUid = loadStoredSessionSync()?.user?.id.orEmpty()
         val cachedUid = AppStorage.getString("cached_uid", "")
-        AppStorage.putString(SESSION_STORAGE_KEY, "")
+        removeSecureToken(SESSION_STORAGE_KEY)
         AppStorage.putString("cached_uid", "")
         AppStorage.putString("cached_profile_json", "")
         AppStorage.putBoolean("logged_in", false)
@@ -656,26 +660,32 @@ class SupabaseBackend {
         }
     }
 
-    suspend fun searchMembers(query: String): List<MemberDirectoryRow> {
+    suspend fun searchMembers(
+        query: String,
+        limit: Int = 25,
+        offset: Int = 0
+    ): List<MemberDirectoryRow> {
         val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
         val cleaned = query.trim().removePrefix("@")
-        val viaRpc = runCatching {
+        val (safeLimit, safeOffset) = normalizeSearchPage(limit, offset)
+        return runCatching {
             c.postgrest.rpc(
                 "search_members",
-                buildJsonObject { put("search_query", cleaned) }
+                buildJsonObject {
+                    put("search_query", cleaned)
+                    put("page_limit", safeLimit)
+                    put("page_offset", safeOffset)
+                }
             ).decodeList<MemberDirectoryRow>()
-        }.getOrNull()
-        if (viaRpc != null) return viaRpc
-
-        return runCatching {
-            c.postgrest["profiles"].select().decodeList<MemberDirectoryRow>().filter { member ->
-                cleaned.isEmpty() ||
-                    member.username.contains(cleaned, ignoreCase = true) ||
-                    "${member.firstName} ${member.lastName}".contains(cleaned, ignoreCase = true) ||
-                    member.occupation.contains(cleaned, ignoreCase = true) ||
-                    member.skillOwned.contains(cleaned, ignoreCase = true)
-            }
-        }.getOrDefault(emptyList())
+        }.getOrElse {
+            // Backward-compatibility retry for older 1-arg RPC signature; never fall back to raw profiles table.
+            runCatching {
+                c.postgrest.rpc(
+                    "search_members",
+                    buildJsonObject { put("search_query", cleaned) }
+                ).decodeList<MemberDirectoryRow>()
+            }.getOrDefault(emptyList())
+        }
     }
 
     suspend fun uploadAvatar(userId: String, slot: Int, bytes: ByteArray): Result<String> = runCatching {
@@ -1465,5 +1475,318 @@ class SupabaseBackend {
         runCatching {
             client?.realtime?.removeAllChannels()
         }
+    }
+
+    // ==================== PERSISTENT NOTIFICATIONS (#34, #70) ====================
+
+    suspend fun fetchNotifications(userId: String): List<NotificationRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["notifications"].select {
+                filter { eq("recipient_id", userId) }
+            }.decodeList<NotificationRow>()
+                .sortedByDescending { it.createdAt.orEmpty() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun markAllNotificationsRead(userId: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        runCatching {
+            c.postgrest.rpc("mark_all_notifications_read")
+        }.getOrElse {
+            c.postgrest["notifications"].update(
+                buildJsonObject { put("is_read", true) }
+            ) {
+                filter { eq("recipient_id", userId) }
+            }
+        }
+    }
+
+    suspend fun markNotificationRead(notificationId: String, userId: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["notifications"].update(
+            buildJsonObject { put("is_read", true) }
+        ) {
+            filter {
+                eq("id", notificationId)
+                eq("recipient_id", userId)
+            }
+        }
+    }
+
+    // ==================== DEVICE TOKENS (#47, #71) ====================
+
+    suspend fun upsertDeviceToken(userId: String, token: String, platform: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["device_tokens"].upsert(
+            buildJsonObject {
+                put("user_id", userId)
+                put("token", token.trim())
+                put("platform", platform.trim().lowercase())
+            }
+        )
+    }
+
+    suspend fun deleteDeviceToken(userId: String, token: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["device_tokens"].delete {
+            filter {
+                eq("user_id", userId)
+                eq("token", token.trim())
+            }
+        }
+    }
+
+    // ==================== REVIEWS (#60) ====================
+
+    suspend fun fetchReviewsForUser(revieweeId: String): List<ReviewRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["reviews"].select {
+                filter { eq("reviewee_id", revieweeId) }
+            }.decodeList<ReviewRow>()
+                .sortedByDescending { it.createdAt.orEmpty() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun submitReview(row: ReviewRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["reviews"].upsert(row)
+    }
+
+    // ==================== REPORTS & BLOCKS (#61) ====================
+
+    suspend fun submitReport(row: ReportRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["reports"].insert(row)
+    }
+
+    suspend fun fetchAdminReports(): List<ReportRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["reports"].select().decodeList<ReportRow>()
+                .sortedByDescending { it.createdAt.orEmpty() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun resolveReport(reportId: String, status: String = "reviewed", note: String = ""): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["reports"].update(
+            buildJsonObject {
+                put("status", status)
+                put("resolution_note", note.trim())
+            }
+        ) {
+            filter { eq("id", reportId) }
+        }
+    }
+
+    suspend fun fetchBlockedUserIds(userId: String): Set<String> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptySet()
+        return runCatching {
+            c.postgrest["blocks"].select {
+                filter { eq("blocker_id", userId) }
+            }.decodeList<BlockRow>()
+                .map { it.blockedUserId }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    suspend fun setUserBlocked(blockerId: String, targetUserId: String, blocked: Boolean): Result<Unit> = runCatching {
+        val c = ensureClient()
+        if (blocked) {
+            c.postgrest["blocks"].upsert(BlockRow(blockerId = blockerId, blockedUserId = targetUserId))
+        } else {
+            c.postgrest["blocks"].delete {
+                filter {
+                    eq("blocker_id", blockerId)
+                    eq("blocked_user_id", targetUserId)
+                }
+            }
+        }
+    }
+
+    // ==================== AVAILABILITY (#57) ====================
+
+    suspend fun fetchAvailability(userId: String): List<AvailabilityRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["user_availability"].select {
+                filter { eq("user_id", userId) }
+            }.decodeList<AvailabilityRow>()
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveAvailability(userId: String, freeDays: List<Int>, mode: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["user_availability"].delete {
+            filter { eq("user_id", userId) }
+        }
+        val validMode = when (mode) {
+            "Online", "In person", "Both" -> mode
+            else -> "Both"
+        }
+        val rows = freeDays.distinct().filter { it in 0..6 }.map { day ->
+            AvailabilityRow(userId = userId, dayOfWeek = day, startHour = 17, endHour = 19, mode = validMode)
+        }
+        if (rows.isNotEmpty()) {
+            c.postgrest["user_availability"].insert(rows)
+        }
+    }
+
+    // ==================== SWAP EXPIRY & COUNTER-PROPOSE (#58) ====================
+
+    suspend fun expireStaleSwapRequests(): Int {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return 0
+        return runCatching {
+            c.postgrest.rpc("expire_stale_swap_requests").decodeAs<Int>()
+        }.getOrDefault(0)
+    }
+
+    suspend fun counterProposeSwap(
+        swapId: String,
+        counterTime: String,
+        counterStartAtIso: String? = null,
+        counterMessage: String = ""
+    ): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "counter_propose_swap",
+            buildJsonObject {
+                put("p_swap_id", swapId)
+                put("p_counter_time", counterTime.trim())
+                if (!counterStartAtIso.isNullOrBlank()) {
+                    put("p_counter_start_at", counterStartAtIso.trim())
+                }
+                put("p_counter_message", counterMessage.trim())
+            }
+        )
+    }
+
+    // ==================== CLASS RESCHEDULE (#59) ====================
+
+    suspend fun rescheduleScheduledClass(
+        classId: String,
+        monthName: String,
+        dayOfMonth: Int,
+        year: Int,
+        timingLabel: String,
+        reason: String
+    ): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "request_reschedule_class",
+            buildJsonObject {
+                put("p_class_id", classId)
+                put("p_month_name", monthName)
+                put("p_day_of_month", dayOfMonth)
+                put("p_year", year)
+                put("p_timing_label", timingLabel)
+                put("p_reason", reason.trim())
+            }
+        )
+    }
+
+    // ==================== COMMUNITY POSTS (#65) ====================
+
+    suspend fun fetchCommunityPosts(communityId: String): List<CommunityPostRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["community_posts"].select {
+                filter { eq("community_id", communityId) }
+            }.decodeList<CommunityPostRow>()
+                .sortedByDescending { it.createdAt.orEmpty() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun createCommunityPost(row: CommunityPostRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["community_posts"].insert(row)
+    }
+
+    // ==================== WORKSHOPS (#66) ====================
+
+    suspend fun fetchWorkshops(): List<WorkshopRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["workshops"].select().decodeList<WorkshopRow>()
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun createWorkshop(row: WorkshopRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["workshops"].insert(row)
+    }
+
+    // ==================== ARTICLES & COURSE PROGRESS (#67) ====================
+
+    suspend fun fetchArticles(): List<ArticleRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["articles"].select().decodeList<ArticleRow>()
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchCourseProgress(userId: String): Map<String, Set<Int>> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyMap()
+        return runCatching {
+            c.postgrest["course_progress"].select {
+                filter { eq("user_id", userId) }
+            }.decodeList<CourseProgressRow>()
+                .associate { it.courseId to it.completedLessons.toSet() }
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun saveCourseProgress(userId: String, courseId: String, lessons: Set<Int>): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["course_progress"].upsert(
+            CourseProgressRow(
+                userId = userId,
+                courseId = courseId,
+                completedLessons = lessons.sorted()
+            )
+        )
+    }
+
+    // ==================== SKILL TAXONOMY (#63) ====================
+
+    suspend fun fetchSkillTaxonomy(): List<SkillTaxonomyRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["skills"].select().decodeList<SkillTaxonomyRow>()
+        }.getOrDefault(emptyList())
+    }
+
+    // ==================== ACCOUNT SETTINGS & DELETION (#44, #55, #69) ====================
+
+    suspend fun updateAccountEmail(newEmail: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.auth.updateUser {
+            email = newEmail.trim()
+        }
+    }
+
+    suspend fun updateAccountPassword(newPassword: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.auth.updateUser {
+            password = newPassword
+        }
+    }
+
+    suspend fun deleteMyAccountData(): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc("delete_my_account_data")
+    }
+
+    suspend fun importAuthSessionFromTokens(accessToken: String, refreshToken: String): Result<String?> = runCatching {
+        val c = ensureClient()
+        val session = UserSession(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            expiresIn = 3600L,
+            tokenType = "bearer"
+        )
+        c.auth.importSession(session)
+        c.auth.currentUserOrNull()?.id
     }
 }

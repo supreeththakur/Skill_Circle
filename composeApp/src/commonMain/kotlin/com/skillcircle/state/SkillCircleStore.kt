@@ -12,34 +12,50 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.skillcircle.backend.BackendStatus
 import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
+import com.skillcircle.backend.CommunityPostRow
 import com.skillcircle.backend.CommunityRow
 import com.skillcircle.backend.CourseRow
 import com.skillcircle.backend.CreditLedgerRow
 import com.skillcircle.backend.HistoryLogRow
 import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.MentorRow
+import com.skillcircle.backend.NotificationRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.ProfileUpdatePayload
 import com.skillcircle.backend.RemoteSnapshot
+import com.skillcircle.backend.ReportRow
+import com.skillcircle.backend.ReviewRow
 import com.skillcircle.backend.ScheduledClassRow
+import com.skillcircle.backend.SkillTaxonomyRow
 import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.backend.SwapRequestRow
+import com.skillcircle.backend.WorkshopRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.ClassCompletionGuard
 import com.skillcircle.model.CommunityGroup
+import com.skillcircle.model.CommunityPost
+import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.Course
 import com.skillcircle.model.CreditEntryType
 import com.skillcircle.model.CreditLedgerEntry
 import com.skillcircle.model.ExploreArticle
+import com.skillcircle.model.ExploreFilterState
 import com.skillcircle.model.HistoryItem
+import com.skillcircle.model.MAX_BIO_LENGTH
+import com.skillcircle.model.MAX_LOCATION_LENGTH
+import com.skillcircle.model.MAX_MESSAGE_LENGTH
+import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
 import com.skillcircle.model.Mentor
+import com.skillcircle.model.ProfileCompleteness
+import com.skillcircle.model.ReciprocalMatchResult
 import com.skillcircle.model.ScheduleInviteAcceptGuard
 import com.skillcircle.model.ScheduleInviteState
 import com.skillcircle.model.ScheduleProposal
@@ -55,12 +71,32 @@ import com.skillcircle.model.TeachSkillEntry
 import com.skillcircle.model.TimeCreditSummary
 import com.skillcircle.model.UiNotification
 import com.skillcircle.model.UserProfile
+import com.skillcircle.model.UserReview
 import com.skillcircle.model.WEEKLY_CREDITS_ALLOWANCE
 import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
 import com.skillcircle.model.WeeklyRolloutStatus
 import com.skillcircle.model.WorkshopItem
+import com.skillcircle.model.WorkshopJoinGuard
+import com.skillcircle.model.calculateProfileCompleteness
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
+import com.skillcircle.model.computeAverageRating
+import com.skillcircle.model.computeReciprocalMatch
+import com.skillcircle.model.evaluateWorkshopJoinGuard
+import com.skillcircle.model.hasScheduleConflict
+import com.skillcircle.model.parseAuthDeepLink
+import com.skillcircle.model.validateCommunityName
+import com.skillcircle.model.validateEmail
+import com.skillcircle.model.validateFutureScheduleProposal
+import com.skillcircle.model.validateOnboardingCompleteness
+import com.skillcircle.model.validatePasswordStrength
+import com.skillcircle.model.validatePhone
+import com.skillcircle.model.validateTextLength
+import com.skillcircle.model.validateUsernameFull
+import com.skillcircle.model.validateWorkLink
+import com.skillcircle.model.workshopJoinGuardMessage
+import com.skillcircle.platform.currentTimeMinutesOfDay
+import com.skillcircle.platform.openExternalUrl
 import com.skillcircle.model.canAcceptOrDeclineSwap
 import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
@@ -289,8 +325,8 @@ class SkillCircleStore {
     val bookmarkedMentorIds = mutableStateListOf<String>()
     val bookmarkedCourseIds = mutableStateListOf<String>()
 
-    // Schedule builder draft state
-    private val initialDraftDate = currentLocalDate()
+    // Schedule builder draft state (defaults to tomorrow — never a hardcoded past date #31)
+    private val initialDraftDate = currentLocalDate().plusDays(1)
     var draftTotalDays by mutableStateOf(30)
     var draftGapDays by mutableStateOf(1)
     var draftSelectedTiming by mutableStateOf("4:00 - 6:00 pm")
@@ -312,9 +348,23 @@ class SkillCircleStore {
     var activeCallThreadName by mutableStateOf<String?>(null)
     var rateSheetClass by mutableStateOf<ScheduledClass?>(null)
 
-    // Filter state for Search/Swap
+    // Filter state for Search/Swap (#62)
     var minExperienceFilter by mutableStateOf(0)
     var minRatingFilter by mutableStateOf(0f)
+    var exploreFilter by mutableStateOf(ExploreFilterState())
+
+    // Contact visibility & account recovery (#44, #55, #69)
+    var contactVisibility by mutableStateOf(ContactVisibility.ACCEPTED_SWAPS)
+    var showPasswordResetModal by mutableStateOf(false)
+    var showDeleteAccountConfirm by mutableStateOf(false)
+
+    // Blocked users, reviews, posts, taxonomy, course progress (#60, #61, #63, #65, #67)
+    val blockedUserIds = mutableStateListOf<String>()
+    val reviewsByUserId = mutableMapOf<String, List<UserReview>>()
+    val communityPostsById = mutableMapOf<String, List<CommunityPost>>()
+    val skillTaxonomy = mutableStateListOf<SkillTaxonomyRow>()
+    val completedCourseLessons = mutableMapOf<String, Set<Int>>()
+    var reportTargetMentor by mutableStateOf<Mentor?>(null)
 
     // Time credits (authoritative server ledger), Sunday rollout countdown & onboarding skill state
     var starterCredits by mutableStateOf(WEEKLY_CREDITS_ALLOWANCE)
@@ -343,11 +393,24 @@ class SkillCircleStore {
     val weeklyRollout: WeeklyRolloutStatus
         get() = calculateWeeklyRolloutStatus(weekStartSundayMs, nextSundayRefillMs, clockNowMs)
 
-    val freeDays = mutableStateListOf(0, 2, 4, 5) // Mon, Wed, Fri, Sat
+    val freeDays = mutableStateListOf<Int>()
     var preferredSwapMode by mutableStateOf("Both")
     val workshops = mutableStateListOf<WorkshopItem>().apply { addAll(SeedData.defaultWorkshops) }
     val notifications = mutableStateListOf<UiNotification>()
-    val adminReports = mutableStateListOf<AdminReportItem>().apply { addAll(SeedData.defaultAdminReports) }
+    val adminReports = mutableStateListOf<AdminReportItem>()
+    var hasSyncedNotifications by mutableStateOf(false)
+    var reviewsRevision by mutableStateOf(0)
+    var postsRevision by mutableStateOf(0)
+    var courseProgressRevision by mutableStateOf(0)
+
+    val profileCompleteness: ProfileCompleteness
+        get() = calculateProfileCompleteness(
+            fullName = userProfile.fullName,
+            teachSkills = parsedTeachSkills(),
+            wantSkills = parsedWantSkills(),
+            freeDays = freeDays.toList(),
+            bio = userProfile.description
+        )
 
     var backendRoles by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -362,11 +425,7 @@ class SkillCircleStore {
         )
 
     val unreadNotificationsCount: Int
-        get() {
-            val explicitUnread = notifications.count { it.unread }
-            val hasUnreadSwapNotif = notifications.any { it.unread && it.kind == "swap" }
-            return explicitUnread + if (pendingReceivedSwapsCount > 0 && !hasUnreadSwapNotif) 1 else 0
-        }
+        get() = notifications.count { it.unread }
 
     val unreadMessagesCount: Int
         get() = threads.count { it.hasUnread }
@@ -789,15 +848,47 @@ class SkillCircleStore {
         bookmarkedCourseIds.clear()
         selectedRecipientThreadIds.clear()
         notifications.clear()
+        hasSyncedNotifications = false
         directoryUsers.clear()
+        blockedUserIds.clear()
+        reviewsByUserId.clear()
+        communityPostsById.clear()
+        completedCourseLessons.clear()
+        reviewsRevision += 1
+        postsRevision += 1
+        courseProgressRevision += 1
+        reportTargetMentor = null
+        // Reset user-scoped preferences & filters so the next account starts clean (#35)
+        freeDays.clear()
+        preferredSwapMode = "Both"
+        contactVisibility = ContactVisibility.ACCEPTED_SWAPS
+        minExperienceFilter = 0
+        minRatingFilter = 0f
+        exploreFilter = ExploreFilterState()
+        val tomorrow = currentLocalDate().plusDays(1)
+        draftMonthIndex = tomorrow.month - 1
+        draftDayOfMonth = tomorrow.dayOfMonth
+        draftYear = tomorrow.year
+        draftSelectedTiming = "4:00 - 6:00 pm"
+        draftNote = ""
+        activeCallThreadName = null
+        selectedCourseModal = null
+        selectedArticleModal = null
+        showLanguageDialog = false
+        showSettingsDialog = false
+        showHelpDialog = false
+        showPolicyDialog = false
+        showPasswordResetModal = false
+        showDeleteAccountConfirm = false
+        adminReports.clear()
         for (i in communities.indices) {
             if (communities[i].joined) {
                 communities[i] = communities[i].copy(joined = false)
             }
         }
         for (i in workshops.indices) {
-            if (workshops[i].joined) {
-                workshops[i] = workshops[i].copy(joined = false)
+            if (workshops[i].joined || workshops[i].waitlisted) {
+                workshops[i] = workshops[i].copy(joined = false, waitlisted = false)
             }
         }
         if (catalogSource == CatalogSource.REMOTE) {
@@ -928,6 +1019,7 @@ class SkillCircleStore {
                 backendStatus = if (userId != null) BackendStatus.CONNECTED else BackendStatus.DISCONNECTED
                 if (userId != null) {
                     startRealtimeSync(userId)
+                    refreshSecondaryFeatures(userId)
                 }
             }.onFailure { err ->
                 if (syncSeq != snapshotSyncSeq || userId != currentUserId) return@onFailure
@@ -1559,6 +1651,10 @@ class SkillCircleStore {
         likesCount = remoteProfile.likesCount
         profileRating = remoteProfile.rating
         selectedLanguage = remoteProfile.language
+        preferredSwapMode = remoteProfile.preferredSwapMode.ifBlank { "Both" }
+        contactVisibility = ContactVisibility.fromWire(remoteProfile.contactVisibility)
+        freeDays.clear()
+        freeDays.addAll(remoteProfile.freeDays.filter { it in 0..6 }.distinct())
     }
 
     private fun mapMentorRow(m: MentorRow): Mentor = Mentor(
@@ -1884,7 +1980,10 @@ class SkillCircleStore {
             swapsCount = swapsCount,
             likesCount = likesCount,
             rating = profileRating,
-            language = selectedLanguage
+            language = selectedLanguage,
+            preferredSwapMode = preferredSwapMode,
+            freeDays = freeDays.toList(),
+            contactVisibility = contactVisibility.wireValue
         )
     }
 
@@ -1909,7 +2008,10 @@ class SkillCircleStore {
             achievements = p.achievements,
             avatarUrl = remoteAvatarUrl,
             secondaryAvatarUrl = remoteSecondaryAvatarUrl,
-            language = selectedLanguage
+            language = selectedLanguage,
+            preferredSwapMode = preferredSwapMode,
+            freeDays = freeDays.toList(),
+            contactVisibility = contactVisibility.wireValue
         )
     }
 
@@ -2065,8 +2167,12 @@ class SkillCircleStore {
 
     fun completeLogin(identifier: String, password: String) {
         val cleaned = identifier.trim()
-        if (!cleaned.contains("@") || password.isBlank()) {
-            showToast("Enter your account email and password")
+        validateEmail(cleaned)?.let {
+            showToast(it)
+            return
+        }
+        if (password.isBlank()) {
+            showToast("Enter your account password.")
             return
         }
         if (isAuthBusy) return
@@ -2128,16 +2234,24 @@ class SkillCircleStore {
         val cleanedLast = lastName.trim()
         val cleanedUsername = normalizeUsername(username)
         val cleanedPhone = phone.trim()
-        if (cleanedFirst.isBlank() || !cleanedEmail.contains("@")) {
-            showToast("Enter your first name and valid email")
+        if (cleanedFirst.isBlank()) {
+            showToast("Enter your first name.")
             return
         }
-        if (!isValidUsername(cleanedUsername)) {
-            showToast("Choose a valid username (3-24 chars: a-z, 0-9, _ or .)")
+        validateEmail(cleanedEmail)?.let {
+            showToast(it)
             return
         }
-        if (password.length < 6) {
-            showToast("Password must be at least 6 characters")
+        validatePhone(cleanedPhone, required = false)?.let {
+            showToast(it)
+            return
+        }
+        validateUsernameFull(cleanedUsername)?.let {
+            showToast(it)
+            return
+        }
+        validatePasswordStrength(password)?.let {
+            showToast(it)
             return
         }
         if (isAuthBusy) return
@@ -2339,11 +2453,11 @@ class SkillCircleStore {
             id = m.id,
             name = fullName,
             role = m.occupation.ifBlank { skills.firstOrNull() ?: "SkillCircle Member" },
-            rating = 4.9f,
-            experienceYears = m.experienceYears.coerceAtLeast(1),
+            rating = 0f,
+            experienceYears = m.experienceYears.coerceAtLeast(0),
             likesLabel = m.likesCount.toString(),
             swapsLabel = "${m.swapsCount}",
-            reviewsCount = maxOf(1, m.swapsCount),
+            reviewsCount = 0,
             avatar = drawableForKey(avatarKey),
             phone = "",
             email = "",
@@ -2351,7 +2465,9 @@ class SkillCircleStore {
             description = sanitizePublicCopy(m.description).ifBlank { descFallback },
             achievements = wants,
             categoryTags = tags,
-            username = handle
+            username = handle,
+            teachSkills = skills,
+            wantSkills = wants
         )
     }
 
@@ -2360,6 +2476,14 @@ class SkillCircleStore {
         if (uid == null) {
             showToast("Please sign in to complete setup")
             replaceRoot(AppRoute.Login)
+            return
+        }
+        validateOnboardingCompleteness(
+            teachSkills = parsedTeachSkills(),
+            wantSkills = parsedWantSkills(),
+            freeDays = freeDays.toList()
+        )?.let { msg ->
+            showToast(msg)
             return
         }
         if (isAuthBusy) return
@@ -2417,10 +2541,15 @@ class SkillCircleStore {
 
     fun logout() {
         val prevUid = currentUserId
+        val keepEmail = rememberPassword
         isDrawerOpen = false
         clearUserSessionData()
         supabase.clearAuthCache()
         prevUid?.let { AppStorage.putString("cached_username_$it", "") }
+        if (!keepEmail) {
+            rememberedEmail = ""
+            AppStorage.putString("remembered_email", "")
+        }
         unauthenticatedSplashRoute = AppRoute.Onboarding
         pendingExpiredSessionNotice = false
         backendStatus = BackendStatus.DISCONNECTED
@@ -3082,7 +3211,10 @@ class SkillCircleStore {
             return
         }
         val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
+        validateCommunityName(trimmed, communities.map { it.name })?.let {
+            showToast(it)
+            return
+        }
         val group = CommunityGroup(
             id = nextRemoteId("comm", uid),
             name = trimmed,
@@ -3671,6 +3803,19 @@ class SkillCircleStore {
             monthName = monthName,
             dayOfMonth = dayOfMonth
         )
+        if (resolvedDate == null) {
+            showToast("Please choose a valid class date.")
+            return
+        }
+        val cleanTiming = timingLabel.ifBlank { "4:00 - 6:00 pm" }
+        validateFutureScheduleProposal(resolvedDate, cleanTiming, currentLocalDate(), currentTimeMinutesOfDay())?.let {
+            showToast(it)
+            return
+        }
+        if (hasScheduleConflict(scheduledClasses, resolvedDate, cleanTiming)) {
+            showToast("You already have a class scheduled at that date and time.")
+            return
+        }
         val newClass = ScheduledClass(
             id = nextRemoteId("custom", uid),
             monthName = resolvedDate?.monthName ?: monthName,
@@ -3866,7 +4011,28 @@ class SkillCircleStore {
     }
 
     fun toggleFreeDay(dayIdx: Int) {
+        if (dayIdx !in 0..6) return
         if (dayIdx in freeDays) freeDays.remove(dayIdx) else freeDays.add(dayIdx)
+        val uid = currentUserId ?: return
+        backendScope.launch {
+            supabase.saveAvailability(uid, freeDays.toList(), preferredSwapMode)
+            syncProfileToBackend(
+                previousProfile = userProfile,
+                previousLanguage = selectedLanguage
+            )
+        }
+    }
+
+    fun updatePreferredSwapMode(mode: String) {
+        preferredSwapMode = mode
+        val uid = currentUserId ?: return
+        backendScope.launch {
+            supabase.saveAvailability(uid, freeDays.toList(), mode)
+            syncProfileToBackend(
+                previousProfile = userProfile,
+                previousLanguage = selectedLanguage
+            )
+        }
     }
 
     fun sendSwapProposal(
@@ -3905,6 +4071,10 @@ class SkillCircleStore {
         val cleanTime = proposedTime.trim()
         val cleanMode = mode.trim()
         val cleanMessage = message.trim()
+        validateTextLength(cleanMessage, "Message", MAX_SWAP_NOTE_LENGTH, required = false)?.let {
+            showToast(it)
+            return
+        }
         val noteText = formatSwapNote(cleanTeach, cleanLearn, cleanTime, cleanMode, cleanMessage)
         val newEntry = SwapEntry(
             id = nextRemoteId("swap", uid),
@@ -4149,6 +4319,12 @@ class SkillCircleStore {
             return
         }
         val w = workshops[idx]
+        val joinGuard = evaluateWorkshopJoinGuard(w, timeCredits, w.creditCost)
+        if (joinGuard != WorkshopJoinGuard.ALLOW_JOIN && joinGuard != WorkshopJoinGuard.ALLOW_LEAVE) {
+            pendingWorkshopIds.remove(workshopId)
+            workshopJoinGuardMessage(joinGuard, w.creditCost)?.let { showToast(it) }
+            return
+        }
         val joining = !w.joined
         backendScope.launch {
             try {
@@ -4194,7 +4370,29 @@ class SkillCircleStore {
         for (i in notifications.indices) {
             notifications[i] = notifications[i].copy(unread = false)
         }
+        syncBadgeCount()
+        val uid = currentUserId
+        if (uid != null) {
+            backendScope.launch {
+                supabase.markAllNotificationsRead(uid)
+                    .onFailure { reportBackendError("Mark notifications read", it) }
+            }
+        }
         showToast("All notifications marked read")
+    }
+
+    fun markNotificationRead(notificationId: String) {
+        val idx = notifications.indexOfFirst { it.id == notificationId }
+        if (idx >= 0 && notifications[idx].unread) {
+            notifications[idx] = notifications[idx].copy(unread = false)
+            syncBadgeCount()
+            val uid = currentUserId
+            if (uid != null) {
+                backendScope.launch {
+                    supabase.markNotificationRead(notificationId, uid)
+                }
+            }
+        }
     }
 
     fun resolveAdminReport(reportId: String) {
@@ -4204,8 +4402,523 @@ class SkillCircleStore {
         }
         val idx = adminReports.indexOfFirst { it.id == reportId }
         if (idx >= 0) {
-            adminReports[idx] = adminReports[idx].copy(resolved = true)
-            showToast("Report marked reviewed")
+            val prev = adminReports[idx]
+            adminReports[idx] = prev.copy(resolved = true)
+            backendScope.launch {
+                supabase.resolveReport(reportId, status = "reviewed")
+                    .onSuccess { showToast("Report marked reviewed") }
+                    .onFailure {
+                        val cur = adminReports.indexOfFirst { r -> r.id == reportId }
+                        if (cur >= 0) adminReports[cur] = prev
+                        reportBackendError("Resolve report", it)
+                    }
+            }
+        }
+    }
+
+    // ==================== NEW FEATURE ACTIONS (#31, #44, #55–#71) ====================
+
+    private fun refreshSecondaryFeatures(uid: String) {
+        backendScope.launch {
+            val remoteNotifs = supabase.fetchNotifications(uid)
+            if (currentUserId == uid) {
+                notifications.clear()
+                notifications.addAll(
+                    remoteNotifs.map { row ->
+                        val isMsg = row.type == "message"
+                        val isSwap = row.type == "swap" || row.type == "accept"
+                        UiNotification(
+                            id = row.id,
+                            title = row.title,
+                            subtitle = row.body,
+                            timeLabel = row.createdAt?.take(10) ?: "Recent",
+                            isToday = true,
+                            unread = !row.isRead,
+                            kind = row.type,
+                            threadId = if (isMsg) row.relatedId else null,
+                            swapTab = if (isSwap) SwapTab.RECEIVED else null,
+                            relatedId = row.relatedId,
+                            createdAt = row.createdAt
+                        )
+                    }
+                )
+                hasSyncedNotifications = true
+                syncBadgeCount()
+            }
+        }
+        backendScope.launch {
+            val blocked = supabase.fetchBlockedUserIds(uid)
+            if (currentUserId == uid) {
+                blockedUserIds.clear()
+                blockedUserIds.addAll(blocked)
+            }
+        }
+        backendScope.launch {
+            val remoteWorkshops = supabase.fetchWorkshops()
+            if (currentUserId == uid && remoteWorkshops.isNotEmpty()) {
+                val joinedSet = workshops.filter { it.joined }.map { it.id }.toSet()
+                workshops.clear()
+                workshops.addAll(
+                    remoteWorkshops.map { w ->
+                        WorkshopItem(
+                            id = w.id,
+                            title = w.title,
+                            host = w.hostName,
+                            dateTime = w.dateTimeLabel,
+                            location = w.location,
+                            filledSeats = w.filledSeats,
+                            totalSeats = w.totalSeats,
+                            toneIndex = w.toneIndex,
+                            joined = w.id in joinedSet,
+                            creditCost = w.creditCost,
+                            hostId = w.hostId,
+                            communityId = w.communityId
+                        )
+                    }
+                )
+            }
+        }
+        backendScope.launch {
+            val progress = supabase.fetchCourseProgress(uid)
+            if (currentUserId == uid) {
+                completedCourseLessons.clear()
+                completedCourseLessons.putAll(progress)
+                courseProgressRevision += 1
+            }
+        }
+        backendScope.launch {
+            val taxonomy = supabase.fetchSkillTaxonomy()
+            if (taxonomy.isNotEmpty()) {
+                skillTaxonomy.clear()
+                skillTaxonomy.addAll(taxonomy)
+            }
+        }
+        backendScope.launch {
+            supabase.expireStaleSwapRequests()
+        }
+        if (isAdmin) {
+            backendScope.launch {
+                val reports = supabase.fetchAdminReports()
+                if (currentUserId == uid) {
+                    adminReports.clear()
+                    adminReports.addAll(
+                        reports.map { r ->
+                            AdminReportItem(
+                                id = r.id,
+                                initials = r.reportedName.split(" ").filter { it.isNotBlank() }.take(2)
+                                    .joinToString("") { it.first().uppercase() }.ifBlank { "US" },
+                                name = r.reportedName.ifBlank { "Member" },
+                                reason = r.reason,
+                                resolved = r.status != "open"
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun computeMatchFor(mentor: Mentor): ReciprocalMatchResult =
+        computeReciprocalMatch(
+            myTeachSkills = parsedTeachSkills().map { it.name },
+            myWantSkills = parsedWantSkills(),
+            myLanguage = selectedLanguage,
+            myMode = preferredSwapMode,
+            myFreeDays = freeDays.toSet(),
+            candidateTeachSkills = mentor.teachSkills.ifEmpty { listOf(mentor.role) + mentor.categoryTags.take(2) },
+            candidateWantSkills = mentor.wantSkills.ifEmpty { mentor.categoryTags.drop(1) },
+            candidateLanguage = mentor.language,
+            candidateMode = mentor.preferredMode,
+            candidateFreeDays = mentor.freeDays.toSet()
+        )
+
+    fun loadReviewsFor(userId: String) {
+        if (!isUuid(userId)) return
+        backendScope.launch {
+            val rows = supabase.fetchReviewsForUser(userId)
+            reviewsByUserId[userId] = rows.map { r ->
+                UserReview(
+                    id = r.id,
+                    sessionId = r.sessionId,
+                    reviewerId = r.reviewerId,
+                    revieweeId = r.revieweeId,
+                    reviewerName = r.reviewerName.ifBlank { "SkillCircle Member" },
+                    stars = r.stars,
+                    tags = r.tags,
+                    reviewText = r.reviewText,
+                    createdAt = r.createdAt.orEmpty()
+                )
+            }
+            reviewsRevision += 1
+        }
+    }
+
+    fun reviewsFor(userId: String): List<UserReview> = reviewsByUserId[userId].orEmpty()
+
+    fun realRatingFor(userId: String, fallback: Float = 0f): Float {
+        val list = reviewsByUserId[userId]
+        return if (!list.isNullOrEmpty()) computeAverageRating(list) else fallback
+    }
+
+    fun submitUserReport(target: Mentor, reason: String, details: String) {
+        val uid = requireSignedInUser() ?: return
+        val cleanReason = reason.trim()
+        if (cleanReason.length < 3) {
+            showToast("Please select or enter a reason for reporting.")
+            return
+        }
+        val row = ReportRow(
+            id = nextRemoteId("rpt", uid),
+            reporterId = uid,
+            reportedUserId = target.id.takeIf { isUuid(it) },
+            reportedName = target.name,
+            reason = cleanReason,
+            details = details.trim().take(1000)
+        )
+        backendScope.launch {
+            supabase.submitReport(row)
+                .onSuccess { showToast("Report submitted to moderation team.") }
+                .onFailure { reportBackendError("Submit report", it) }
+        }
+    }
+
+    fun blockUser(targetId: String, targetName: String) {
+        val uid = requireSignedInUser() ?: return
+        if (!isUuid(targetId) || targetId == uid) {
+            showToast("Cannot block this profile.")
+            return
+        }
+        if (targetId !in blockedUserIds) blockedUserIds.add(targetId)
+        backendScope.launch {
+            supabase.setUserBlocked(uid, targetId, blocked = true)
+                .onSuccess {
+                    showToast("$targetName blocked.")
+                    navigateBack()
+                }
+                .onFailure {
+                    blockedUserIds.remove(targetId)
+                    reportBackendError("Block user", it)
+                }
+        }
+    }
+
+    fun unblockUser(targetId: String) {
+        val uid = requireSignedInUser() ?: return
+        blockedUserIds.remove(targetId)
+        backendScope.launch {
+            supabase.setUserBlocked(uid, targetId, blocked = false)
+                .onFailure {
+                    if (targetId !in blockedUserIds) blockedUserIds.add(targetId)
+                    reportBackendError("Unblock user", it)
+                }
+        }
+    }
+
+    fun isUserBlocked(userId: String): Boolean = userId in blockedUserIds
+
+    fun loadCommunityPosts(communityId: String) {
+        backendScope.launch {
+            val rows = supabase.fetchCommunityPosts(communityId)
+            communityPostsById[communityId] = rows.map { p ->
+                CommunityPost(
+                    id = p.id,
+                    communityId = p.communityId,
+                    authorId = p.authorId,
+                    authorName = p.authorName.ifBlank { "Member" },
+                    body = p.body,
+                    createdAt = p.createdAt.orEmpty()
+                )
+            }
+            postsRevision += 1
+        }
+    }
+
+    fun postsForCommunity(communityId: String): List<CommunityPost> =
+        communityPostsById[communityId].orEmpty()
+
+    fun createCommunityPost(communityId: String, body: String) {
+        val uid = requireSignedInUser() ?: return
+        val clean = body.trim()
+        if (clean.isEmpty()) return
+        if (clean.length > 1000) {
+            showToast("Post must be 1000 characters or fewer.")
+            return
+        }
+        val row = CommunityPostRow(
+            id = nextRemoteId("post", uid),
+            communityId = communityId,
+            authorId = uid,
+            authorName = userProfile.fullName,
+            body = clean
+        )
+        backendScope.launch {
+            supabase.createCommunityPost(row)
+                .onSuccess {
+                    loadCommunityPosts(communityId)
+                    showToast("Post published")
+                }
+                .onFailure { reportBackendError("Publish post", it) }
+        }
+    }
+
+    fun createWorkshop(
+        title: String,
+        dateTimeLabel: String,
+        location: String,
+        totalSeats: Int,
+        creditCost: Int = 1,
+        communityId: String? = null
+    ) {
+        val uid = requireSignedInUser() ?: return
+        val cleanTitle = title.trim()
+        if (cleanTitle.length < 3) {
+            showToast("Workshop title must be at least 3 characters.")
+            return
+        }
+        val row = WorkshopRow(
+            id = nextRemoteId("ws", uid),
+            title = cleanTitle.take(80),
+            hostId = uid,
+            hostName = userProfile.fullName,
+            communityId = communityId,
+            dateTimeLabel = dateTimeLabel.trim().ifBlank { "TBD" },
+            location = location.trim().ifBlank { "Online" },
+            filledSeats = 0,
+            totalSeats = totalSeats.coerceIn(1, 500),
+            creditCost = creditCost.coerceIn(0, 5),
+            toneIndex = workshops.size % 3
+        )
+        backendScope.launch {
+            supabase.createWorkshop(row)
+                .onSuccess {
+                    workshops.add(
+                        0,
+                        WorkshopItem(
+                            id = row.id,
+                            title = row.title,
+                            host = row.hostName,
+                            dateTime = row.dateTimeLabel,
+                            location = row.location,
+                            filledSeats = 0,
+                            totalSeats = row.totalSeats,
+                            toneIndex = row.toneIndex,
+                            joined = false,
+                            creditCost = row.creditCost,
+                            hostId = uid,
+                            communityId = communityId
+                        )
+                    )
+                    showToast("Workshop created!")
+                }
+                .onFailure { reportBackendError("Create workshop", it) }
+        }
+    }
+
+    fun counterProposeSwap(swapId: String, newTimeLabel: String, message: String = "") {
+        val uid = requireSignedInUser() ?: return
+        val cleanTime = newTimeLabel.trim()
+        if (cleanTime.isEmpty()) {
+            showToast("Please enter a proposed time.")
+            return
+        }
+        backendScope.launch {
+            supabase.counterProposeSwap(swapId, cleanTime, counterMessage = message)
+                .onSuccess {
+                    val idx = swaps.indexOfFirst { it.id == swapId }
+                    if (idx >= 0) {
+                        swaps[idx] = swaps[idx].copy(
+                            status = SwapStatus.COUNTER_PROPOSED,
+                            counterProposedTime = cleanTime,
+                            counterMessage = message.trim()
+                        )
+                    }
+                    showToast("Counter-proposal sent!")
+                }
+                .onFailure { reportBackendError("Counter-propose", it) }
+        }
+    }
+
+    fun rescheduleScheduledClass(
+        scheduledClass: ScheduledClass,
+        monthName: String,
+        dayOfMonth: Int,
+        year: Int,
+        timingLabel: String,
+        reason: String
+    ) {
+        val uid = requireSignedInUser() ?: return
+        val targetDate = resolveScheduledClassDateFromParts(year, monthName, dayOfMonth)
+        if (targetDate == null) {
+            showToast("Please choose a valid date.")
+            return
+        }
+        validateFutureScheduleProposal(targetDate, timingLabel, currentLocalDate(), currentTimeMinutesOfDay())?.let {
+            showToast(it)
+            return
+        }
+        backendScope.launch {
+            supabase.rescheduleScheduledClass(
+                classId = scheduledClass.id,
+                monthName = monthName,
+                dayOfMonth = dayOfMonth,
+                year = year,
+                timingLabel = timingLabel,
+                reason = reason
+            ).onSuccess {
+                refreshScheduledClasses(uid)
+                showToast("Class rescheduled to $dayOfMonth $monthName.")
+            }.onFailure { reportBackendError("Reschedule class", it) }
+        }
+    }
+
+    fun toggleCourseLessonComplete(courseId: String, lessonIndex: Int) {
+        val current = completedCourseLessons[courseId]?.toMutableSet() ?: mutableSetOf()
+        if (lessonIndex in current) current.remove(lessonIndex) else current.add(lessonIndex)
+        completedCourseLessons[courseId] = current
+        courseProgressRevision += 1
+        val uid = currentUserId ?: return
+        backendScope.launch {
+            supabase.saveCourseProgress(uid, courseId, current)
+        }
+    }
+
+    fun updateContactVisibility(visibility: ContactVisibility) {
+        contactVisibility = visibility
+        val uid = currentUserId ?: return
+        syncProfileToBackend(
+            previousProfile = userProfile,
+            previousLanguage = selectedLanguage,
+            successMessage = "Contact visibility updated"
+        )
+    }
+
+    fun changeAccountEmail(newEmail: String, onDone: (Boolean) -> Unit = {}) {
+        validateEmail(newEmail)?.let {
+            showToast(it)
+            onDone(false)
+            return
+        }
+        backendScope.launch {
+            supabase.updateAccountEmail(newEmail)
+                .onSuccess {
+                    showToast("Confirmation email sent to ${newEmail.trim()}.")
+                    onDone(true)
+                }
+                .onFailure {
+                    reportBackendError("Change email", it)
+                    onDone(false)
+                }
+        }
+    }
+
+    fun changeAccountPassword(newPassword: String, onDone: (Boolean) -> Unit = {}) {
+        validatePasswordStrength(newPassword)?.let {
+            showToast(it)
+            onDone(false)
+            return
+        }
+        backendScope.launch {
+            supabase.updateAccountPassword(newPassword)
+                .onSuccess {
+                    showPasswordResetModal = false
+                    showToast("Password updated successfully.")
+                    onDone(true)
+                }
+                .onFailure {
+                    reportBackendError("Change password", it)
+                    onDone(false)
+                }
+        }
+    }
+
+    fun deleteAccount(onDone: (Boolean) -> Unit = {}) {
+        val uid = requireSignedInUser() ?: run {
+            onDone(false)
+            return
+        }
+        backendScope.launch {
+            supabase.deleteMyAccountData()
+                .onSuccess {
+                    clearUserSessionData()
+                    supabase.clearAuthCache()
+                    supabase.disconnectRealtime()
+                    supabase.signOut()
+                    replaceRoot(AppRoute.Onboarding)
+                    showToast("Account data deleted.")
+                    onDone(true)
+                }
+                .onFailure {
+                    reportBackendError("Delete account", it)
+                    onDone(false)
+                }
+        }
+    }
+
+    fun openExternalLink(url: String) {
+        if (!openExternalUrl(url)) {
+            showToast("Could not open link: $url")
+        }
+    }
+
+    fun handleAuthDeepLink(rawUri: String) {
+        val parsed = parseAuthDeepLink(rawUri)
+        when (parsed.kind) {
+            "error" -> showToast(parsed.errorMessage ?: "Verification link expired or invalid.")
+            "recovery" -> {
+                val at = parsed.accessToken
+                val rt = parsed.refreshToken
+                if (!at.isNullOrBlank() && !rt.isNullOrBlank()) {
+                    backendScope.launch {
+                        supabase.importAuthSessionFromTokens(at, rt)
+                            .onSuccess { uid ->
+                                if (!uid.isNullOrBlank()) {
+                                    currentUserId = uid
+                                    isLoggedIn = true
+                                }
+                                showPasswordResetModal = true
+                                showToast("Enter your new password.")
+                            }
+                            .onFailure {
+                                showToast("This reset link expired or was already used.")
+                            }
+                    }
+                } else {
+                    showToast("Invalid password reset link.")
+                }
+            }
+            "signup" -> {
+                val at = parsed.accessToken
+                val rt = parsed.refreshToken
+                if (!at.isNullOrBlank() && !rt.isNullOrBlank()) {
+                    backendScope.launch {
+                        supabase.importAuthSessionFromTokens(at, rt)
+                            .onSuccess { uid ->
+                                if (!uid.isNullOrBlank()) {
+                                    currentUserId = uid
+                                    isLoggedIn = true
+                                    syncFromSupabase(uid)
+                                    replaceRoot(AppRoute.Home)
+                                    showToast("Email verified! Welcome to SkillCircle.")
+                                }
+                            }
+                            .onFailure {
+                                showToast("This verification link expired or was already used.")
+                            }
+                    }
+                } else {
+                    showToast("Email verified! Please sign in.")
+                    navigate(AppRoute.Login)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun registerPushToken(token: String, platform: String) {
+        val uid = currentUserId ?: return
+        if (token.isBlank()) return
+        backendScope.launch {
+            supabase.upsertDeviceToken(uid, token, platform)
         }
     }
 }

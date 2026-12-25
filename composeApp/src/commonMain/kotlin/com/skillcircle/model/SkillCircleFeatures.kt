@@ -1,0 +1,506 @@
+package com.skillcircle.model
+
+// Shared constants, URLs, validation, reciprocal matching, search escaping,
+// availability, swap expiry/counter-proposal, session lifecycle, reviews,
+// moderation, skill taxonomy, onboarding completeness, notifications, and
+// workshop guards for issues #31–#71.
+
+object AppLinks {
+    const val PRIVACY_POLICY_URL = "https://skillcircle.app/privacy"
+    const val TERMS_OF_SERVICE_URL = "https://skillcircle.app/terms"
+    const val AUTH_REDIRECT_SCHEME = "skillcircle"
+    const val AUTH_REDIRECT_HOST = "auth"
+    const val AUTH_REDIRECT_PATH = "/callback"
+    const val AUTH_REDIRECT_URL = "skillcircle://auth/callback"
+}
+
+// ==================== TEXT LENGTH LIMITS (#40) ====================
+
+const val MAX_BIO_LENGTH = 500
+const val MAX_LOCATION_LENGTH = 100
+const val MAX_SKILL_NAME_LENGTH = 60
+const val MAX_MESSAGE_LENGTH = 1000
+const val MAX_SWAP_NOTE_LENGTH = 500
+const val MAX_COMMUNITY_NAME_LENGTH = 60
+const val MAX_COMMUNITY_DESC_LENGTH = 400
+const val MAX_REVIEW_LENGTH = 600
+const val MAX_REPORT_REASON_LENGTH = 300
+const val MAX_WORKSHOP_TITLE_LENGTH = 80
+const val MAX_WORKSHOP_LOCATION_LENGTH = 120
+const val MAX_POST_LENGTH = 1000
+const val MIN_USER_AGE_YEARS = 13
+const val MAX_USER_AGE_YEARS = 100
+const val DEFAULT_SEARCH_PAGE_SIZE = 20
+const val MAX_SEARCH_PAGE_SIZE = 50
+const val SWAP_EXPIRY_DEFAULT_HOURS = 72L
+
+val RESERVED_USERNAMES: Set<String> = setOf(
+    "admin", "administrator", "root", "system", "support", "help",
+    "skillcircle", "official", "moderator", "mod", "staff", "api",
+    "auth", "login", "signup", "settings", "profile", "null", "undefined"
+)
+
+// ==================== SEARCH ESCAPING & PAGINATION (#39) ====================
+
+/**
+ * Escapes SQL LIKE wildcards (`\`, `%`, `_`) so user input is matched literally.
+ */
+fun escapeSqlLikePattern(raw: String): String {
+    val sb = StringBuilder(raw.length)
+    for (c in raw) {
+        when (c) {
+            '\\', '%', '_' -> {
+                sb.append('\\')
+                sb.append(c)
+            }
+            else -> sb.append(c)
+        }
+    }
+    return sb.toString()
+}
+
+fun normalizeSearchPage(limit: Int, offset: Int): Pair<Int, Int> =
+    limit.coerceIn(1, MAX_SEARCH_PAGE_SIZE) to offset.coerceAtLeast(0)
+
+// ==================== VALIDATORS (#40) ====================
+
+private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$")
+private val PHONE_ALLOWED_REGEX = Regex("^\\+?[0-9\\s\\-()]{7,20}$")
+private val URL_REGEX = Regex("^https?://[^\\s/$.?#].[^\\s]*$", RegexOption.IGNORE_CASE)
+
+fun validateEmail(raw: String): String? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return "Email address is required."
+    if (clean.length > 254) return "Email address is too long."
+    if (!EMAIL_REGEX.matches(clean)) return "Enter a valid email address (e.g. name@example.com)."
+    return null
+}
+
+fun validatePasswordStrength(raw: String): String? {
+    if (raw.length < 8) return "Password must be at least 8 characters."
+    if (raw.length > 128) return "Password must be 128 characters or fewer."
+    val hasLetter = raw.any { it.isLetter() }
+    val hasDigit = raw.any { it.isDigit() }
+    if (!hasLetter || !hasDigit) return "Password must include at least one letter and one number."
+    return null
+}
+
+fun validatePhone(raw: String, required: Boolean = false): String? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return if (required) "Phone number is required." else null
+    if (!PHONE_ALLOWED_REGEX.matches(clean)) return "Enter a valid phone number (7–15 digits)."
+    val digits = clean.count { it.isDigit() }
+    if (digits !in 7..15) return "Enter a valid phone number (7–15 digits)."
+    return null
+}
+
+fun validateUsernameFull(raw: String): String? {
+    val clean = normalizeUsername(raw)
+    if (clean.length !in 3..24) return "Username must be 3–24 characters."
+    if (!clean.all { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '.' }) {
+        return "Username can only contain letters, numbers, underscores, and dots."
+    }
+    if (clean in RESERVED_USERNAMES) return "That username is reserved. Please choose another."
+    if (clean.startsWith('.') || clean.endsWith('.') || clean.contains("..")) {
+        return "Username cannot start/end with a dot or contain consecutive dots."
+    }
+    return null
+}
+
+fun validateDobAgeRange(date: CalendarDate, today: CalendarDate): String? {
+    if (!date.isValid()) return "Please choose a valid date of birth."
+    if (date > today) return "Date of birth cannot be in the future."
+    var age = today.year - date.year
+    if (today.month < date.month || (today.month == date.month && today.dayOfMonth < date.dayOfMonth)) {
+        age -= 1
+    }
+    return when {
+        age < MIN_USER_AGE_YEARS -> "You must be at least $MIN_USER_AGE_YEARS years old to use SkillCircle."
+        age > MAX_USER_AGE_YEARS -> "Please enter a valid date of birth."
+        else -> null
+    }
+}
+
+fun validateTextLength(value: String, fieldLabel: String, maxLength: Int, required: Boolean = false): String? {
+    val clean = value.trim()
+    if (required && clean.isEmpty()) return "$fieldLabel is required."
+    if (clean.length > maxLength) return "$fieldLabel must be $maxLength characters or fewer."
+    return null
+}
+
+fun validateWorkLink(raw: String): String? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return null
+    if (clean.length > 250) return "Link must be 250 characters or fewer."
+    if (!URL_REGEX.matches(clean)) return "Enter a valid link starting with https:// or http://"
+    return null
+}
+
+fun validateCommunityName(name: String, existingNames: Collection<String>): String? {
+    val clean = name.trim()
+    if (clean.length < 3) return "Community name must be at least 3 characters."
+    if (clean.length > MAX_COMMUNITY_NAME_LENGTH) return "Community name must be $MAX_COMMUNITY_NAME_LENGTH characters or fewer."
+    if (existingNames.any { it.trim().equals(clean, ignoreCase = true) }) {
+        return "A community with that name already exists."
+    }
+    return null
+}
+
+// ==================== FUTURE DATE / TIME VALIDATION (#31) ====================
+
+fun isFutureCalendarDate(date: CalendarDate, today: CalendarDate): Boolean =
+    date.isValid() && date >= today
+
+fun isFutureScheduledSlot(
+    date: CalendarDate,
+    timingLabel: String,
+    today: CalendarDate,
+    nowMinutesOfDay: Int? = null
+): Boolean {
+    if (!date.isValid()) return false
+    if (date > today) return true
+    if (date < today) return false
+    if (nowMinutesOfDay == null) return true
+    val startMin = parseStartTimeMinutes(timingLabel)
+    return startMin > nowMinutesOfDay
+}
+
+fun validateFutureScheduleProposal(
+    date: CalendarDate,
+    timingLabel: String,
+    today: CalendarDate,
+    nowMinutesOfDay: Int? = null
+): String? {
+    if (!date.isValid()) return "Please choose a valid date."
+    if (date < today) return "Please choose today or a future date."
+    if (date == today && nowMinutesOfDay != null && parseStartTimeMinutes(timingLabel) <= nowMinutesOfDay) {
+        return "Please choose a future time slot."
+    }
+    if (timingLabel.isBlank()) return "Please choose a time slot."
+    return null
+}
+
+// ==================== ONBOARDING COMPLETENESS (#64) ====================
+
+data class ProfileCompleteness(
+    val completedSteps: Int,
+    val totalSteps: Int,
+    val missingItems: List<String>
+) {
+    val fraction: Float
+        get() = if (totalSteps <= 0) 1f else (completedSteps.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
+    val isMatchable: Boolean
+        get() = "Teach skill" !in missingItems && "Learn skill" !in missingItems
+}
+
+fun calculateProfileCompleteness(
+    fullName: String,
+    teachSkills: List<TeachSkillEntry>,
+    wantSkills: List<String>,
+    freeDays: List<Int>,
+    bio: String
+): ProfileCompleteness {
+    val missing = mutableListOf<String>()
+    var done = 0
+    val total = 5
+    if (fullName.isNotBlank() && fullName != "SkillCircle Member") done++ else missing.add("Name")
+    if (teachSkills.isNotEmpty()) done++ else missing.add("Teach skill")
+    if (wantSkills.isNotEmpty()) done++ else missing.add("Learn skill")
+    if (freeDays.isNotEmpty()) done++ else missing.add("Availability")
+    if (bio.trim().length >= 10) done++ else missing.add("Short bio")
+    return ProfileCompleteness(completedSteps = done, totalSteps = total, missingItems = missing)
+}
+
+fun validateOnboardingCompleteness(
+    teachSkills: List<TeachSkillEntry>,
+    wantSkills: List<String>,
+    freeDays: List<Int>
+): String? = when {
+    teachSkills.isEmpty() -> "Add at least one skill you can teach to continue."
+    wantSkills.isEmpty() -> "Choose at least one skill you want to learn to continue."
+    freeDays.isEmpty() -> "Select at least one day you are available to swap."
+    else -> null
+}
+
+// ==================== AVAILABILITY (#57) ====================
+
+data class AvailabilitySlot(
+    val dayOfWeek: Int, // 0 = Mon .. 6 = Sun
+    val startHour: Int = 17,
+    val endHour: Int = 19,
+    val mode: String = "Both"
+) {
+    fun formatLabel(): String {
+        val dayName = WEEKDAY_SHORT_NAMES_MON_FIRST.getOrElse(dayOfWeek) { "Day" }
+        return "$dayName · ${formatHour12(startHour)} – ${formatHour12(endHour)}"
+    }
+}
+
+fun formatHour12(hour24: Int): String {
+    val h = ((hour24 % 24) + 24) % 24
+    return when {
+        h == 0 -> "12:00 am"
+        h < 12 -> "$h:00 am"
+        h == 12 -> "12:00 pm"
+        else -> "${h - 12}:00 pm"
+    }
+}
+
+fun hasScheduleConflict(
+    existingClasses: List<ScheduledClass>,
+    proposedDate: CalendarDate,
+    proposedTiming: String
+): Boolean {
+    val proposedMinutes = parseStartTimeMinutes(proposedTiming)
+    return filterActiveScheduledClasses(existingClasses).any { cls ->
+        val clsDate = resolveScheduledClassDate(cls) ?: return@any false
+        clsDate == proposedDate && parseStartTimeMinutes(cls.timingLabel) == proposedMinutes
+    }
+}
+
+// ==================== RECIPROCAL MATCHING (#36, #56, #62) ====================
+
+enum class ExploreSortOption(val label: String) {
+    BEST_MATCH("Best match"),
+    HIGHEST_RATED("Highest rated"),
+    MOST_EXPERIENCED("Most experienced")
+}
+
+data class ExploreFilterState(
+    val minExperience: Int = 0,
+    val minRating: Float = 0f,
+    val mode: String = "All", // All, Online, In person
+    val level: String = "All", // All, Beginner, Intermediate, Advanced
+    val language: String = "All",
+    val availabilityDay: Int? = null, // 0=Mon..6=Sun or null
+    val sortBy: ExploreSortOption = ExploreSortOption.BEST_MATCH
+) {
+    val activeFilterCount: Int
+        get() = listOf(
+            minExperience > 0,
+            minRating > 0f,
+            mode != "All",
+            level != "All",
+            language != "All",
+            availabilityDay != null
+        ).count { it }
+}
+
+data class ReciprocalMatchResult(
+    val score: Int, // 0..100, null/0 means no reciprocal overlap
+    val reason: String,
+    val teachesWhatIWant: List<String>,
+    val wantsWhatITeach: List<String>
+) {
+    val isReciprocal: Boolean
+        get() = teachesWhatIWant.isNotEmpty() && wantsWhatITeach.isNotEmpty()
+}
+
+private fun skillTokensMatch(a: String, b: String): Boolean {
+    val ca = a.trim().lowercase()
+    val cb = b.trim().lowercase()
+    if (ca.isEmpty() || cb.isEmpty()) return false
+    return ca == cb || ca.contains(cb) || cb.contains(ca)
+}
+
+fun computeReciprocalMatch(
+    myTeachSkills: List<String>,
+    myWantSkills: List<String>,
+    myLanguage: String,
+    myMode: String,
+    myFreeDays: Set<Int>,
+    candidateTeachSkills: List<String>,
+    candidateWantSkills: List<String>,
+    candidateLanguage: String = "",
+    candidateMode: String = "",
+    candidateFreeDays: Set<Int> = emptySet()
+): ReciprocalMatchResult {
+    val teachesIWant = candidateTeachSkills.filter { cand ->
+        myWantSkills.any { want -> skillTokensMatch(cand, want) }
+    }.distinct()
+    val wantsITeach = candidateWantSkills.filter { cand ->
+        myTeachSkills.any { teach -> skillTokensMatch(cand, teach) }
+    }.distinct()
+
+    if (teachesIWant.isEmpty() && wantsITeach.isEmpty()) {
+        return ReciprocalMatchResult(
+            score = 0,
+            reason = if (candidateTeachSkills.isNotEmpty()) "Teaches ${candidateTeachSkills.first()}" else "SkillCircle member",
+            teachesWhatIWant = emptyList(),
+            wantsWhatITeach = emptyList()
+        )
+    }
+
+    var score = 0
+    if (teachesIWant.isNotEmpty()) score += 40
+    if (wantsITeach.isNotEmpty()) score += 40
+    if (teachesIWant.size > 1) score += 5
+    if (wantsITeach.size > 1) score += 5
+    if (myLanguage.isNotBlank() && candidateLanguage.isNotBlank() &&
+        myLanguage.equals(candidateLanguage, ignoreCase = true)
+    ) {
+        score += 4
+    }
+    if (myMode.equals("Both", ignoreCase = true) || candidateMode.equals("Both", ignoreCase = true) ||
+        (myMode.isNotBlank() && candidateMode.equals(myMode, ignoreCase = true))
+    ) {
+        score += 3
+    }
+    if (myFreeDays.isNotEmpty() && candidateFreeDays.isNotEmpty() && myFreeDays.intersect(candidateFreeDays).isNotEmpty()) {
+        score += 3
+    }
+
+    val reason = when {
+        teachesIWant.isNotEmpty() && wantsITeach.isNotEmpty() ->
+            "Teaches ${teachesIWant.first()}, wants ${wantsITeach.first()}"
+        teachesIWant.isNotEmpty() ->
+            "Teaches ${teachesIWant.first()}"
+        else ->
+            "Wants to learn ${wantsITeach.first()}"
+    }
+
+    return ReciprocalMatchResult(
+        score = score.coerceIn(0, 100),
+        reason = reason,
+        teachesWhatIWant = teachesIWant,
+        wantsWhatITeach = wantsITeach
+    )
+}
+
+// ==================== WORKSHOP JOIN GUARD (#33, #66) ====================
+
+enum class WorkshopJoinGuard {
+    ALLOW_JOIN,
+    ALLOW_LEAVE,
+    ALREADY_FULL,
+    INSUFFICIENT_CREDITS
+}
+
+fun evaluateWorkshopJoinGuard(
+    workshop: WorkshopItem,
+    availableCredits: Int,
+    creditCost: Int = 1
+): WorkshopJoinGuard {
+    if (workshop.joined) return WorkshopJoinGuard.ALLOW_LEAVE
+    if (workshop.filledSeats >= workshop.totalSeats) return WorkshopJoinGuard.ALREADY_FULL
+    if (availableCredits < creditCost) return WorkshopJoinGuard.INSUFFICIENT_CREDITS
+    return WorkshopJoinGuard.ALLOW_JOIN
+}
+
+fun workshopJoinGuardMessage(guard: WorkshopJoinGuard, creditCost: Int = 1): String? = when (guard) {
+    WorkshopJoinGuard.ALLOW_JOIN, WorkshopJoinGuard.ALLOW_LEAVE -> null
+    WorkshopJoinGuard.ALREADY_FULL -> "This workshop is full. Join the waitlist to be notified if a seat opens."
+    WorkshopJoinGuard.INSUFFICIENT_CREDITS -> "You need at least $creditCost time credit to join this workshop."
+}
+
+// ==================== REVIEWS (#60) ====================
+
+data class UserReview(
+    val id: String,
+    val sessionId: String,
+    val reviewerId: String,
+    val revieweeId: String,
+    val reviewerName: String,
+    val stars: Int,
+    val tags: List<String> = emptyList(),
+    val reviewText: String = "",
+    val createdAt: String = ""
+)
+
+fun computeAverageRating(reviews: List<UserReview>): Float {
+    if (reviews.isEmpty()) return 0f
+    val sum = reviews.sumOf { it.stars.coerceIn(1, 5) }
+    val raw = sum.toFloat() / reviews.size.toFloat()
+    return ((raw * 10f).toInt() / 10f)
+}
+
+// ==================== COMMUNITY POSTS (#65) ====================
+
+data class CommunityPost(
+    val id: String,
+    val communityId: String,
+    val authorId: String,
+    val authorName: String,
+    val body: String,
+    val createdAt: String = ""
+)
+
+// ==================== CONTACT VISIBILITY (#69, #55) ====================
+
+enum class ContactVisibility(val wireValue: String, val label: String) {
+    ACCEPTED_SWAPS("accepted_swaps", "Only after accepted swap"),
+    NOBODY("nobody", "Nobody (hidden)"),
+    EVERYONE("everyone", "Everyone signed in");
+
+    companion object {
+        fun fromWire(raw: String?): ContactVisibility =
+            when (raw?.trim()?.lowercase()) {
+                "nobody" -> NOBODY
+                "everyone" -> EVERYONE
+                else -> ACCEPTED_SWAPS
+            }
+    }
+}
+
+// ==================== AUTH DEEP LINK PARSING (#44) ====================
+
+data class AuthDeepLinkOutcome(
+    val kind: String, // "recovery", "signup", "error", "unknown"
+    val accessToken: String? = null,
+    val refreshToken: String? = null,
+    val code: String? = null,
+    val errorCode: String? = null,
+    val errorMessage: String? = null
+)
+
+private fun parseQueryPairs(raw: String): Map<String, String> {
+    if (raw.isBlank()) return emptyMap()
+    val out = mutableMapOf<String, String>()
+    raw.split('&').forEach { part ->
+        val eq = part.indexOf('=')
+        if (eq > 0) {
+            val key = part.substring(0, eq).trim().lowercase()
+            val value = part.substring(eq + 1).trim()
+                .replace("%20", " ")
+                .replace("+", " ")
+                .replace("%3A", ":")
+                .replace("%2F", "/")
+                .replace("%2B", "+")
+                .replace("%3D", "=")
+            if (key.isNotEmpty()) out[key] = value
+        }
+    }
+    return out
+}
+
+fun parseAuthDeepLink(rawUri: String): AuthDeepLinkOutcome {
+    val uri = rawUri.trim()
+    if (uri.isEmpty()) return AuthDeepLinkOutcome(kind = "unknown")
+    val queryPart = uri.substringAfter('?', "").substringBefore('#')
+    val fragmentPart = uri.substringAfter('#', "")
+    val params = parseQueryPairs(queryPart) + parseQueryPairs(fragmentPart)
+
+    val err = params["error"] ?: params["error_code"]
+    if (!err.isNullOrBlank()) {
+        val desc = params["error_description"]?.takeIf { it.isNotBlank() }
+            ?: when (err.lowercase()) {
+                "access_denied", "otp_expired" -> "This link has expired or was already used. Please request a new one."
+                else -> "Could not complete verification. Please try again."
+            }
+        return AuthDeepLinkOutcome(kind = "error", errorCode = err, errorMessage = desc)
+    }
+
+    val type = params["type"]?.lowercase().orEmpty()
+    val accessToken = params["access_token"]?.takeIf { it.isNotBlank() }
+    val refreshToken = params["refresh_token"]?.takeIf { it.isNotBlank() }
+    val code = params["code"]?.takeIf { it.isNotBlank() }
+
+    return when {
+        type == "recovery" -> AuthDeepLinkOutcome("recovery", accessToken, refreshToken, code)
+        type == "signup" || type == "email_change" || type == "magiclink" ->
+            AuthDeepLinkOutcome("signup", accessToken, refreshToken, code)
+        accessToken != null || code != null ->
+            AuthDeepLinkOutcome("signup", accessToken, refreshToken, code)
+        else -> AuthDeepLinkOutcome("unknown")
+    }
+}

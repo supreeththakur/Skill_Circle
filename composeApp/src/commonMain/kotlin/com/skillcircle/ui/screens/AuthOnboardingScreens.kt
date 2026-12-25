@@ -57,7 +57,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
+import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.validateEmail
+import com.skillcircle.model.validatePasswordStrength
+import com.skillcircle.model.validatePhone
+import com.skillcircle.model.validateUsernameFull
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.platform.rememberPhotoPicker
@@ -449,25 +454,6 @@ fun LoginScreen(store: SkillCircleStore) {
             HorizontalDivider(modifier = Modifier.weight(1f), color = SkillCircleColors.Hairline)
         }
 
-        Spacer(Modifier.height(20.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            SecondaryButton(
-                text = "Google",
-                onClick = { store.showToast("Google sign-in coming soon — use email login") },
-                modifier = Modifier.weight(1f),
-                height = 50.dp
-            )
-            SecondaryButton(
-                text = "Apple",
-                onClick = { store.showToast("Apple sign-in coming soon — use email login") },
-                modifier = Modifier.weight(1f),
-                height = 50.dp
-            )
-        }
-
         Spacer(Modifier.height(26.dp))
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -636,21 +622,41 @@ fun CreateAccountScreen(store: SkillCircleStore) {
             PrimaryButton(
                 text = if (store.isAuthBusy) "Creating account..." else "Continue",
                 onClick = {
-                    when {
-                        firstName.isBlank() || email.isBlank() || password.length < 6 -> {
-                            store.showToast("Enter first name, valid email, and 6+ character password")
-                        }
-                        !isValidUsername(username) -> {
-                            store.showToast("Choose a valid username (3-24 chars: a-z, 0-9, _ or .)")
-                        }
-                        else -> {
-                            store.beginRegistration(firstName, lastName, username, phone, email, password)
-                        }
+                    val err = when {
+                        firstName.isBlank() -> "Enter your first name."
+                        else -> validateEmail(email)
+                            ?: validatePhone(phone, required = false)
+                            ?: validateUsernameFull(username)
+                            ?: validatePasswordStrength(password)
+                    }
+                    if (err != null) {
+                        store.showToast(err)
+                    } else {
+                        store.beginRegistration(firstName, lastName, username, phone, email, password)
                     }
                 },
                 enabled = !store.isAuthBusy,
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "Privacy Policy",
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Secondary,
+                    modifier = Modifier.clickable { store.openExternalLink(AppLinks.PRIVACY_POLICY_URL) }
+                )
+                Text("  ·  ", fontSize = 12.sp, color = SkillCircleColors.Faint)
+                Text(
+                    text = "Terms of Service",
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Secondary,
+                    modifier = Modifier.clickable { store.openExternalLink(AppLinks.TERMS_OF_SERVICE_URL) }
+                )
+            }
         }
 
         Spacer(Modifier.height(18.dp))
@@ -900,7 +906,7 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
                     GlassChip(
                         label = mode,
                         selected = store.preferredSwapMode == mode,
-                        onClick = { store.preferredSwapMode = mode }
+                        onClick = { store.updatePreferredSwapMode(mode) }
                     )
                 }
             }
