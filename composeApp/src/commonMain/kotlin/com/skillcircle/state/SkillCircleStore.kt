@@ -323,7 +323,9 @@ class SkillCircleStore {
     var isLoggedIn by mutableStateOf(false)
     var allowRememberedEmailPolicy by mutableStateOf(DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY)
     var rememberPassword by mutableStateOf(AppStorage.getBoolean("remember_pw", DEFAULT_REMEMBER_ME_ENABLED))
-    var notificationsEnabled by mutableStateOf(AppStorage.getBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED))
+    private var _notificationsEnabled by mutableStateOf(AppStorage.getBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED))
+    val notificationsEnabled: Boolean
+        get() = _notificationsEnabled
     var rememberedEmail by mutableStateOf(
         resolveRememberedEmailForSave(
             rememberMeEnabled = AppStorage.getBoolean("remember_pw", DEFAULT_REMEMBER_ME_ENABLED),
@@ -685,7 +687,7 @@ class SkillCircleStore {
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
-        notificationsEnabled = enabled
+        _notificationsEnabled = enabled
         AppStorage.putBoolean("notifications_enabled", enabled)
         if (enabled) {
             requestNotificationPermission()
@@ -908,7 +910,7 @@ class SkillCircleStore {
         isPremium = false
         selectedPlanId = DEFAULT_SELECTED_PLAN_ID
         selectedLanguage = DEFAULT_LANGUAGE
-        notificationsEnabled = DEFAULT_NOTIFICATIONS_ENABLED
+        _notificationsEnabled = DEFAULT_NOTIFICATIONS_ENABLED
         AppStorage.putBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED)
         swapsCount = 0
         likesCount = 0
