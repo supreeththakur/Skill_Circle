@@ -25,8 +25,13 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
 
       - name: Run shared unit tests
         run: ./gradlew :composeApp:testAndroidHostTest --stacktrace
@@ -46,7 +51,7 @@ jobs:
 
   ios:
     name: iOS Build & Smoke Tests
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -58,12 +63,26 @@ jobs:
           java-version: "21"
           cache: gradle
 
+      - name: Select available iOS simulator
+        id: sim
+        run: |
+          SIM_ID="$(xcrun simctl list devices available -j | jq -r '
+            [.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.isAvailable == true and (.name | test("^iPhone")))][0].udid // empty
+          ')"
+          if [ -z "$SIM_ID" ]; then
+            echo "ERROR: No available iPhone simulator found." >&2
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Selected simulator UDID: $SIM_ID"
+          echo "udid=$SIM_ID" >> "$GITHUB_OUTPUT"
+
       - name: Build and test iOS simulator target
         run: |
           xcodebuild \
             -project iosApp/SkillCircle.xcodeproj \
             -scheme SkillCircle \
             -sdk iphonesimulator \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             CODE_SIGNING_ALLOWED=NO \
             build test
