@@ -631,6 +631,20 @@ fun computeAverageRating(reviews: List<UserReview>): Float {
     return ((raw * 10f).toInt() / 10f)
 }
 
+/**
+ * Resolves the rating to display for a user or profile.
+ * Once reviews have been loaded for the user ([loadedReviews] != null), always derives the
+ * rating strictly from those reviews (returning 0f when none exist) instead of a stale fallback.
+ */
+fun resolveDisplayedRating(
+    loadedReviews: List<UserReview>?,
+    fallbackRating: Float = 0f
+): Float = if (loadedReviews != null) {
+    computeAverageRating(loadedReviews)
+} else {
+    fallbackRating.coerceIn(0f, 5f)
+}
+
 // ==================== COMMUNITY POSTS (#65) ====================
 
 data class CommunityPost(
@@ -813,3 +827,81 @@ fun rollbackNotificationReadState(
         item
     }
 }
+
+// ==================== SESSION RESET & PRIVACY POLICY (#35) ====================
+
+const val DEFAULT_REMEMBER_ME_ENABLED = false
+const val DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY = true
+const val DEFAULT_NOTIFICATIONS_ENABLED = true
+const val DEFAULT_PREFERRED_SWAP_MODE = "Both"
+const val DEFAULT_LANGUAGE = "English"
+const val DEFAULT_SELECTED_PLAN_ID = "plan_3m"
+const val DEFAULT_DRAFT_TOTAL_DAYS = 30
+const val DEFAULT_DRAFT_GAP_DAYS = 1
+const val DEFAULT_DRAFT_TIMING = "4:00 - 6:00 pm"
+
+data class RememberedEmailOutcome(
+    val rememberMeEnabled: Boolean,
+    val rememberedEmail: String
+)
+
+/**
+ * Retains the remembered email on logout/session end only when Remember me is enabled
+ * and the active policy permits storing emails on device.
+ */
+fun resolveRememberedEmailOnLogout(
+    rememberMeEnabled: Boolean,
+    currentEmail: String,
+    allowRememberedEmailPolicy: Boolean = DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY
+): RememberedEmailOutcome {
+    val allowed = rememberMeEnabled && allowRememberedEmailPolicy
+    return RememberedEmailOutcome(
+        rememberMeEnabled = allowed,
+        rememberedEmail = if (allowed) currentEmail.trim() else ""
+    )
+}
+
+/**
+ * Returns the email to persist/prefill on device only when Remember me is enabled
+ * and policy permits it.
+ */
+fun resolveRememberedEmailForSave(
+    rememberMeEnabled: Boolean,
+    email: String,
+    allowRememberedEmailPolicy: Boolean = DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY
+): String = if (rememberMeEnabled && allowRememberedEmailPolicy) email.trim() else ""
+
+/**
+ * Resets workshops to clean unjoined defaults so no previous user's joined/waitlisted
+ * status, user-created entries, or stale seat counts leak across account switches.
+ */
+fun resetUserScopedWorkshops(
+    currentWorkshops: List<WorkshopItem>,
+    defaultWorkshops: List<WorkshopItem>
+): List<WorkshopItem> {
+    val source = if (defaultWorkshops.isNotEmpty()) defaultWorkshops else currentWorkshops
+    return source.map { it.copy(joined = false, waitlisted = false) }
+}
+
+/**
+ * Clears user-scoped membership flags while preserving public community catalog items.
+ */
+fun resetUserScopedCommunities(
+    communities: List<CommunityGroup>
+): List<CommunityGroup> = communities.map { group ->
+    if (group.joined) group.copy(joined = false) else group
+}
+
+/**
+ * Returns true if the given AppStorage key stores user-scoped session state or preferences
+ * that must be cleared on logout/account switch.
+ */
+fun isUserScopedStorageKey(key: String): Boolean =
+    key == "logged_in" ||
+        key == "cached_uid" ||
+        key == "cached_profile_json" ||
+        key == "pending_signup_username" ||
+        key == "notifications_enabled" ||
+        key == "sb_row_seq" ||
+        key.startsWith("cached_username_") ||
+        key.startsWith("weekly_")

@@ -186,7 +186,6 @@ fun SkillCircleApp() {
                 store.showPasswordResetModal ||
                 store.showDeleteAccountConfirm ||
                 store.reportTargetMentor != null ||
-                store.activeCallThreadName != null ||
                 store.rateSheetClass != null ||
                 store.canNavigateBack
             )
@@ -195,7 +194,6 @@ fun SkillCircleApp() {
             store.rateSheetClass != null -> store.rateSheetClass = null
             store.selectedCourseModal != null -> store.selectedCourseModal = null
             store.selectedArticleModal != null -> store.selectedArticleModal = null
-            store.activeCallThreadName != null -> store.activeCallThreadName = null
             store.reportTargetMentor != null -> store.reportTargetMentor = null
             store.showPasswordResetModal -> store.showPasswordResetModal = false
             store.showDeleteAccountConfirm -> store.showDeleteAccountConfirm = false
@@ -638,34 +636,6 @@ fun SkillCircleApp() {
                         onClick = { store.showPolicyDialog = false },
                         modifier = Modifier.width(104.dp)
                     )
-                }
-            )
-        }
-
-        val activeCallTarget = store.activeCallThreadName
-        if (activeCallTarget != null) {
-            AlertDialog(
-                onDismissRequest = { store.activeCallThreadName = null },
-                containerColor = SkillCircleColors.Base,
-                shape = RoundedCornerShape(26.dp),
-                title = {
-                    Text(
-                        text = "Voice calling unavailable",
-                        color = SkillCircleColors.Ink,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                text = {
-                    Text(
-                        text = "In-app voice calling with $activeCallTarget is not enabled yet. Send a meeting link directly in chat.",
-                        color = SkillCircleColors.Secondary,
-                        fontSize = 14.sp
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = { store.activeCallThreadName = null }) {
-                        Text(text = "OK", color = SkillCircleColors.Ink, fontWeight = FontWeight.Bold)
-                    }
                 }
             )
         }

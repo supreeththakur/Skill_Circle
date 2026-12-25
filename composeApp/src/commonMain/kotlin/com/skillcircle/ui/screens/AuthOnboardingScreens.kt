@@ -284,7 +284,7 @@ fun OnboardingScreen(store: SkillCircleStore) {
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "Teach for an hour and earn a credit. Spend it to learn anything from people near you.",
+                text = "Teach for an hour and earn a credit. Spend it to learn skills across SkillCircle.",
                 fontSize = 15.sp,
                 lineHeight = 22.sp,
                 color = SkillCircleColors.Secondary
@@ -315,11 +315,12 @@ fun OnboardingScreen(store: SkillCircleStore) {
 
 @Composable
 fun LoginScreen(store: SkillCircleStore) {
-    var identifier by remember { mutableStateOf(if (store.rememberPassword) store.rememberedEmail else "") }
+    val prefillEmail = store.prefillLoginEmail()
+    var identifier by remember { mutableStateOf(prefillEmail) }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var showForgotDialog by remember { mutableStateOf(false) }
-    var resetEmail by remember { mutableStateOf(store.rememberedEmail) }
+    var resetEmail by remember { mutableStateOf(prefillEmail) }
 
     Column(
         modifier = Modifier
@@ -398,7 +399,7 @@ fun LoginScreen(store: SkillCircleStore) {
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { store.rememberPassword = !store.rememberPassword }
+                    modifier = Modifier.clickable { store.setRememberPasswordEnabled(!store.rememberPassword) }
                 ) {
                     Box(
                         modifier = Modifier
@@ -699,7 +700,7 @@ fun PersonalDobScreen(store: SkillCircleStore, fromAccount: Boolean) {
             Text("Your birth date", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
             Spacer(Modifier.height(6.dp))
             Text(
-                "Used to personalize peer matching nearby.",
+                "Used to personalize your profile and verify eligibility.",
                 fontSize = 14.sp,
                 color = SkillCircleColors.Secondary
             )
