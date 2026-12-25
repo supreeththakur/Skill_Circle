@@ -913,6 +913,29 @@ fun NotificationsScreen(
 
     val todayItems = combinedNotifications.filter { it.isToday }
     val earlierItems = combinedNotifications.filterNot { it.isToday }
+    val onNotificationClick: (UiNotification) -> Unit = { notif ->
+        store.markNotificationRead(notif.id)
+        when (notif.kind) {
+            "message" -> {
+                val targetThread = notif.threadId
+                if (!targetThread.isNullOrBlank()) {
+                    store.markThreadRead(targetThread)
+                    store.navigate(AppRoute.ChatThread(targetThread))
+                } else {
+                    store.navigate(AppRoute.Messages)
+                }
+            }
+            "swap", "accept" -> {
+                val targetTab = notif.swapTab ?: if (notif.kind == "accept") SwapTab.SEND else SwapTab.RECEIVED
+                store.onSwapTabViewed(targetTab)
+                store.navigate(AppRoute.Swap(targetTab))
+            }
+            "clock" -> store.navigate(AppRoute.TimeTable)
+            "community" -> store.navigate(AppRoute.Community())
+            "wallet" -> store.navigate(AppRoute.Wallet)
+            else -> store.navigate(AppRoute.History)
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         GlassTopBar(title = "Notifications", onBack = { store.navigateBack() })
@@ -953,7 +976,7 @@ fun NotificationsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Recent",
+                            text = if (todayItems.isNotEmpty()) "Recent" else "Notifications",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = SkillCircleColors.Secondary
@@ -971,29 +994,7 @@ fun NotificationsScreen(
                 items(todayItems, key = { it.id }) { notif ->
                     NotificationGlassCard(
                         item = notif,
-                        onClick = {
-                            store.markNotificationRead(notif.id)
-                            when (notif.kind) {
-                                "message" -> {
-                                    val targetThread = notif.threadId
-                                    if (!targetThread.isNullOrBlank()) {
-                                        store.markThreadRead(targetThread)
-                                        store.navigate(AppRoute.ChatThread(targetThread))
-                                    } else {
-                                        store.navigate(AppRoute.Messages)
-                                    }
-                                }
-                                "swap", "accept" -> {
-                                    val targetTab = notif.swapTab ?: SwapTab.RECEIVED
-                                    store.onSwapTabViewed(targetTab)
-                                    store.navigate(AppRoute.Swap(targetTab))
-                                }
-                                "clock" -> store.navigate(AppRoute.TimeTable)
-                                "community" -> store.navigate(AppRoute.Community())
-                                "wallet" -> store.navigate(AppRoute.Wallet)
-                                else -> Unit
-                            }
-                        }
+                        onClick = { onNotificationClick(notif) }
                     )
                 }
             }
@@ -1011,13 +1012,7 @@ fun NotificationsScreen(
                 items(earlierItems, key = { it.id }) { notif ->
                     NotificationGlassCard(
                         item = notif,
-                        onClick = {
-                            when (notif.kind) {
-                                "community" -> store.navigate(AppRoute.Community())
-                                "wallet" -> store.navigate(AppRoute.Wallet)
-                                else -> store.navigate(AppRoute.History)
-                            }
-                        }
+                        onClick = { onNotificationClick(notif) }
                     )
                 }
             }

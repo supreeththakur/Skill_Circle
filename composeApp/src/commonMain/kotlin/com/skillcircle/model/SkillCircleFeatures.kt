@@ -723,3 +723,95 @@ fun parseAuthDeepLink(rawUri: String): AuthDeepLinkOutcome {
         else -> AuthDeepLinkOutcome("unknown")
     }
 }
+
+// ==================== PERSISTENT NOTIFICATIONS (#34, #70) ====================
+
+/**
+ * Resolves the target SwapTab for a persisted notification row using its type
+ * and (when available) the participant direction of the linked swap request.
+ */
+fun resolveNotificationSwapTab(
+    type: String,
+    relatedId: String?,
+    swaps: List<SwapEntry>
+): SwapTab? {
+    if (type != "swap" && type != "accept") return null
+    val linked = relatedId?.takeIf { it.isNotBlank() }?.let { id ->
+        swaps.firstOrNull { it.id == id }
+    }
+    return when {
+        linked != null -> if (linked.isSentByMe) SwapTab.SEND else SwapTab.RECEIVED
+        type == "accept" -> SwapTab.SEND
+        else -> SwapTab.RECEIVED
+    }
+}
+
+/**
+ * Formats a persisted notification's `created_at` timestamp into `(timeLabel, isToday)`
+ * in the viewer's local timezone.
+ */
+fun formatNotificationTimestamp(
+    createdAtIso: String?,
+    today: CalendarDate,
+    toLocalDateTime: (Long) -> Pair<CalendarDate, Int>
+): Pair<String, Boolean> {
+    val epochMs = parseIsoInstantToEpochMillis(createdAtIso)
+        ?: return (createdAtIso?.take(10)?.takeIf { it.isNotBlank() } ?: "Recent") to true
+    val (localDate, minutesOfDay) = toLocalDateTime(epochMs)
+    val isToday = localDate == today
+    val label = if (isToday) {
+        val hour = (minutesOfDay / 60).coerceIn(0, 23)
+        val minute = (minutesOfDay % 60).coerceIn(0, 59)
+        formatTime12(hour, minute)
+    } else {
+        "${localDate.dayOfMonth} ${localDate.shortMonthName}"
+    }
+    return label to isToday
+}
+
+/**
+ * Maps a persisted backend notification row into a UI model without synthesizing client-side rows.
+ */
+fun mapBackendNotificationToUi(
+    id: String,
+    type: String,
+    title: String,
+    body: String,
+    relatedId: String?,
+    isRead: Boolean,
+    createdAt: String?,
+    today: CalendarDate,
+    toLocalDateTime: (Long) -> Pair<CalendarDate, Int>,
+    swaps: List<SwapEntry>
+): UiNotification {
+    val (timeLabel, isToday) = formatNotificationTimestamp(createdAt, today, toLocalDateTime)
+    val isMsg = type == "message"
+    return UiNotification(
+        id = id,
+        title = title,
+        subtitle = body,
+        timeLabel = timeLabel,
+        isToday = isToday,
+        unread = !isRead,
+        kind = type,
+        threadId = if (isMsg) relatedId else null,
+        swapTab = resolveNotificationSwapTab(type, relatedId, swaps),
+        relatedId = relatedId,
+        createdAt = createdAt
+    )
+}
+
+/**
+ * Restores prior unread states after a failed mark-read or mark-all-read persistence call.
+ */
+fun rollbackNotificationReadState(
+    current: List<UiNotification>,
+    previousUnreadById: Map<String, Boolean>
+): List<UiNotification> = current.map { item ->
+    val prevUnread = previousUnreadById[item.id]
+    if (prevUnread != null && item.unread != prevUnread) {
+        item.copy(unread = prevUnread)
+    } else {
+        item
+    }
+}

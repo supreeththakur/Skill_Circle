@@ -1807,6 +1807,16 @@ begin
         has_unread = true
     where id = v_thread.id;
 
+    if v_sender_id is not null and v_sender_id <> v_uid then
+        perform public.create_notification_internal(
+            v_sender_id,
+            'clock',
+            'Class schedule accepted: ' || v_topic,
+            v_day::text || ' ' || v_month_name || ' · ' || v_timing,
+            v_class.id
+        );
+    end if;
+
     return jsonb_build_object(
         'accepted', true,
         'already_accepted', false,
@@ -2508,6 +2518,7 @@ declare
     v_uid uuid := (select auth.uid());
     v_clean_class_id text := btrim(coalesce(p_class_id, ''));
     v_class public.scheduled_classes%rowtype;
+    v_other uuid;
 begin
     if v_uid is null then
         raise exception 'Authentication required';
@@ -2542,7 +2553,26 @@ begin
     update public.scheduled_classes
     set status = 'cancelled'
     where id = v_class.id
-      and status = 'scheduled';
+      and status in ('scheduled', 'rescheduled');
+
+    if not found then
+        return jsonb_build_object(
+            'id', v_class.id,
+            'status', v_class.status,
+            'changed', false
+        );
+    end if;
+
+    v_other := case when v_class.user_id = v_uid then v_class.partner_id else v_class.user_id end;
+    if v_other is not null and v_other <> v_uid then
+        perform public.create_notification_internal(
+            v_other,
+            'clock',
+            'Class cancelled: ' || coalesce(nullif(btrim(v_class.topic), ''), 'Session'),
+            v_class.day_of_month::text || ' ' || v_class.month_name || ' · ' || v_class.timing_label,
+            v_class.id
+        );
+    end if;
 
     return jsonb_build_object(
         'id', v_class.id,
@@ -3195,6 +3225,35 @@ create policy "Users delete own notifications"
     to authenticated
     using ((select auth.uid()) = recipient_id);
 
+-- Only read state (is_read) may be updated by authenticated callers (#34).
+create or replace function public.enforce_notification_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if current_user in ('anon', 'authenticated') then
+        if new.id is distinct from old.id
+           or new.recipient_id is distinct from old.recipient_id
+           or new.type is distinct from old.type
+           or new.title is distinct from old.title
+           or new.body is distinct from old.body
+           or new.related_id is distinct from old.related_id
+           or new.created_at is distinct from old.created_at then
+            raise exception 'Only notification read state can be updated';
+        end if;
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_notification_invariants() from public, anon, authenticated;
+
+drop trigger if exists trg_notifications_invariants on public.notifications;
+create trigger trg_notifications_invariants
+    before update on public.notifications
+    for each row execute procedure public.enforce_notification_invariants();
+
 create or replace function public.mark_all_notifications_read()
 returns int
 language plpgsql
@@ -3265,8 +3324,14 @@ begin
             coalesce(nullif(btrim(new.learn_skill), ''), 'Skill swap') || ' · ' || coalesce(nullif(btrim(new.proposed_time), ''), 'Flexible time'),
             new.id
         );
-    elsif tg_op = 'UPDATE' and new.status is distinct from old.status then
-        if new.status = 'ACCEPTED' and new.user_id is not null then
+    elsif tg_op = 'UPDATE' and (
+        new.status is distinct from old.status
+        or (new.status = 'COUNTER_PROPOSED' and (
+            new.counter_proposed_time is distinct from old.counter_proposed_time
+            or new.counter_proposed_start_at is distinct from old.counter_proposed_start_at
+        ))
+    ) then
+        if new.status = 'ACCEPTED' and new.user_id is not null and new.user_id is distinct from new.recipient_id then
             perform public.create_notification_internal(
                 new.user_id,
                 'accept',
@@ -3274,7 +3339,7 @@ begin
                 coalesce(nullif(btrim(new.learn_skill), ''), 'Skill swap request accepted'),
                 new.id
             );
-        elsif new.status = 'DECLINED' and new.user_id is not null then
+        elsif new.status = 'DECLINED' and new.user_id is not null and new.user_id is distinct from new.recipient_id then
             perform public.create_notification_internal(
                 new.user_id,
                 'swap',
@@ -3282,14 +3347,24 @@ begin
                 coalesce(nullif(btrim(new.recipient_name), ''), 'Your partner') || ' declined your request',
                 new.id
             );
-        elsif new.status = 'COUNTER_PROPOSED' and new.user_id is not null then
-            perform public.create_notification_internal(
-                new.user_id,
-                'swap',
-                'New time proposed for swap',
-                coalesce(nullif(btrim(new.recipient_name), ''), 'Your partner') || ' proposed another time',
-                new.id
-            );
+        elsif new.status = 'COUNTER_PROPOSED' then
+            if (select auth.uid()) = new.user_id and new.recipient_id is not null and new.recipient_id <> new.user_id then
+                perform public.create_notification_internal(
+                    new.recipient_id,
+                    'swap',
+                    'New time proposed for swap',
+                    coalesce(nullif(btrim(new.sender_name), ''), 'Your partner') || ' proposed another time',
+                    new.id
+                );
+            elsif new.user_id is not null and new.user_id is distinct from new.recipient_id then
+                perform public.create_notification_internal(
+                    new.user_id,
+                    'swap',
+                    'New time proposed for swap',
+                    coalesce(nullif(btrim(new.recipient_name), ''), 'Your partner') || ' proposed another time',
+                    new.id
+                );
+            end if;
         end if;
     end if;
     return new;
@@ -3316,7 +3391,16 @@ begin
             new.recipient_id,
             'message',
             coalesce(nullif(btrim(new.sender_name), ''), 'New message'),
-            left(btrim(coalesce(new.body, 'Sent a message')), 180),
+            left(
+                coalesce(
+                    nullif(btrim(new.body), ''),
+                    case
+                        when new.schedule_invite_state is not null then 'Sent a class schedule invite'
+                        else 'Sent a message'
+                    end
+                ),
+                180
+            ),
             new.thread_id
         );
     end if;
@@ -3354,6 +3438,34 @@ drop trigger if exists trg_notify_credit_ledger on public.credit_ledger;
 create trigger trg_notify_credit_ledger
     after insert on public.credit_ledger
     for each row execute procedure public.notify_on_credit_ledger();
+
+-- Trigger: scheduled class inserted directly with a distinct partner (invite accept notifies sender in accept_schedule_invite)
+create or replace function public.notify_on_scheduled_class_insert()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if new.source_invite_message_id is null
+       and new.partner_id is not null
+       and new.partner_id <> new.user_id then
+        perform public.create_notification_internal(
+            new.partner_id,
+            'clock',
+            'New class scheduled: ' || coalesce(nullif(btrim(new.topic), ''), 'Session'),
+            new.day_of_month::text || ' ' || new.month_name || ' · ' || new.timing_label,
+            new.id
+        );
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_notify_scheduled_class_insert on public.scheduled_classes;
+create trigger trg_notify_scheduled_class_insert
+    after insert on public.scheduled_classes
+    for each row execute procedure public.notify_on_scheduled_class_insert();
 
 -- 13c. Structured swap expiry & counter-propose (#31, #58)
 alter table public.swap_requests add column if not exists proposed_start_at timestamptz;
@@ -3575,7 +3687,7 @@ begin
     returning * into v_cls;
 
     v_other := case when v_cls.user_id = v_uid then v_cls.partner_id else v_cls.user_id end;
-    if v_other is not null then
+    if v_other is not null and v_other <> v_uid then
         perform public.create_notification_internal(
             v_other,
             'clock',
@@ -4237,6 +4349,7 @@ revoke execute on function public.delete_my_account_data() from public, anon;
 grant execute on function public.delete_my_account_data() to authenticated;
 
 -- Realtime for notifications
+alter table public.notifications replica identity full;
 do $$
 begin
     alter publication supabase_realtime add table public.notifications;

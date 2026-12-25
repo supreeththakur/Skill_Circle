@@ -4,6 +4,9 @@ import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
+import com.skillcircle.model.SwapEntry
+import com.skillcircle.model.SwapStatus
+import com.skillcircle.model.SwapTab
 import com.skillcircle.model.TeachSkillEntry
 import com.skillcircle.model.UserReview
 import com.skillcircle.model.WorkshopItem
@@ -17,13 +20,17 @@ import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatTime12
 import com.skillcircle.model.formatTimeRange12
+import com.skillcircle.model.formatNotificationTimestamp
 import com.skillcircle.model.hasScheduleConflict
 import com.skillcircle.model.isFutureScheduledSlot
+import com.skillcircle.model.mapBackendNotificationToUi
 import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.parseAuthDeepLink
 import com.skillcircle.model.parseIsoInstantToEpochMillis
+import com.skillcircle.model.resolveNotificationSwapTab
 import com.skillcircle.model.resolveSwapDisplayTime
 import com.skillcircle.model.resolveWorkshopAfterToggle
+import com.skillcircle.model.rollbackNotificationReadState
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateDobAgeRange
 import com.skillcircle.model.validateEmail
@@ -350,5 +357,86 @@ class SkillCircleFeaturesTest {
         assertEquals("5:30 pm", formatTime12(17, 30))
         assertEquals("11:30 am - 12:30 pm", formatTimeRange12(11, 30))
         assertEquals("5:00 pm - 6:00 pm", formatTimeRange12(17, 0))
+    }
+
+    @Test
+    fun notificationMappingTimestampSwapTabAndRollbackWork() {
+        fun utcConverter(ms: Long): Pair<CalendarDate, Int> {
+            val daySize = 86_400_000L
+            val rawQ = ms / daySize
+            val rawR = ms % daySize
+            val day = if (rawR != 0L && (ms xor daySize) < 0L) rawQ - 1L else rawQ
+            val mod = if (rawR < 0L) rawR + daySize else rawR
+            return CalendarDate.fromEpochDay(day) to (mod / 60_000L).toInt()
+        }
+
+        val today = CalendarDate(2026, 12, 26)
+        val (todayLabel, isToday) = formatNotificationTimestamp("2026-12-26T09:15:00Z", today, ::utcConverter)
+        assertEquals("9:15 am", todayLabel)
+        assertTrue(isToday)
+
+        val (olderLabel, isOlderToday) = formatNotificationTimestamp("2026-12-20T18:00:00Z", today, ::utcConverter)
+        assertEquals("20 Dec", olderLabel)
+        assertFalse(isOlderToday)
+
+        val (badLabel, isBadToday) = formatNotificationTimestamp("not-a-timestamp", today, ::utcConverter)
+        assertEquals("not-a-time", badLabel)
+        assertTrue(isBadToday)
+
+        val swaps = listOf(
+            SwapEntry(id = "sw_sent", mentorId = "bob", isSentByMe = true, status = SwapStatus.ACCEPTED),
+            SwapEntry(id = "sw_recv", mentorId = "alice", isSentByMe = false, status = SwapStatus.PENDING)
+        )
+        assertEquals(SwapTab.SEND, resolveNotificationSwapTab("accept", "sw_sent", swaps))
+        assertEquals(SwapTab.SEND, resolveNotificationSwapTab("accept", null, swaps))
+        assertEquals(SwapTab.SEND, resolveNotificationSwapTab("swap", "sw_sent", swaps))
+        assertEquals(SwapTab.RECEIVED, resolveNotificationSwapTab("swap", "sw_recv", swaps))
+        assertEquals(SwapTab.RECEIVED, resolveNotificationSwapTab("swap", "unknown_swap", swaps))
+        assertNull(resolveNotificationSwapTab("message", "thr_1", swaps))
+
+        val unreadMsg = mapBackendNotificationToUi(
+            id = "ntf_msg_1",
+            type = "message",
+            title = "Bob",
+            body = "Hey!",
+            relatedId = "thr_1",
+            isRead = false,
+            createdAt = "2026-12-26T10:30:00Z",
+            today = today,
+            toLocalDateTime = ::utcConverter,
+            swaps = swaps
+        )
+        assertTrue(unreadMsg.unread)
+        assertEquals("thr_1", unreadMsg.threadId)
+        assertNull(unreadMsg.swapTab)
+        assertEquals("10:30 am", unreadMsg.timeLabel)
+        assertTrue(unreadMsg.isToday)
+
+        val readSwap = mapBackendNotificationToUi(
+            id = "ntf_sw_1",
+            type = "accept",
+            title = "Bob accepted",
+            body = "Guitar",
+            relatedId = "sw_sent",
+            isRead = true,
+            createdAt = "2026-12-22T14:00:00Z",
+            today = today,
+            toLocalDateTime = ::utcConverter,
+            swaps = swaps
+        )
+        assertFalse(readSwap.unread)
+        assertEquals(SwapTab.SEND, readSwap.swapTab)
+        assertNull(readSwap.threadId)
+        assertEquals("22 Dec", readSwap.timeLabel)
+        assertFalse(readSwap.isToday)
+
+        // Rollback restores only items that were previously unread
+        val optimisticRead = listOf(unreadMsg.copy(unread = false), readSwap)
+        val rolledBack = rollbackNotificationReadState(
+            current = optimisticRead,
+            previousUnreadById = mapOf("ntf_msg_1" to true, "ntf_sw_1" to false)
+        )
+        assertTrue(rolledBack.first { it.id == "ntf_msg_1" }.unread)
+        assertFalse(rolledBack.first { it.id == "ntf_sw_1" }.unread)
     }
 }

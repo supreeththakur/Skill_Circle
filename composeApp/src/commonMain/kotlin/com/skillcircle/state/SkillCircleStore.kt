@@ -84,8 +84,10 @@ import com.skillcircle.model.computeAverageRating
 import com.skillcircle.model.computeReciprocalMatch
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.hasScheduleConflict
+import com.skillcircle.model.mapBackendNotificationToUi
 import com.skillcircle.model.parseAuthDeepLink
 import com.skillcircle.model.resolveWorkshopAfterToggle
+import com.skillcircle.model.rollbackNotificationReadState
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateEmail
 import com.skillcircle.model.validateFutureScheduleProposal
@@ -165,6 +167,7 @@ import com.skillcircle.platform.cancelSystemNotificationForSwaps
 import com.skillcircle.platform.cancelSystemNotificationForThread
 import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentLocalDate
+import com.skillcircle.platform.epochMillisToLocalDateTime
 import com.skillcircle.platform.currentSundayWindowBoundsMs
 import com.skillcircle.platform.currentTimestampLabel
 import com.skillcircle.platform.isAppInForeground
@@ -243,6 +246,7 @@ class SkillCircleStore {
     private var snapshotSyncSeq = 0L
     private var hasHydratedInitialChat = false
     private var hasHydratedInitialSwaps = false
+    private var notificationsMutationSeq = 0L
     private var pendingOpenThreadId: String? = null
     private var pendingOpenSwapTab: SwapTab? = null
     private var directorySearchJob: Job? = null
@@ -631,21 +635,7 @@ class SkillCircleStore {
                         completedRefillWeekKey = weekKey
                         refreshWalletFromServer(uid)
                         if (result.applied && result.amountAdded > 0) {
-                            val notifId = "sunday_refill_${result.weekStart ?: sundayStart}"
-                            if (notifications.none { it.id == notifId }) {
-                                notifications.add(
-                                    0,
-                                    UiNotification(
-                                        id = notifId,
-                                        title = "Sunday credits renewed (+${result.amountAdded})",
-                                        subtitle = "Your weekly allowance of $WEEKLY_CREDITS_ALLOWANCE time credits is ready.",
-                                        timeLabel = "Today",
-                                        isToday = true,
-                                        unread = true,
-                                        kind = "wallet"
-                                    )
-                                )
-                            }
+                            refreshNotifications(uid)
                         }
                     }
             } finally {
@@ -702,21 +692,17 @@ class SkillCircleStore {
 
     fun onSwapTabViewed(tab: SwapTab) {
         cancelSystemNotificationForSwaps()
-        for (i in notifications.indices) {
-            val n = notifications[i]
-            val matchesTab = (n.kind == "swap" || n.kind == "accept") && (n.swapTab == null || n.swapTab == tab)
-            if (matchesTab && n.unread) {
-                notifications[i] = n.copy(unread = false)
-            }
-        }
+        val matchedIds = notifications
+            .filter { (it.kind == "swap" || it.kind == "accept") && (it.swapTab == null || it.swapTab == tab) && it.unread }
+            .map { it.id }
+        persistNotificationsRead(matchedIds)
     }
 
     private fun markSwapNotificationsRead() {
-        for (i in notifications.indices) {
-            if ((notifications[i].kind == "swap" || notifications[i].kind == "accept") && notifications[i].unread) {
-                notifications[i] = notifications[i].copy(unread = false)
-            }
-        }
+        val matchedIds = notifications
+            .filter { (it.kind == "swap" || it.kind == "accept") && it.unread }
+            .map { it.id }
+        persistNotificationsRead(matchedIds)
     }
 
     private fun syncBadgeCount() {
@@ -860,6 +846,7 @@ class SkillCircleStore {
         selectedRecipientThreadIds.clear()
         notifications.clear()
         hasSyncedNotifications = false
+        notificationsMutationSeq = 0L
         directoryUsers.clear()
         blockedUserIds.clear()
         reviewsByUserId.clear()
@@ -1097,10 +1084,17 @@ class SkillCircleStore {
                         refreshScheduledClasses(uid)
                     }
                 },
+                onNotificationChange = { action ->
+                    val row = supabase.decodeNotificationAction(action)
+                    if (row == null || row.recipientId == uid) {
+                        refreshNotifications(uid)
+                    }
+                },
                 onSubscribed = {
                     refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
                     refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
                     refreshScheduledClasses(uid)
+                    refreshNotifications(uid)
                 }
             )
         }
@@ -1112,6 +1106,7 @@ class SkillCircleStore {
                     refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
                     refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
                     refreshScheduledClasses(uid)
+                    refreshNotifications(uid)
                 }
             }
         }
@@ -1278,22 +1273,7 @@ class SkillCircleStore {
         )
         val summary = parseSwapSummary(entry.note)
         val viewingReceived = isAppInForeground() && currentRoute == AppRoute.Swap(SwapTab.RECEIVED)
-        val notifId = "swap_in_${entry.id}"
-        if (notifications.none { it.id == notifId }) {
-            notifications.add(
-                0,
-                UiNotification(
-                    id = notifId,
-                    title = "New swap request from $partnerName",
-                    subtitle = summary,
-                    timeLabel = "Just now",
-                    isToday = true,
-                    unread = !viewingReceived,
-                    kind = "swap",
-                    swapTab = SwapTab.RECEIVED
-                )
-            )
-        }
+        refreshNotifications(uid)
         if (notificationsEnabled && !viewingReceived) {
             showSystemNotification(
                 id = entry.id,
@@ -1318,22 +1298,7 @@ class SkillCircleStore {
         val title = if (accepted) "$partnerName accepted your swap" else "$partnerName declined your swap"
         val body = parseSwapSummary(entry.note)
         val viewingSent = isAppInForeground() && currentRoute == AppRoute.Swap(SwapTab.SEND)
-        val notifId = "swap_status_${entry.id}_${entry.status.name}"
-        if (notifications.none { it.id == notifId }) {
-            notifications.add(
-                0,
-                UiNotification(
-                    id = notifId,
-                    title = title,
-                    subtitle = body,
-                    timeLabel = "Just now",
-                    isToday = true,
-                    unread = !viewingSent,
-                    kind = if (accepted) "accept" else "swap",
-                    swapTab = SwapTab.SEND
-                )
-            )
-        }
+        refreshNotifications(uid)
         if (notificationsEnabled && !viewingSent) {
             showSystemNotification(
                 id = "${entry.id}_${entry.status.name}",
@@ -1506,26 +1471,11 @@ class SkillCircleStore {
         messageId: String
     ) {
         val viewingThisThread = isAppInForeground() && currentRoute == AppRoute.ChatThread(threadId)
-        val notifId = "msg_notif_$messageId"
-        if (notifications.none { it.id == notifId }) {
-            notifications.add(
-                0,
-                UiNotification(
-                    id = notifId,
-                    title = senderName,
-                    subtitle = body,
-                    timeLabel = timestampLabel.ifBlank { "Just now" },
-                    isToday = true,
-                    unread = !viewingThisThread,
-                    kind = "message",
-                    threadId = threadId
-                )
-            )
-        }
         if (viewingThisThread) {
             markThreadRead(threadId)
             return
         }
+        currentUserId?.let { refreshNotifications(it) }
         if (notificationsEnabled) {
             showSystemNotification(
                 id = messageId,
@@ -1853,6 +1803,8 @@ class SkillCircleStore {
             bookmarkedCourseIds.clear()
             selectedRecipientThreadIds.clear()
             notifications.clear()
+            hasSyncedNotifications = false
+            notificationsMutationSeq = 0L
             rateSheetClass = null
             for (i in workshops.indices) {
                 if (workshops[i].joined) {
@@ -3429,10 +3381,8 @@ class SkillCircleStore {
                 }
             }
         }
-        for (i in notifications.indices) {
-            if (notifications[i].id in unreadNotifIds) {
-                notifications[i] = notifications[i].copy(unread = false)
-            }
+        if (unreadNotifIds.isNotEmpty()) {
+            persistNotificationsRead(unreadNotifIds)
         }
     }
 
@@ -4204,19 +4154,6 @@ class SkillCircleStore {
                         statusLabel = "Sent"
                     )
                     historyItems.add(0, hist)
-                    notifications.add(
-                        0,
-                        UiNotification(
-                            id = nextRemoteId("notif", uid),
-                            title = "Swap request sent to ${mentor?.name ?: "Mentor"}",
-                            subtitle = "$cleanLearn for $cleanTeach",
-                            timeLabel = "Just now",
-                            isToday = true,
-                            unread = false,
-                            kind = "swap",
-                            swapTab = SwapTab.SEND
-                        )
-                    )
                     supabase.insertHistoryLog(
                         HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
                     ).onFailure {
@@ -4345,21 +4282,7 @@ class SkillCircleStore {
                             completedClassIds.add(scheduledClass.id)
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
                             refreshProfileStats(uid)
-                            val notifId = "cls_credit_${scheduledClass.id}"
-                            if (notifications.none { it.id == notifId }) {
-                                notifications.add(
-                                    0,
-                                    UiNotification(
-                                        id = notifId,
-                                        title = "You earned +${result.amountAdded} time credit",
-                                        subtitle = "${scheduledClass.topic} with ${scheduledClass.partnerName}",
-                                        timeLabel = "Just now",
-                                        isToday = true,
-                                        unread = true,
-                                        kind = "wallet"
-                                    )
-                                )
-                            }
+                            refreshNotifications(uid)
                             showToast("Thanks for rating! +${result.amountAdded} credit added.")
                         }
                         else -> {
@@ -4480,33 +4403,102 @@ class SkillCircleStore {
         }
     }
 
-    fun markAllNotificationsRead() {
-        cancelSystemNotificationForSwaps()
+    private fun persistNotificationsRead(ids: Collection<String>) {
+        val targetIds = ids.filter { it.isNotBlank() }.toSet()
+        if (targetIds.isEmpty()) return
+        val previousUnreadById = notifications
+            .filter { it.id in targetIds }
+            .associate { it.id to it.unread }
+        if (previousUnreadById.values.none { it }) return
+        notificationsMutationSeq += 1
         for (i in notifications.indices) {
-            notifications[i] = notifications[i].copy(unread = false)
-        }
-        syncBadgeCount()
-        val uid = currentUserId
-        if (uid != null) {
-            backendScope.launch {
-                supabase.markAllNotificationsRead(uid)
-                    .onFailure { reportBackendError("Mark notifications read", it) }
+            val n = notifications[i]
+            if (n.id in targetIds && n.unread) {
+                notifications[i] = n.copy(unread = false)
             }
         }
-        showToast("All notifications marked read")
+        syncBadgeCount()
+        val uid = currentUserId ?: return
+        backendScope.launch {
+            supabase.markNotificationsRead(targetIds, uid)
+                .onFailure { err ->
+                    if (currentUserId != uid) return@onFailure
+                    val restored = rollbackNotificationReadState(notifications.toList(), previousUnreadById)
+                    notifications.clear()
+                    notifications.addAll(restored)
+                    syncBadgeCount()
+                    reportBackendError("Mark notification read", err)
+                }
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        val uid = currentUserId
+        if (uid == null) {
+            showToast("Sign in to manage notifications.")
+            return
+        }
+        cancelSystemNotificationForSwaps()
+        val previousUnreadById = notifications.associate { it.id to it.unread }
+        notificationsMutationSeq += 1
+        for (i in notifications.indices) {
+            if (notifications[i].unread) {
+                notifications[i] = notifications[i].copy(unread = false)
+            }
+        }
+        syncBadgeCount()
+        backendScope.launch {
+            supabase.markAllNotificationsRead(uid)
+                .onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    showToast("All notifications marked read")
+                }
+                .onFailure { err ->
+                    if (currentUserId != uid) return@onFailure
+                    val restored = rollbackNotificationReadState(notifications.toList(), previousUnreadById)
+                    notifications.clear()
+                    notifications.addAll(restored)
+                    syncBadgeCount()
+                    reportBackendError("Mark notifications read", err)
+                }
+        }
     }
 
     fun markNotificationRead(notificationId: String) {
         val idx = notifications.indexOfFirst { it.id == notificationId }
         if (idx >= 0 && notifications[idx].unread) {
-            notifications[idx] = notifications[idx].copy(unread = false)
-            syncBadgeCount()
-            val uid = currentUserId
-            if (uid != null) {
-                backendScope.launch {
-                    supabase.markNotificationRead(notificationId, uid)
+            persistNotificationsRead(listOf(notificationId))
+        }
+    }
+
+    private fun refreshNotifications(uid: String) {
+        val startedSeq = notificationsMutationSeq
+        backendScope.launch {
+            supabase.fetchNotificationsResult(uid)
+                .onSuccess { remoteNotifs ->
+                    if (currentUserId != uid || notificationsMutationSeq != startedSeq) return@onSuccess
+                    val today = currentLocalDate()
+                    val currentSwaps = swaps.toList()
+                    notifications.clear()
+                    notifications.addAll(
+                        remoteNotifs.map { row ->
+                            mapBackendNotificationToUi(
+                                id = row.id,
+                                type = row.type,
+                                title = row.title,
+                                body = row.body,
+                                relatedId = row.relatedId,
+                                isRead = row.isRead,
+                                createdAt = row.createdAt,
+                                today = today,
+                                toLocalDateTime = ::epochMillisToLocalDateTime,
+                                swaps = currentSwaps
+                            )
+                        }
+                    )
+                    hasSyncedNotifications = true
+                    syncBadgeCount()
                 }
-            }
         }
     }
 
@@ -4534,33 +4526,7 @@ class SkillCircleStore {
     // ==================== NEW FEATURE ACTIONS (#31, #44, #55–#71) ====================
 
     private fun refreshSecondaryFeatures(uid: String) {
-        backendScope.launch {
-            val remoteNotifs = supabase.fetchNotifications(uid)
-            if (currentUserId == uid) {
-                notifications.clear()
-                notifications.addAll(
-                    remoteNotifs.map { row ->
-                        val isMsg = row.type == "message"
-                        val isSwap = row.type == "swap" || row.type == "accept"
-                        UiNotification(
-                            id = row.id,
-                            title = row.title,
-                            subtitle = row.body,
-                            timeLabel = row.createdAt?.take(10) ?: "Recent",
-                            isToday = true,
-                            unread = !row.isRead,
-                            kind = row.type,
-                            threadId = if (isMsg) row.relatedId else null,
-                            swapTab = if (isSwap) SwapTab.RECEIVED else null,
-                            relatedId = row.relatedId,
-                            createdAt = row.createdAt
-                        )
-                    }
-                )
-                hasSyncedNotifications = true
-                syncBadgeCount()
-            }
-        }
+        refreshNotifications(uid)
         backendScope.launch {
             val blocked = supabase.fetchBlockedUserIds(uid)
             if (currentUserId == uid) {

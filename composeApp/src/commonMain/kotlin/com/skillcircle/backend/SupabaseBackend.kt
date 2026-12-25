@@ -1442,6 +1442,7 @@ class SupabaseBackend {
         onThreadChange: suspend (PostgresAction) -> Unit,
         onSwapChange: suspend (PostgresAction) -> Unit = {},
         onScheduledClassChange: suspend (PostgresAction) -> Unit = {},
+        onNotificationChange: suspend (PostgresAction) -> Unit = {},
         onSubscribed: suspend () -> Unit = {}
     ) {
         var backoffMs = 2_000L
@@ -1470,6 +1471,9 @@ class SupabaseBackend {
                 val classFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
                     table = "scheduled_classes"
                 }
+                val notificationFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                    table = "notifications"
+                }
                 coroutineScope {
                     val msgJob = launch {
                         messageFlow.collect { action ->
@@ -1491,10 +1495,15 @@ class SupabaseBackend {
                             runCatching { onScheduledClassChange(action) }
                         }
                     }
+                    val notificationJob = launch {
+                        notificationFlow.collect { action ->
+                            runCatching { onNotificationChange(action) }
+                        }
+                    }
                     channel.subscribe(blockUntilSubscribed = true)
                     backoffMs = 2_000L
                     runCatching { onSubscribed() }
-                    joinAll(msgJob, threadJob, swapJob, classJob)
+                    joinAll(msgJob, threadJob, swapJob, classJob, notificationJob)
                 }
             } catch (err: Throwable) {
                 if (err is CancellationException) throw err
@@ -1514,15 +1523,26 @@ class SupabaseBackend {
 
     // ==================== PERSISTENT NOTIFICATIONS (#34, #70) ====================
 
-    suspend fun fetchNotifications(userId: String): List<NotificationRow> {
-        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
-        return runCatching {
-            c.postgrest["notifications"].select {
-                filter { eq("recipient_id", userId) }
-            }.decodeList<NotificationRow>()
-                .sortedByDescending { it.createdAt.orEmpty() }
-        }.getOrDefault(emptyList())
+    fun decodeNotificationAction(action: PostgresAction): NotificationRow? = when (action) {
+        is PostgresAction.Insert -> runCatching {
+            backendJson.decodeFromJsonElement(NotificationRow.serializer(), action.record)
+        }.getOrNull()
+        is PostgresAction.Update -> runCatching {
+            backendJson.decodeFromJsonElement(NotificationRow.serializer(), action.record)
+        }.getOrNull()
+        else -> null
     }
+
+    suspend fun fetchNotificationsResult(userId: String): Result<List<NotificationRow>> = runCatching {
+        val c = ensureClient()
+        c.postgrest["notifications"].select {
+            filter { eq("recipient_id", userId) }
+        }.decodeList<NotificationRow>()
+            .sortedByDescending { it.createdAt.orEmpty() }
+    }
+
+    suspend fun fetchNotifications(userId: String): List<NotificationRow> =
+        fetchNotificationsResult(userId).getOrDefault(emptyList())
 
     suspend fun markAllNotificationsRead(userId: String): Result<Unit> = runCatching {
         val c = ensureClient()
@@ -1532,7 +1552,10 @@ class SupabaseBackend {
             c.postgrest["notifications"].update(
                 buildJsonObject { put("is_read", true) }
             ) {
-                filter { eq("recipient_id", userId) }
+                filter {
+                    eq("recipient_id", userId)
+                    eq("is_read", false)
+                }
             }
         }
     }
@@ -1544,6 +1567,20 @@ class SupabaseBackend {
         ) {
             filter {
                 eq("id", notificationId)
+                eq("recipient_id", userId)
+            }
+        }
+    }
+
+    suspend fun markNotificationsRead(notificationIds: Collection<String>, userId: String): Result<Unit> = runCatching {
+        val ids = notificationIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return@runCatching
+        val c = ensureClient()
+        c.postgrest["notifications"].update(
+            buildJsonObject { put("is_read", true) }
+        ) {
+            filter {
+                isIn("id", ids)
                 eq("recipient_id", userId)
             }
         }

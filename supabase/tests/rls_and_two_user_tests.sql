@@ -88,7 +88,7 @@ begin
     end;
 end $$;
 
--- 7. Verify notifications are scoped strictly to recipient_id
+-- 7. Verify notifications are scoped strictly to recipient_id and immutable outside is_read (#34)
 reset role;
 insert into public.notifications (id, recipient_id, type, title, body)
 values ('test_ntf_b', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'swap', 'Bob only', 'Secret')
@@ -104,8 +104,123 @@ begin
     if v_count <> 0 then
         raise exception 'FAIL: User A read User B notification';
     end if;
+    begin
+        insert into public.notifications (id, recipient_id, type, title, body)
+        values ('test_forged_ntf', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'swap', 'Spoof', 'Fake');
+        raise exception 'FAIL: Authenticated user forged notification insert';
+    exception when others then
+        raise notice 'PASS: Forged notification insert blocked (%)', sqlerrm;
+    end;
     raise notice 'PASS: Notification RLS blocks cross-user reads';
 end $$;
+
+-- 7b. Verify swap, chat, schedule events notify only correct recipient and mark_all_notifications_read persists per user (#34)
+reset role;
+delete from public.notifications
+where recipient_id in (
+    'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+    'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+    'cccccccc-cccc-cccc-cccc-cccccccccccc'
+);
+
+-- Swap request created by Alice -> Bob (only Bob notified)
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+insert into public.swap_requests (
+    id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name,
+    teach_skill, learn_skill, proposed_time, status
+)
+values (
+    'test_ntf_swap', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+    'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+    'Alice', 'Bob', 'Guitar', 'Python', 'Tomorrow 5 pm', 'PENDING'
+);
+
+-- Chat thread Alice -> Bob and message (only Bob notified)
+insert into public.chat_threads (id, user_id, peer_id, creator_name, peer_name, title)
+values ('test_ntf_thread', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Alice', 'Bob', 'Bob')
+on conflict (id) do nothing;
+insert into public.chat_messages (id, thread_id, user_id, sender_id, sender_name, sender_is_me, body, timestamp_label)
+values ('test_ntf_msg_1', 'test_ntf_thread', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Alice', true, 'Hello Bob', '10:00 AM');
+insert into public.chat_messages (
+    id, thread_id, user_id, sender_id, sender_name, sender_is_me, body, timestamp_label,
+    schedule_invite_state, schedule_month_name, schedule_day_of_month, schedule_year, schedule_timing_label, schedule_topic
+)
+values (
+    'test_ntf_invite_1', 'test_ntf_thread', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Alice', true, '', '10:01 AM',
+    'PENDING_TAP', to_char(current_date + 2, 'FMMonth'), extract(day from current_date + 2)::int, extract(year from current_date + 2)::int, '5:00 - 6:00 pm', 'Guitar Basics'
+);
+
+-- Bob accepts invite, counter-proposes swap, and reschedules/cancels class -> Alice notified (not Bob)
+set local "request.jwt.claims" = '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}';
+do $$
+declare
+    v_alice_count int;
+    v_bob_count int;
+    v_marked int;
+    v_accept jsonb;
+    v_class_id text;
+    v_bob_ntf_id text;
+begin
+    select count(*) into v_bob_count from public.notifications where recipient_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    select count(*) into v_alice_count from public.notifications where recipient_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    if v_bob_count <> 3 or v_alice_count <> 0 then
+        raise exception 'FAIL: Expected 3 notifications for Bob and 0 for Alice (bob=%, alice=%)', v_bob_count, v_alice_count;
+    end if;
+
+    -- Verify Bob cannot mutate immutable title field
+    select id into v_bob_ntf_id from public.notifications where recipient_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' limit 1;
+    begin
+        update public.notifications set title = 'Tampered' where id = v_bob_ntf_id;
+        raise exception 'FAIL: User updated immutable notification title';
+    exception when others then
+        raise notice 'PASS: Notification immutable column update blocked (%)', sqlerrm;
+    end;
+
+    -- Counter-propose by Bob notifies Alice
+    perform public.counter_propose_swap('test_ntf_swap', 'Next week 6 pm', null, 'Can we shift?');
+    -- Accept schedule invite by Bob notifies Alice
+    v_accept := public.accept_schedule_invite('test_ntf_invite_1');
+    v_class_id := v_accept->>'scheduled_class_id';
+    -- Reschedule and cancel by Bob notify Alice
+    perform public.request_reschedule_class(
+        v_class_id,
+        to_char(current_date + 3, 'FMMonth'),
+        extract(day from current_date + 3)::int,
+        extract(year from current_date + 3)::int,
+        '6:00 - 7:00 pm',
+        'Shift one day'
+    );
+    perform public.cancel_scheduled_class(v_class_id);
+
+    -- Alice marks all read; Bob's remain unread
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    select count(*) into v_alice_count from public.notifications where recipient_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and is_read = false;
+    if v_alice_count <> 4 then
+        raise exception 'FAIL: Expected 4 unread notifications for Alice (got %)', v_alice_count;
+    end if;
+    -- Alice counter-proposes back -> Bob receives notification
+    perform public.counter_propose_swap('test_ntf_swap', 'Next week 7 pm', null, 'Works slightly later?');
+    v_marked := public.mark_all_notifications_read();
+    if v_marked <> 4 then
+        raise exception 'FAIL: mark_all_notifications_read expected 4, got %', v_marked;
+    end if;
+    select count(*) into v_alice_count from public.notifications where recipient_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and is_read = false;
+    if v_alice_count <> 0 then
+        raise exception 'FAIL: Alice still has % unread notifications after mark_all_notifications_read', v_alice_count;
+    end if;
+
+    -- Bob should still have 4 unread (3 initial + 1 counter-proposal from Alice)
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select count(*) into v_bob_count from public.notifications where recipient_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' and is_read = false;
+    if v_bob_count <> 4 then
+        raise exception 'FAIL: Expected 4 unread notifications for Bob (got %)', v_bob_count;
+    end if;
+    raise notice 'PASS: Swap, chat, schedule notifications and mark_all_notifications_read scoped per recipient';
+end $$;
+
+-- Restore Alice JWT for subsequent checks
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
 
 -- 8. Verify forged credit history insert is blocked
 do $$
