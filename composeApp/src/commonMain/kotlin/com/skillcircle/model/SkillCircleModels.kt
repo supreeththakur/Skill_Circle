@@ -1353,3 +1353,67 @@ fun rollbackScheduledClass(
     classes: List<ScheduledClass>,
     classId: String
 ): List<ScheduledClass> = classes.filterNot { it.id == classId }
+
+enum class CatalogSource {
+    EMPTY,
+    REMOTE,
+    CACHED,
+    SEED_FALLBACK
+}
+
+data class ResolvedCatalog<M, C, G>(
+    val mentors: List<M>,
+    val courses: List<C>,
+    val communities: List<G>,
+    val source: CatalogSource
+)
+
+fun isCatalogSourceReadOnly(source: CatalogSource): Boolean =
+    source != CatalogSource.REMOTE
+
+fun offlineCatalogBannerTitle(source: CatalogSource): String = when (source) {
+    CatalogSource.CACHED -> "Offline · Cached catalog"
+    CatalogSource.SEED_FALLBACK -> "Offline · Sample catalog"
+    CatalogSource.EMPTY -> "Offline · Catalog unavailable"
+    CatalogSource.REMOTE -> ""
+}
+
+fun offlineCatalogBannerMessage(source: CatalogSource): String = when (source) {
+    CatalogSource.CACHED -> "Showing your last synced catalog (read-only). Reconnect and tap Retry to refresh."
+    CatalogSource.SEED_FALLBACK -> "Showing the sample catalog (read-only). Reconnect and tap Retry to load live listings."
+    CatalogSource.EMPTY -> "Connect to the internet and tap Retry to load mentors, courses, and communities."
+    CatalogSource.REMOTE -> ""
+}
+
+fun <T> deduplicateCatalogItems(
+    items: List<T>,
+    keySelector: (T) -> String
+): List<T> = items
+    .filter { keySelector(it).trim().isNotEmpty() }
+    .distinctBy { keySelector(it).trim() }
+
+fun <M, C, G> resolveOfflineCatalogFallback(
+    cachedMentors: List<M>,
+    cachedCourses: List<C>,
+    cachedCommunities: List<G>,
+    seedMentors: List<M>,
+    seedCourses: List<C>,
+    seedCommunities: List<G>
+): ResolvedCatalog<M, C, G> {
+    val hasCached = cachedMentors.isNotEmpty() || cachedCourses.isNotEmpty() || cachedCommunities.isNotEmpty()
+    if (hasCached) {
+        return ResolvedCatalog(
+            mentors = cachedMentors,
+            courses = cachedCourses,
+            communities = cachedCommunities,
+            source = CatalogSource.CACHED
+        )
+    }
+    val hasSeed = seedMentors.isNotEmpty() || seedCourses.isNotEmpty() || seedCommunities.isNotEmpty()
+    return ResolvedCatalog(
+        mentors = seedMentors,
+        courses = seedCourses,
+        communities = seedCommunities,
+        source = if (hasSeed) CatalogSource.SEED_FALLBACK else CatalogSource.EMPTY
+    )
+}

@@ -3,10 +3,13 @@ package com.skillcircle
 import com.skillcircle.backend.AcceptScheduleInviteRpcResult
 import com.skillcircle.backend.AdminRoleRpcResult
 import com.skillcircle.backend.AppStorageSessionManager
+import com.skillcircle.backend.CachedPublicCatalog
 import com.skillcircle.backend.CancelClassRpcResult
 import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
 import com.skillcircle.backend.ClassCompletionRow
+import com.skillcircle.backend.CommunityRow
+import com.skillcircle.backend.CourseRow
 import com.skillcircle.backend.CreditLedgerRow
 import com.skillcircle.backend.CreditRpcResult
 import com.skillcircle.backend.HistoryLogRow
@@ -29,7 +32,11 @@ import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.AvatarImageFormat
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.CatalogSource
+import com.skillcircle.model.CommunityGroup
+import com.skillcircle.model.Course
 import com.skillcircle.model.MAX_AVATAR_DIMENSION_PX
+import com.skillcircle.model.Mentor
 import com.skillcircle.model.MAX_AVATAR_SOURCE_BYTES
 import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
 import com.skillcircle.model.avatarStoragePath
@@ -65,6 +72,7 @@ import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.classCompletionIdempotencyKey
+import com.skillcircle.model.deduplicateCatalogItems
 import com.skillcircle.model.evaluateClassCompletionGuard
 import com.skillcircle.model.evaluateScheduleInviteAcceptGuard
 import com.skillcircle.model.evaluateSwapRequestGuard
@@ -76,6 +84,7 @@ import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
 import com.skillcircle.model.isAuthRejectionMessage
 import com.skillcircle.model.isAuthRejectionStatusCode
+import com.skillcircle.model.isCatalogSourceReadOnly
 import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.isDuplicateUsernameError
@@ -87,11 +96,14 @@ import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.offlineCatalogBannerMessage
+import com.skillcircle.model.offlineCatalogBannerTitle
 import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveChatRecipientId
 import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.model.resolveMessageSenderIsMe
+import com.skillcircle.model.resolveOfflineCatalogFallback
 import com.skillcircle.model.resolvePostSplashRoute
 import com.skillcircle.model.resolveScheduleInviteAcceptanceLabel
 import com.skillcircle.model.resolveScheduledClassPartnerName
@@ -2133,5 +2145,190 @@ class SkillCircleTest {
         assertEquals(serverSwaps, localSwaps)
         assertEquals(serverThread, localThread)
         assertEquals(serverClasses, localClasses)
+    }
+
+    @Test
+    fun offlineCatalogFallbackChoosesCachedThenSeedThenEmpty() {
+        val cachedMentor = SeedData.mentors.first().copy(id = "cached_mentor_1", name = "Cached Mentor")
+        val cachedCourse = SeedData.courses.first().copy(id = "cached_course_1", title = "Cached Course")
+        val cachedGroup = SeedData.communities.first().copy(id = "cached_group_1", joined = false)
+
+        val seedMentors = SeedData.mentors
+        val seedCourses = SeedData.courses
+        val seedGroups = SeedData.communities.map { it.copy(joined = false) }
+
+        // Prefers last synced cached catalog without mixing in seed entries
+        val fromCache = resolveOfflineCatalogFallback(
+            cachedMentors = listOf(cachedMentor),
+            cachedCourses = listOf(cachedCourse),
+            cachedCommunities = listOf(cachedGroup),
+            seedMentors = seedMentors,
+            seedCourses = seedCourses,
+            seedCommunities = seedGroups
+        )
+        assertEquals(CatalogSource.CACHED, fromCache.source)
+        assertEquals(listOf("cached_mentor_1"), fromCache.mentors.map { it.id })
+        assertEquals(listOf("cached_course_1"), fromCache.courses.map { it.id })
+        assertEquals(listOf("cached_group_1"), fromCache.communities.map { it.id })
+        assertTrue(isCatalogSourceReadOnly(fromCache.source))
+        assertTrue(offlineCatalogBannerTitle(fromCache.source).contains("Offline"))
+        assertTrue(offlineCatalogBannerMessage(fromCache.source).contains("read-only"))
+
+        // Partial cached snapshot remains faithful instead of inventing mixed seed rows
+        val partialCache = resolveOfflineCatalogFallback(
+            cachedMentors = listOf(cachedMentor),
+            cachedCourses = emptyList(),
+            cachedCommunities = emptyList(),
+            seedMentors = seedMentors,
+            seedCourses = seedCourses,
+            seedCommunities = seedGroups
+        )
+        assertEquals(CatalogSource.CACHED, partialCache.source)
+        assertEquals(listOf("cached_mentor_1"), partialCache.mentors.map { it.id })
+        assertTrue(partialCache.courses.isEmpty())
+        assertTrue(partialCache.communities.isEmpty())
+
+        // Fresh install offline (no cache) falls back to read-only seed catalog
+        val fromSeed = resolveOfflineCatalogFallback(
+            cachedMentors = emptyList(),
+            cachedCourses = emptyList(),
+            cachedCommunities = emptyList(),
+            seedMentors = seedMentors,
+            seedCourses = seedCourses,
+            seedCommunities = seedGroups
+        )
+        assertEquals(CatalogSource.SEED_FALLBACK, fromSeed.source)
+        assertEquals(seedMentors.size, fromSeed.mentors.size)
+        assertEquals(seedCourses.size, fromSeed.courses.size)
+        assertEquals(seedGroups.size, fromSeed.communities.size)
+        assertTrue(fromSeed.communities.none { it.joined })
+        assertTrue(isCatalogSourceReadOnly(fromSeed.source))
+        assertTrue(offlineCatalogBannerMessage(fromSeed.source).contains("read-only"))
+
+        // Both empty produces clear offline empty state
+        val emptyState = resolveOfflineCatalogFallback(
+            cachedMentors = emptyList<Mentor>(),
+            cachedCourses = emptyList<Course>(),
+            cachedCommunities = emptyList<CommunityGroup>(),
+            seedMentors = emptyList<Mentor>(),
+            seedCourses = emptyList<Course>(),
+            seedCommunities = emptyList<CommunityGroup>()
+        )
+        assertEquals(CatalogSource.EMPTY, emptyState.source)
+        assertTrue(isCatalogSourceReadOnly(emptyState.source))
+        assertTrue(offlineCatalogBannerTitle(emptyState.source).contains("Offline"))
+
+        // Remote catalog is writable and hides offline banners
+        assertFalse(isCatalogSourceReadOnly(CatalogSource.REMOTE))
+        assertEquals("", offlineCatalogBannerTitle(CatalogSource.REMOTE))
+        assertEquals("", offlineCatalogBannerMessage(CatalogSource.REMOTE))
+    }
+
+    @Test
+    fun publicCatalogCachePersistsAcrossAuthClearExcludesPrivateDataAndDeduplicates() {
+        val backend = SupabaseBackend()
+        backend.clearCachedPublicCatalog()
+        AppStorageSessionManager.clearAllAuthCache()
+
+        val mentorA = MentorRow(id = "m_1", name = "Mentor A", role = "Musician")
+        val mentorADup = MentorRow(id = " m_1 ", name = "Mentor A Duplicate", role = "Musician")
+        val mentorBlank = MentorRow(id = "   ", name = "Invalid", role = "Coder")
+        val courseA = CourseRow(
+            id = "c_1",
+            title = "Guitar Basics",
+            instructor = "Mentor A",
+            studentsLabel = "100 students",
+            durationLabel = "2 h",
+            category = "Music",
+            summary = "Learn guitar fundamentals"
+        )
+        val groupA = CommunityRow(
+            id = "g_1",
+            name = "Chord Circle",
+            category = "MUSICIAN",
+            description = "Acoustic sessions"
+        )
+
+        // Cache stores deduplicated public rows only
+        backend.cachePublicCatalog(
+            mentors = listOf(mentorA, mentorADup, mentorBlank),
+            courses = listOf(courseA, courseA),
+            communities = listOf(groupA, groupA),
+            cachedAtEpochMs = 1_766_660_000_000L
+        )
+
+        // Serialized payload excludes private contact fields and membership flags
+        val rawJson = AppStorage.getString("cached_public_catalog_v1", "")
+        assertTrue(rawJson.isNotBlank())
+        assertFalse(rawJson.contains("\"phone\""))
+        assertFalse(rawJson.contains("\"email\""))
+        assertFalse(rawJson.contains("\"joined\""))
+        assertFalse(rawJson.contains("\"swaps\""))
+        assertFalse(rawJson.contains("\"messages\""))
+
+        // Verify DTO round-trip
+        val decoded = tolerantJson.decodeFromString<CachedPublicCatalog>(rawJson)
+        assertEquals(listOf("m_1"), decoded.mentors.map { it.id })
+        assertEquals(listOf("c_1"), decoded.courses.map { it.id })
+        assertEquals(listOf("g_1"), decoded.communities.map { it.id })
+
+        // Clearing auth/private session cache preserves public catalog cache
+        runBlocking {
+            AppStorageSessionManager.saveSession(
+                UserSession(
+                    accessToken = "tok-offline",
+                    refreshToken = "ref-offline",
+                    expiresIn = 3600L,
+                    tokenType = "bearer",
+                    user = UserInfo(aud = "authenticated", id = "uid-offline")
+                )
+            )
+        }
+        AppStorageSessionManager.clearAllAuthCache()
+        assertNull(AppStorageSessionManager.loadStoredSessionSync())
+
+        val reloaded = backend.loadCachedPublicCatalog()
+        assertEquals(listOf("m_1"), reloaded?.mentors?.map { it.id })
+        assertEquals(listOf("c_1"), reloaded?.courses?.map { it.id })
+        assertEquals(listOf("g_1"), reloaded?.communities?.map { it.id })
+        assertEquals(1_766_660_000_000L, reloaded?.cachedAtEpochMs)
+
+        // Empty writes never overwrite a valid existing cache
+        backend.cachePublicCatalog(emptyList(), emptyList(), emptyList())
+        assertEquals(listOf("m_1"), backend.loadCachedPublicCatalog()?.mentors?.map { it.id })
+
+        // Corrupt JSON fails safely to null so caller falls back to SeedData
+        AppStorage.putString("cached_public_catalog_v1", "{not valid json")
+        assertNull(backend.loadCachedPublicCatalog())
+
+        // Clean up test storage
+        backend.clearCachedPublicCatalog()
+    }
+
+    @Test
+    fun syncRecoveryDeduplicatesCatalogAndClearsStalePrivateFlags() {
+        val dupMentors = deduplicateCatalogItems(
+            listOf(
+                SeedData.mentors[0],
+                SeedData.mentors[0].copy(name = "Duplicate Entry"),
+                SeedData.mentors[1],
+                SeedData.mentors[1].copy(id = "  ")
+            )
+        ) { it.id }
+        assertEquals(listOf(SeedData.mentors[0].id, SeedData.mentors[1].id), dupMentors.map { it.id })
+        assertEquals(SeedData.mentors[0].name, dupMentors.first().name)
+
+        // Offline seed fallback starts with joined = false and read-only source
+        val fallback = resolveOfflineCatalogFallback(
+            cachedMentors = emptyList(),
+            cachedCourses = emptyList(),
+            cachedCommunities = emptyList(),
+            seedMentors = SeedData.mentors,
+            seedCourses = SeedData.courses,
+            seedCommunities = SeedData.communities.map { it.copy(joined = false) }
+        )
+        assertEquals(CatalogSource.SEED_FALLBACK, fallback.source)
+        assertTrue(isCatalogSourceReadOnly(fallback.source))
+        assertTrue(fallback.communities.none { it.joined })
     }
 }

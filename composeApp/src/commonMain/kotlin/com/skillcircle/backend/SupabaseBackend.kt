@@ -3,6 +3,7 @@ package com.skillcircle.backend
 import com.skillcircle.model.AvatarImageFormat
 import com.skillcircle.model.SessionVerificationResult
 import com.skillcircle.model.avatarStoragePath
+import com.skillcircle.model.deduplicateCatalogItems
 import com.skillcircle.model.extractRolesForUser
 import com.skillcircle.model.isAuthRejectionMessage
 import com.skillcircle.model.isAuthRejectionStatusCode
@@ -14,6 +15,7 @@ import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.requireValidAvatarUpload
 import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.platform.AppStorage
+import com.skillcircle.platform.currentEpochMillis
 import io.ktor.http.ContentType
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
@@ -154,6 +156,7 @@ internal object AppStorageSessionManager : SessionManager {
 }
 
 private const val AUTH_VERIFY_TIMEOUT_MS = 4500L
+private const val PUBLIC_CATALOG_CACHE_KEY = "cached_public_catalog_v1"
 
 class SupabaseBackend {
     private var client: SupabaseClient? = null
@@ -225,6 +228,53 @@ class SupabaseBackend {
         if (raw.isBlank()) return null
         val row = runCatching { backendJson.decodeFromString(ProfileRow.serializer(), raw) }.getOrNull()
         return if (row != null && (expectedUid == null || row.id == expectedUid)) row else null
+    }
+
+    fun cachePublicCatalog(
+        mentors: List<MentorRow>,
+        courses: List<CourseRow>,
+        communities: List<CommunityRow>,
+        cachedAtEpochMs: Long = currentEpochMillis()
+    ) {
+        val cleanMentors = deduplicateCatalogItems(mentors) { it.id }
+        val cleanCourses = deduplicateCatalogItems(courses) { it.id }
+        val cleanCommunities = deduplicateCatalogItems(communities) { it.id }
+        if (cleanMentors.isEmpty() && cleanCourses.isEmpty() && cleanCommunities.isEmpty()) return
+        val payload = CachedPublicCatalog(
+            mentors = cleanMentors,
+            courses = cleanCourses,
+            communities = cleanCommunities,
+            cachedAtEpochMs = cachedAtEpochMs
+        )
+        runCatching {
+            AppStorage.putString(
+                PUBLIC_CATALOG_CACHE_KEY,
+                backendJson.encodeToString(CachedPublicCatalog.serializer(), payload)
+            )
+        }
+    }
+
+    fun loadCachedPublicCatalog(): CachedPublicCatalog? {
+        val raw = AppStorage.getString(PUBLIC_CATALOG_CACHE_KEY, "")
+        if (raw.isBlank()) return null
+        val decoded = runCatching {
+            backendJson.decodeFromString(CachedPublicCatalog.serializer(), raw)
+        }.getOrNull() ?: return null
+        val cleanMentors = deduplicateCatalogItems(decoded.mentors) { it.id }
+        val cleanCourses = deduplicateCatalogItems(decoded.courses) { it.id }
+        val cleanCommunities = deduplicateCatalogItems(decoded.communities) { it.id }
+        if (cleanMentors.isEmpty() && cleanCourses.isEmpty() && cleanCommunities.isEmpty()) {
+            return null
+        }
+        return decoded.copy(
+            mentors = cleanMentors,
+            courses = cleanCourses,
+            communities = cleanCommunities
+        )
+    }
+
+    fun clearCachedPublicCatalog() {
+        AppStorage.putString(PUBLIC_CATALOG_CACHE_KEY, "")
     }
 
     suspend fun verifySession(): SessionVerificationResult {
@@ -439,62 +489,74 @@ class SupabaseBackend {
 
     suspend fun fetchRemoteSnapshot(userId: String?): Result<RemoteSnapshot> = runCatching {
         val c = ensureClient()
-        val mentors = fetchPublicMentors(c)
-        val courses = c.postgrest["courses"].select().decodeList<CourseRow>()
-        val communities = c.postgrest["communities"].select().decodeList<CommunityRow>()
-        val members = runCatching { searchMembers("") }.getOrDefault(emptyList())
+        val mentors = deduplicateCatalogItems(fetchPublicMentors(c)) { it.id }
+        val courses = deduplicateCatalogItems(
+            c.postgrest["courses"].select().decodeList<CourseRow>()
+        ) { it.id }
+        val communities = deduplicateCatalogItems(
+            c.postgrest["communities"].select().decodeList<CommunityRow>()
+        ) { it.id }
+        val members = deduplicateCatalogItems(
+            runCatching { searchMembers("") }.getOrDefault(emptyList())
+        ) { it.id }
 
-        if (userId == null) {
-            return@runCatching RemoteSnapshot(
+        val snapshot = if (userId == null) {
+            RemoteSnapshot(
                 mentors = mentors,
                 courses = courses,
                 communities = communities,
                 members = members
             )
+        } else {
+            val profile = fetchProfile(userId)
+
+            val memberships = c.postgrest["community_members"].select {
+                filter { eq("user_id", userId) }
+            }.decodeList<CommunityMemberRow>()
+
+            val swaps = fetchSwapRequests(userId)
+
+            val threads = fetchChatThreads(userId)
+            val messages = fetchChatMessages(userId, threads.map { it.id })
+
+            val classes = fetchScheduledClasses(userId)
+            val confirmedClassIds = runCatching { fetchUserConfirmedClassIds(userId) }.getOrDefault(emptySet())
+
+            val bookmarks = c.postgrest["bookmarks"].select {
+                filter { eq("user_id", userId) }
+            }.decodeList<BookmarkRow>()
+
+            val history = fetchHistoryLogs(userId)
+            val creditLedger = runCatching { fetchCreditLedger(userId) }.getOrDefault(emptyList())
+            val joinedWorkshops = runCatching { fetchJoinedWorkshopIds(userId) }.getOrDefault(emptySet())
+            val (userRoles, isBackendAdmin) = fetchUserRoleStatus(userId)
+
+            RemoteSnapshot(
+                profile = profile,
+                mentors = mentors,
+                courses = courses,
+                communities = communities,
+                joinedCommunityIds = memberships.map { it.communityId }.toSet(),
+                swaps = swaps,
+                threads = threads,
+                messages = messages,
+                scheduledClasses = classes,
+                confirmedClassIds = confirmedClassIds,
+                bookmarks = bookmarks,
+                historyLogs = history,
+                creditLedger = creditLedger,
+                joinedWorkshopIds = joinedWorkshops,
+                members = members,
+                userRoles = userRoles,
+                isBackendAdmin = isBackendAdmin
+            )
         }
-
-        val profile = fetchProfile(userId)
-
-        val memberships = c.postgrest["community_members"].select {
-            filter { eq("user_id", userId) }
-        }.decodeList<CommunityMemberRow>()
-
-        val swaps = fetchSwapRequests(userId)
-
-        val threads = fetchChatThreads(userId)
-        val messages = fetchChatMessages(userId, threads.map { it.id })
-
-        val classes = fetchScheduledClasses(userId)
-        val confirmedClassIds = runCatching { fetchUserConfirmedClassIds(userId) }.getOrDefault(emptySet())
-
-        val bookmarks = c.postgrest["bookmarks"].select {
-            filter { eq("user_id", userId) }
-        }.decodeList<BookmarkRow>()
-
-        val history = fetchHistoryLogs(userId)
-        val creditLedger = runCatching { fetchCreditLedger(userId) }.getOrDefault(emptyList())
-        val joinedWorkshops = runCatching { fetchJoinedWorkshopIds(userId) }.getOrDefault(emptySet())
-        val (userRoles, isBackendAdmin) = fetchUserRoleStatus(userId)
-
-        RemoteSnapshot(
-            profile = profile,
-            mentors = mentors,
-            courses = courses,
-            communities = communities,
-            joinedCommunityIds = memberships.map { it.communityId }.toSet(),
-            swaps = swaps,
-            threads = threads,
-            messages = messages,
-            scheduledClasses = classes,
-            confirmedClassIds = confirmedClassIds,
-            bookmarks = bookmarks,
-            historyLogs = history,
-            creditLedger = creditLedger,
-            joinedWorkshopIds = joinedWorkshops,
-            members = members,
-            userRoles = userRoles,
-            isBackendAdmin = isBackendAdmin
+        cachePublicCatalog(
+            mentors = snapshot.mentors,
+            courses = snapshot.courses,
+            communities = snapshot.communities
         )
+        snapshot
     }
 
     /**

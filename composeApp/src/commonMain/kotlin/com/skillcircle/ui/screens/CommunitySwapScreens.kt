@@ -41,8 +41,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.skillcircle.backend.BackendStatus
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
@@ -114,12 +116,54 @@ fun CommunityScreen(
             )
         }
 
+        if (store.backendStatus == BackendStatus.ERROR || store.catalogSource == CatalogSource.SEED_FALLBACK) {
+            item {
+                OfflineCatalogBanner(
+                    title = if (store.isCatalogReadOnly) store.offlineCatalogTitle else "Sync paused",
+                    message = if (store.isCatalogReadOnly) {
+                        store.offlineCatalogMessage
+                    } else {
+                        store.lastBackendError ?: "Tap Retry to sync."
+                    },
+                    onRetry = { store.retryBackendSync() }
+                )
+            }
+        }
+
         if (segmentIdx == 0) {
             items(store.workshops, key = { it.id }) { workshop ->
                 WorkshopGlassCard(
                     workshop = workshop,
                     onToggleJoin = { store.toggleJoinWorkshop(workshop.id) }
                 )
+            }
+        } else if (store.communities.isEmpty() && store.backendStatus == BackendStatus.ERROR) {
+            item {
+                GlassCard {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "You're offline",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Text(
+                            text = "Connect to the internet and tap Retry to load communities.",
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                        SecondaryButton(
+                            text = "Retry",
+                            height = 42.dp,
+                            onClick = { store.retryBackendSync() },
+                            modifier = Modifier.width(150.dp)
+                        )
+                    }
+                }
             }
         } else {
             items(store.communities, key = { it.id }) { group ->

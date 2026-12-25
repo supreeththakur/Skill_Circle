@@ -13,9 +13,11 @@ import com.skillcircle.backend.BackendStatus
 import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
 import com.skillcircle.backend.CommunityRow
+import com.skillcircle.backend.CourseRow
 import com.skillcircle.backend.CreditLedgerRow
 import com.skillcircle.backend.HistoryLogRow
 import com.skillcircle.backend.MemberDirectoryRow
+import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.ProfileUpdatePayload
 import com.skillcircle.backend.RemoteSnapshot
@@ -27,6 +29,7 @@ import com.skillcircle.data.SeedData
 import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.ClassCompletionGuard
@@ -63,6 +66,7 @@ import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.classCompletionIdempotencyKey
+import com.skillcircle.model.deduplicateCatalogItems
 import com.skillcircle.model.evaluateClassCompletionGuard
 import com.skillcircle.model.evaluateScheduleInviteAcceptGuard
 import com.skillcircle.model.evaluateSwapRequestGuard
@@ -70,11 +74,15 @@ import com.skillcircle.model.extractCreditedClassIds
 import com.skillcircle.model.filterActiveScheduledClasses
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
+import com.skillcircle.model.isCatalogSourceReadOnly
 import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isDuplicateUsernameError
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.isUuid
+import com.skillcircle.model.offlineCatalogBannerMessage
+import com.skillcircle.model.offlineCatalogBannerTitle
+import com.skillcircle.model.resolveOfflineCatalogFallback
 import com.skillcircle.model.rollbackBookmarkIds
 import com.skillcircle.model.rollbackChatMessage
 import com.skillcircle.model.rollbackCommunityMembership
@@ -187,6 +195,7 @@ class SkillCircleStore {
     private var inFlightInviteAcceptanceIds by mutableStateOf<Set<String>>(emptySet())
     private var profileMutationSeq = 0L
     private var inFlightProfileSyncCount = 0
+    private var snapshotSyncSeq = 0L
     private var hasHydratedInitialChat = false
     private var hasHydratedInitialSwaps = false
     private var pendingOpenThreadId: String? = null
@@ -203,6 +212,14 @@ class SkillCircleStore {
 
     var backendStatus by mutableStateOf(BackendStatus.CONNECTING)
     var lastBackendError by mutableStateOf<String?>(null)
+    var catalogSource by mutableStateOf(CatalogSource.EMPTY)
+        private set
+    val isCatalogReadOnly: Boolean
+        get() = isCatalogSourceReadOnly(catalogSource)
+    val offlineCatalogTitle: String
+        get() = offlineCatalogBannerTitle(catalogSource)
+    val offlineCatalogMessage: String
+        get() = offlineCatalogBannerMessage(catalogSource)
     var isAuthBusy by mutableStateOf(false)
     var isSavingUsername by mutableStateOf(false)
     var currentUserId by mutableStateOf<String?>(null)
@@ -359,6 +376,7 @@ class SkillCircleStore {
 
     init {
         initWeeklyRolloutState(null)
+        hydrateCachedCatalogOnly()
         restoreSupabaseSession()
     }
 
@@ -482,7 +500,7 @@ class SkillCircleStore {
         }
 
         scheduledClasses.clear()
-        scheduledClasses.addAll(active)
+        scheduledClasses.addAll(active.distinctBy { it.id })
 
         rateSheetClass?.let { openCls ->
             if (openCls.id in completedClassIds || openCls.id in cancelledClassIds) {
@@ -730,6 +748,7 @@ class SkillCircleStore {
         isSavingUsername = false
         profileMutationSeq = 0L
         inFlightProfileSyncCount = 0
+        snapshotSyncSeq += 1
         hasHydratedInitialChat = false
         hasHydratedInitialSwaps = false
         pendingOpenThreadId = null
@@ -761,6 +780,23 @@ class SkillCircleStore {
         selectedRecipientThreadIds.clear()
         notifications.clear()
         directoryUsers.clear()
+        for (i in communities.indices) {
+            if (communities[i].joined) {
+                communities[i] = communities[i].copy(joined = false)
+            }
+        }
+        for (i in workshops.indices) {
+            if (workshops[i].joined) {
+                workshops[i] = workshops[i].copy(joined = false)
+            }
+        }
+        if (catalogSource == CatalogSource.REMOTE) {
+            catalogSource = if (mentors.isNotEmpty() || courses.isNotEmpty() || communities.isNotEmpty()) {
+                CatalogSource.CACHED
+            } else {
+                CatalogSource.EMPTY
+            }
+        }
         backendRoles = emptySet()
         backendIsAdmin = false
         adminSelectedTab = 0
@@ -867,10 +903,11 @@ class SkillCircleStore {
 
     private fun syncFromSupabase(userId: String?, quietOnFailure: Boolean = false) {
         val startedAtProfileSeq = profileMutationSeq
+        val syncSeq = ++snapshotSyncSeq
         backendScope.launch {
             val res = supabase.fetchRemoteSnapshot(userId)
             res.onSuccess { snapshot ->
-                if (userId != null && currentUserId != userId) return@onSuccess
+                if (syncSeq != snapshotSyncSeq || userId != currentUserId) return@onSuccess
                 applySnapshot(
                     snapshot = snapshot,
                     hasAuthenticatedUser = userId != null,
@@ -883,6 +920,7 @@ class SkillCircleStore {
                     startRealtimeSync(userId)
                 }
             }.onFailure { err ->
+                if (syncSeq != snapshotSyncSeq || userId != currentUserId) return@onFailure
                 if (userId != null && currentUserId == userId && supabase.isAuthRejectionError(err)) {
                     val recheck = runCatching { supabase.verifySession() }
                         .getOrDefault(SessionVerificationResult.ExpiredOrRevoked)
@@ -892,14 +930,18 @@ class SkillCircleStore {
                             destinationRoute = AppRoute.Login,
                             showExpiredNotice = true
                         )
+                        applyOfflineCatalogFallback(clearDirectoryUsers = true)
                         return@onFailure
                     }
                 }
+                applyOfflineCatalogFallback(clearDirectoryUsers = userId == null)
+                val fallbackNotice = offlineCatalogMessage.ifBlank { friendlyBackendError(err) }
                 if (quietOnFailure) {
-                    lastBackendError = friendlyBackendError(err)
+                    lastBackendError = fallbackNotice
                     backendStatus = BackendStatus.ERROR
                 } else {
                     reportBackendError("Account sync", err)
+                    lastBackendError = fallbackNotice
                 }
             }
         }
@@ -1086,7 +1128,7 @@ class SkillCircleStore {
             }
 
         swaps.clear()
-        swaps.addAll(mapped)
+        swaps.addAll(mapped.distinctBy { it.id })
         hasHydratedInitialSwaps = true
 
         newlyIncoming.forEach { (row, entry) ->
@@ -1453,7 +1495,7 @@ class SkillCircleStore {
         }
 
         threads.clear()
-        threads.addAll(mappedThreads)
+        threads.addAll(mappedThreads.distinctBy { it.id })
         hasHydratedInitialChat = true
         if (selectedRecipientThreadIds.isEmpty() && threads.isNotEmpty()) {
             selectedRecipientThreadIds.add(threads.first().id)
@@ -1509,100 +1551,193 @@ class SkillCircleStore {
         selectedLanguage = remoteProfile.language
     }
 
+    private fun mapMentorRow(m: MentorRow): Mentor = Mentor(
+        id = m.id,
+        name = m.name,
+        role = m.role,
+        rating = m.rating,
+        experienceYears = m.experienceYears,
+        likesLabel = m.likesLabel,
+        swapsLabel = m.swapsLabel,
+        reviewsCount = m.reviewsCount,
+        avatar = drawableForKey(m.avatarKey),
+        phone = "",
+        email = "",
+        linkedInUrl = m.linkedinUrl,
+        description = sanitizePublicCopy(m.description),
+        achievements = m.achievements.map { sanitizePublicCopy(it) },
+        categoryTags = m.categoryTags.map { tag ->
+            when (tag) {
+                "Kotlin", "Android", "iOS" -> "Mobile"
+                else -> sanitizePublicCopy(tag)
+            }
+        }.distinct(),
+        username = m.username.ifBlank { m.id }
+    )
+
+    private fun mapCourseRow(c: CourseRow): Course = Course(
+        id = c.id,
+        title = sanitizePublicCopy(c.title),
+        instructor = c.instructor,
+        studentsLabel = c.studentsLabel,
+        durationLabel = c.durationLabel,
+        thumbnail = drawableForKey(c.thumbnailKey),
+        category = c.category,
+        summary = sanitizePublicCopy(c.summary),
+        lessons = c.lessons.map { sanitizePublicCopy(it) }
+    )
+
+    private fun mapCommunityRow(g: CommunityRow, joinedIds: Set<String>): CommunityGroup = CommunityGroup(
+        id = g.id,
+        name = g.name,
+        category = g.category,
+        description = sanitizePublicCopy(g.description),
+        memberCountLabel = g.memberCountLabel,
+        badgeCountLabel = g.badgeCountLabel,
+        memberAvatars = listOf(
+            Res.drawable.avatar_group_1,
+            Res.drawable.avatar_group_2,
+            Res.drawable.avatar_group_3
+        ),
+        joined = g.id in joinedIds
+    )
+
+    private fun hydrateCachedCatalogOnly() {
+        val cached = supabase.loadCachedPublicCatalog() ?: return
+        val cachedMentors = deduplicateCatalogItems(cached.mentors.map(::mapMentorRow)) { it.id }
+        val cachedCourses = deduplicateCatalogItems(cached.courses.map(::mapCourseRow)) { it.id }
+        val cachedCommunities = deduplicateCatalogItems(
+            cached.communities.map { mapCommunityRow(it, emptySet()) }
+        ) { it.id }
+        if (cachedMentors.isNotEmpty() || cachedCourses.isNotEmpty() || cachedCommunities.isNotEmpty()) {
+            mentors.clear()
+            mentors.addAll(cachedMentors)
+            courses.clear()
+            courses.addAll(cachedCourses)
+            communities.clear()
+            communities.addAll(cachedCommunities)
+            catalogSource = CatalogSource.CACHED
+        }
+    }
+
+    private fun applyOfflineCatalogFallback(clearDirectoryUsers: Boolean) {
+        if (clearDirectoryUsers) {
+            directoryUsers.clear()
+        }
+        val hasExistingCatalog = mentors.isNotEmpty() || courses.isNotEmpty() || communities.isNotEmpty()
+        if (catalogSource == CatalogSource.REMOTE && hasExistingCatalog) {
+            if (clearDirectoryUsers) {
+                for (i in communities.indices) {
+                    if (communities[i].joined) {
+                        communities[i] = communities[i].copy(joined = false)
+                    }
+                }
+            }
+            catalogSource = CatalogSource.CACHED
+            return
+        }
+
+        val cached = supabase.loadCachedPublicCatalog()
+        val cachedMentors = deduplicateCatalogItems(
+            cached?.mentors.orEmpty().map(::mapMentorRow)
+        ) { it.id }
+        val cachedCourses = deduplicateCatalogItems(
+            cached?.courses.orEmpty().map(::mapCourseRow)
+        ) { it.id }
+        val cachedCommunities = deduplicateCatalogItems(
+            cached?.communities.orEmpty().map { mapCommunityRow(it, emptySet()) }
+        ) { it.id }
+
+        val seedMentors = deduplicateCatalogItems(SeedData.mentors) { it.id }
+        val seedCourses = deduplicateCatalogItems(SeedData.courses) { it.id }
+        val seedCommunities = deduplicateCatalogItems(
+            SeedData.communities.map { it.copy(joined = false) }
+        ) { it.id }
+
+        val resolved = resolveOfflineCatalogFallback(
+            cachedMentors = cachedMentors,
+            cachedCourses = cachedCourses,
+            cachedCommunities = cachedCommunities,
+            seedMentors = seedMentors,
+            seedCourses = seedCourses,
+            seedCommunities = seedCommunities
+        )
+
+        mentors.clear()
+        mentors.addAll(resolved.mentors)
+        courses.clear()
+        courses.addAll(resolved.courses)
+        communities.clear()
+        communities.addAll(resolved.communities)
+        catalogSource = resolved.source
+    }
+
     private fun applySnapshot(
         snapshot: RemoteSnapshot,
         hasAuthenticatedUser: Boolean,
         skipProfileUpdate: Boolean = false
     ) {
+        val mappedMentors = deduplicateCatalogItems(
+            snapshot.mentors.map(::mapMentorRow)
+        ) { it.id }
         mentors.clear()
-        mentors.addAll(
-            snapshot.mentors.map { m ->
-                Mentor(
-                    id = m.id,
-                    name = m.name,
-                    role = m.role,
-                    rating = m.rating,
-                    experienceYears = m.experienceYears,
-                    likesLabel = m.likesLabel,
-                    swapsLabel = m.swapsLabel,
-                    reviewsCount = m.reviewsCount,
-                    avatar = drawableForKey(m.avatarKey),
-                    phone = "",
-                    email = "",
-                    linkedInUrl = m.linkedinUrl,
-                    description = sanitizePublicCopy(m.description),
-                    achievements = m.achievements.map { sanitizePublicCopy(it) },
-                    categoryTags = m.categoryTags.map { tag ->
-                        when (tag) {
-                            "Kotlin", "Android", "iOS" -> "Mobile"
-                            else -> sanitizePublicCopy(tag)
-                        }
-                    }.distinct(),
-                    username = m.username.ifBlank { m.id }
-                )
-            }
-        )
+        mentors.addAll(mappedMentors)
 
-        val mentorIds = mentors.map { it.id }.toSet()
+        val mentorIds = mappedMentors.mapTo(mutableSetOf()) { it.id }
         val authUid = if (hasAuthenticatedUser) (currentUserId ?: snapshot.profile?.id) else null
+        directoryUsers.clear()
         if (snapshot.members.isNotEmpty()) {
-            directoryUsers.clear()
             directoryUsers.addAll(
-                snapshot.members
-                    .filter {
-                        it.id !in mentorIds &&
-                            (it.username.isNotBlank() || it.firstName.isNotBlank()) &&
-                            shouldDisplayMemberInExplore(
-                                memberId = it.id,
-                                memberUsername = it.username,
-                                rawQuery = "",
-                                currentUserId = authUid
-                            )
-                    }
-                    .map { memberRowToMentor(it) }
+                deduplicateCatalogItems(
+                    snapshot.members
+                        .filter {
+                            it.id !in mentorIds &&
+                                (it.username.isNotBlank() || it.firstName.isNotBlank()) &&
+                                shouldDisplayMemberInExplore(
+                                    memberId = it.id,
+                                    memberUsername = it.username,
+                                    rawQuery = "",
+                                    currentUserId = authUid
+                                )
+                        }
+                        .map { memberRowToMentor(it) }
+                ) { it.id }
             )
         }
 
         courses.clear()
         courses.addAll(
-            snapshot.courses.map { c ->
-                Course(
-                    id = c.id,
-                    title = sanitizePublicCopy(c.title),
-                    instructor = c.instructor,
-                    studentsLabel = c.studentsLabel,
-                    durationLabel = c.durationLabel,
-                    thumbnail = drawableForKey(c.thumbnailKey),
-                    category = c.category,
-                    summary = sanitizePublicCopy(c.summary),
-                    lessons = c.lessons.map { sanitizePublicCopy(it) }
-                )
-            }
+            deduplicateCatalogItems(snapshot.courses.map(::mapCourseRow)) { it.id }
         )
 
+        val joinedCommunityIds = if (hasAuthenticatedUser) snapshot.joinedCommunityIds else emptySet()
         communities.clear()
         communities.addAll(
-            snapshot.communities.map { g ->
-                CommunityGroup(
-                    id = g.id,
-                    name = g.name,
-                    category = g.category,
-                    description = sanitizePublicCopy(g.description),
-                    memberCountLabel = g.memberCountLabel,
-                    badgeCountLabel = g.badgeCountLabel,
-                    memberAvatars = listOf(
-                        Res.drawable.avatar_group_1,
-                        Res.drawable.avatar_group_2,
-                        Res.drawable.avatar_group_3
-                    ),
-                    joined = g.id in snapshot.joinedCommunityIds
-                )
-            }
+            deduplicateCatalogItems(
+                snapshot.communities.map { mapCommunityRow(it, joinedCommunityIds) }
+            ) { it.id }
         )
+        catalogSource = CatalogSource.REMOTE
 
         if (!hasAuthenticatedUser) {
             backendRoles = emptySet()
             backendIsAdmin = false
+            swaps.clear()
+            threads.clear()
+            scheduledClasses.clear()
+            historyItems.clear()
+            creditLedger.clear()
+            hasSyncedCreditLedger = false
+            bookmarkedMentorIds.clear()
+            bookmarkedCourseIds.clear()
+            selectedRecipientThreadIds.clear()
+            notifications.clear()
+            rateSheetClass = null
+            for (i in workshops.indices) {
+                if (workshops[i].joined) {
+                    workshops[i] = workshops[i].copy(joined = false)
+                }
+            }
             return
         }
 
@@ -1641,7 +1776,7 @@ class SkillCircleStore {
         )
 
         creditLedger.clear()
-        creditLedger.addAll(snapshot.creditLedger.map(::mapCreditLedgerRow))
+        creditLedger.addAll(snapshot.creditLedger.distinctBy { it.id }.map(::mapCreditLedgerRow))
         hasSyncedCreditLedger = true
 
         applyScheduledClassRows(
@@ -1650,18 +1785,26 @@ class SkillCircleStore {
             confirmedClassIds = snapshot.confirmedClassIds
         )
 
+        val nextMentorBookmarks = snapshot.bookmarks
+            .filter { it.itemType == "mentor" && it.itemId.isNotBlank() }
+            .map { it.itemId }
+            .distinct()
+        val nextCourseBookmarks = snapshot.bookmarks
+            .filter { it.itemType == "course" && it.itemId.isNotBlank() }
+            .map { it.itemId }
+            .distinct()
         bookmarkedMentorIds.clear()
+        bookmarkedMentorIds.addAll(nextMentorBookmarks)
         bookmarkedCourseIds.clear()
-        snapshot.bookmarks.forEach { b ->
-            if (b.itemType == "mentor") bookmarkedMentorIds.add(b.itemId)
-            else if (b.itemType == "course") bookmarkedCourseIds.add(b.itemId)
-        }
+        bookmarkedCourseIds.addAll(nextCourseBookmarks)
 
         historyItems.clear()
         historyItems.addAll(
-            snapshot.historyLogs.map { h ->
-                HistoryItem(h.id, h.title, h.subtitle, h.dateLabel, h.statusLabel)
-            }
+            snapshot.historyLogs
+                .distinctBy { it.id }
+                .map { h ->
+                    HistoryItem(h.id, h.title, h.subtitle, h.dateLabel, h.statusLabel)
+                }
         )
 
         val joinedWorkshops = snapshot.joinedWorkshopIds
@@ -2464,6 +2607,10 @@ class SkillCircleStore {
 
     fun toggleMentorBookmark(id: String) {
         val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to save profiles.")
+            return
+        }
         val lockKey = "mentor:$id"
         if (!inFlightBookmarkKeys.add(lockKey)) return
         val wasSaved = id in bookmarkedMentorIds
@@ -2497,6 +2644,10 @@ class SkillCircleStore {
 
     fun toggleCourseBookmark(id: String) {
         val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to save courses.")
+            return
+        }
         val lockKey = "course:$id"
         if (!inFlightBookmarkKeys.add(lockKey)) return
         val wasSaved = id in bookmarkedCourseIds
@@ -2550,6 +2701,10 @@ class SkillCircleStore {
 
     fun toggleSendSwap(mentorId: String) {
         val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to update swap requests.")
+            return
+        }
         val existingIdx = swaps.indexOfFirst {
             it.isSentByMe &&
                 it.mentorId == mentorId &&
@@ -2877,6 +3032,10 @@ class SkillCircleStore {
 
     fun toggleJoinCommunity(communityId: String) {
         val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to join communities.")
+            return
+        }
         if (!inFlightCommunityIds.add(communityId)) return
         val idx = communities.indexOfFirst { it.id == communityId }
         if (idx < 0) {
@@ -2908,6 +3067,10 @@ class SkillCircleStore {
 
     fun createCommunity(name: String, category: String) {
         val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to create communities.")
+            return
+        }
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         val group = CommunityGroup(
@@ -3691,6 +3854,10 @@ class SkillCircleStore {
         message: String
     ) {
         val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to send swap requests.")
+            return
+        }
         val recipientId = mentorId.takeIf { isUuid(it) && !it.equals(uid, ignoreCase = true) }
         val guard = evaluateSwapRequestGuard(
             currentUserId = uid,
@@ -3947,6 +4114,10 @@ class SkillCircleStore {
 
     fun toggleJoinWorkshop(workshopId: String) {
         val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to join workshops.")
+            return
+        }
         if (!pendingWorkshopIds.add(workshopId)) return
         val idx = workshops.indexOfFirst { it.id == workshopId }
         if (idx < 0) {

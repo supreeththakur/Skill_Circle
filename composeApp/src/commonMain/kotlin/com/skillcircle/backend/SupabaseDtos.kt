@@ -197,6 +197,18 @@ data class CommunityRow(
     @SerialName("created_by") val createdBy: String? = null
 )
 
+/**
+ * Public-only catalog snapshot cached locally for offline viewing.
+ * Excludes all private user data (profiles, contacts, memberships, swaps, messages, bookmarks).
+ */
+@Serializable
+data class CachedPublicCatalog(
+    val mentors: List<MentorRow> = emptyList(),
+    val courses: List<CourseRow> = emptyList(),
+    val communities: List<CommunityRow> = emptyList(),
+    @SerialName("cached_at_epoch_ms") val cachedAtEpochMs: Long = 0L
+)
+
 @Serializable
 data class CommunityMemberRow(
     @SerialName("community_id") val communityId: String,

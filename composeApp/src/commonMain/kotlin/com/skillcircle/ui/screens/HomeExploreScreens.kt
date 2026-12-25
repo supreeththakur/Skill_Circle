@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.Course
 import com.skillcircle.model.ExploreArticle
 import com.skillcircle.model.Mentor
@@ -102,6 +103,49 @@ private fun levelForMentor(mentor: Mentor): String = when {
     mentor.experienceYears >= 8 -> "Advanced"
     mentor.experienceYears >= 4 -> "Intermediate"
     else -> "Beginner friendly"
+}
+
+@Composable
+internal fun OfflineCatalogBanner(
+    title: String,
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    GlassCard(
+        cornerRadius = 20.dp,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SkillCircleColors.Accent
+                )
+                Text(
+                    text = message,
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Secondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            SecondaryButton(
+                text = "Retry",
+                height = 36.dp,
+                fontSize = 13,
+                onClick = onRetry,
+                modifier = Modifier.width(84.dp)
+            )
+        }
+    }
 }
 
 @Composable
@@ -170,43 +214,19 @@ fun HomeScreen(
             )
         }
 
-        // Live sync banner when connection drops
-        if (store.backendStatus == BackendStatus.ERROR) {
+        // Live sync / offline catalog banner when connection drops or fallback catalog is shown
+        if (store.backendStatus == BackendStatus.ERROR || store.catalogSource == CatalogSource.SEED_FALLBACK) {
             item {
-                GlassCard(
-                    cornerRadius = 20.dp,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                OfflineCatalogBanner(
+                    title = if (store.isCatalogReadOnly) store.offlineCatalogTitle else "Sync paused",
+                    message = if (store.isCatalogReadOnly) {
+                        store.offlineCatalogMessage
+                    } else {
+                        store.lastBackendError ?: "Tap Retry to sync."
+                    },
+                    onRetry = { store.retryBackendSync() },
                     modifier = Modifier.padding(horizontal = 20.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Sync paused",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SkillCircleColors.Accent
-                            )
-                            Text(
-                                text = store.lastBackendError ?: "Tap Retry to sync.",
-                                fontSize = 12.sp,
-                                color = SkillCircleColors.Secondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        SecondaryButton(
-                            text = "Retry",
-                            height = 36.dp,
-                            fontSize = 13,
-                            onClick = { store.retryBackendSync() },
-                            modifier = Modifier.width(84.dp)
-                        )
-                    }
-                }
+                )
             }
         }
 
@@ -435,18 +455,43 @@ fun HomeScreen(
                     )
                 }
 
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    itemsIndexed(store.mentors.take(6), key = { _, mentor -> mentor.id }) { index, mentor ->
-                        BestMatchGlassCard(
-                            mentor = mentor,
-                            matchPct = matchPercent(index),
-                            distance = distanceLabel(index),
-                            onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) }
-                        )
+                if (store.mentors.isEmpty() && store.backendStatus == BackendStatus.ERROR) {
+                    GlassCard(
+                        cornerRadius = 22.dp,
+                        contentPadding = PaddingValues(18.dp),
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "You're offline",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkillCircleColors.Ink
+                            )
+                            Text(
+                                text = "Connect to the internet and tap Retry to load recommended mentors.",
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                        }
+                    }
+                } else {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        itemsIndexed(store.mentors.take(6), key = { _, mentor -> mentor.id }) { index, mentor ->
+                            BestMatchGlassCard(
+                                mentor = mentor,
+                                matchPct = matchPercent(index),
+                                distance = distanceLabel(index),
+                                onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) }
+                            )
+                        }
                     }
                 }
             }
@@ -804,6 +849,22 @@ fun SearchExploreScreen(
             }
         }
 
+        // Offline catalog notice (cached or sample read-only mode)
+        if (store.backendStatus == BackendStatus.ERROR || store.catalogSource == CatalogSource.SEED_FALLBACK) {
+            item {
+                OfflineCatalogBanner(
+                    title = if (store.isCatalogReadOnly) store.offlineCatalogTitle else "Sync paused",
+                    message = if (store.isCatalogReadOnly) {
+                        store.offlineCatalogMessage
+                    } else {
+                        store.lastBackendError ?: "Tap Retry to sync."
+                    },
+                    onRetry = { store.retryBackendSync() },
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+            }
+        }
+
         // Caption count
         item {
             val subject = if (selectedCategory == "All") "skills" else selectedCategory
@@ -817,6 +878,7 @@ fun SearchExploreScreen(
         }
 
         if (filteredMentors.isEmpty()) {
+            val isOfflineEmpty = store.mentors.isEmpty() && store.backendStatus == BackendStatus.ERROR
             item {
                 GlassCard(modifier = Modifier.padding(horizontal = 20.dp)) {
                     Column(
@@ -825,22 +887,36 @@ fun SearchExploreScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "No matching skill partners found",
+                            text = if (isOfflineEmpty) "You're offline" else "No matching skill partners found",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = SkillCircleColors.Ink
                         )
-                        SecondaryButton(
-                            text = "Reset filters",
-                            height = 42.dp,
-                            onClick = {
-                                query = ""
-                                selectedCategory = "All"
-                                store.minExperienceFilter = 0
-                                store.minRatingFilter = 0f
-                            },
-                            modifier = Modifier.width(150.dp)
-                        )
+                        if (isOfflineEmpty) {
+                            Text(
+                                text = "Connect to the internet and tap Retry to load mentors and courses.",
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                            SecondaryButton(
+                                text = "Retry",
+                                height = 42.dp,
+                                onClick = { store.retryBackendSync() },
+                                modifier = Modifier.width(150.dp)
+                            )
+                        } else {
+                            SecondaryButton(
+                                text = "Reset filters",
+                                height = 42.dp,
+                                onClick = {
+                                    query = ""
+                                    selectedCategory = "All"
+                                    store.minExperienceFilter = 0
+                                    store.minRatingFilter = 0f
+                                },
+                                modifier = Modifier.width(150.dp)
+                            )
+                        }
                     }
                 }
             }
