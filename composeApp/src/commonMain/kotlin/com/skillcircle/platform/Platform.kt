@@ -49,10 +49,13 @@ expect fun showSystemNotification(
     id: String,
     title: String,
     body: String,
-    threadId: String? = null
+    threadId: String? = null,
+    swapTab: String? = null
 )
 
 expect fun cancelSystemNotificationForThread(threadId: String)
+
+expect fun cancelSystemNotificationForSwaps()
 
 expect fun updateAppBadgeCount(count: Int)
 
@@ -60,7 +63,10 @@ expect fun isAppInForeground(): Boolean
 
 expect fun consumePendingNotificationThreadId(): String?
 
+expect fun consumePendingNotificationSwapTab(): String?
+
 expect fun bindNotificationCallbacks(
     onOpenThread: (String) -> Unit,
-    onForegroundChanged: (Boolean) -> Unit
+    onForegroundChanged: (Boolean) -> Unit,
+    onOpenSwap: (String) -> Unit = {}
 )

@@ -265,27 +265,70 @@ create policy "Users manage own community memberships"
     using ((select auth.uid()) = user_id)
     with check ((select auth.uid()) = user_id);
 
--- 5. SWAP REQUESTS
+-- 5. SWAP REQUESTS (Bidirectional peer-to-peer realtime swap requests)
 create table if not exists public.swap_requests (
     id text primary key,
     user_id uuid not null references auth.users(id) on delete cascade,
+    recipient_id uuid references auth.users(id) on delete cascade,
     mentor_id text not null,
+    sender_name text not null default '',
+    recipient_name text not null default '',
     is_sent_by_me boolean not null default true,
     status text not null default 'PENDING',
     note text not null default 'Skill swap request',
-    created_at timestamptz not null default now()
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
 );
 
+alter table public.swap_requests add column if not exists recipient_id uuid references auth.users(id) on delete cascade;
+alter table public.swap_requests add column if not exists sender_name text not null default '';
+alter table public.swap_requests add column if not exists recipient_name text not null default '';
+alter table public.swap_requests add column if not exists updated_at timestamptz not null default now();
+
+-- Backfill recipient_id for existing swap requests whose mentor_id is a valid auth.users UUID
+do $$
+begin
+    update public.swap_requests s
+    set recipient_id = u.id
+    from auth.users u
+    where s.recipient_id is null
+      and s.mentor_id is not null
+      and s.mentor_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      and u.id = s.mentor_id::uuid
+      and u.id <> s.user_id;
+end $$;
+
 create index if not exists idx_swap_requests_user_id on public.swap_requests (user_id);
+create index if not exists idx_swap_requests_recipient_id on public.swap_requests (recipient_id);
+create index if not exists idx_swap_requests_updated_at on public.swap_requests (updated_at desc);
 
 alter table public.swap_requests enable row level security;
 
 drop policy if exists "Users manage own swap requests" on public.swap_requests;
-create policy "Users manage own swap requests"
-    on public.swap_requests for all
+drop policy if exists "Participants can view swap requests" on public.swap_requests;
+create policy "Participants can view swap requests"
+    on public.swap_requests for select
     to authenticated
-    using ((select auth.uid()) = user_id)
+    using ((select auth.uid()) = user_id or (select auth.uid()) = recipient_id);
+
+drop policy if exists "Senders can create swap requests" on public.swap_requests;
+create policy "Senders can create swap requests"
+    on public.swap_requests for insert
+    to authenticated
     with check ((select auth.uid()) = user_id);
+
+drop policy if exists "Participants can update swap requests" on public.swap_requests;
+create policy "Participants can update swap requests"
+    on public.swap_requests for update
+    to authenticated
+    using ((select auth.uid()) = user_id or (select auth.uid()) = recipient_id)
+    with check ((select auth.uid()) = user_id or (select auth.uid()) = recipient_id);
+
+drop policy if exists "Participants can delete swap requests" on public.swap_requests;
+create policy "Participants can delete swap requests"
+    on public.swap_requests for delete
+    to authenticated
+    using ((select auth.uid()) = user_id or (select auth.uid()) = recipient_id);
 
 -- 6. CHAT THREADS & MESSAGES (Bidirectional peer-to-peer realtime chat)
 create table if not exists public.chat_threads (
@@ -572,6 +615,7 @@ create policy "Users can update own avatars"
 -- 11. REALTIME PUBLICATION
 alter table public.chat_threads replica identity full;
 alter table public.chat_messages replica identity full;
+alter table public.swap_requests replica identity full;
 
 do $$
 begin

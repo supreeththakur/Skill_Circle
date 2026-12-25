@@ -6,10 +6,13 @@ import com.skillcircle.backend.ChatThreadRow
 import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.SupabaseConfig
+import com.skillcircle.backend.SwapRequestRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
 import com.skillcircle.model.HistoryItem
+import com.skillcircle.model.SwapEntry
+import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.UserProfile
 import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
@@ -20,13 +23,19 @@ import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveMessageSenderIsMe
+import com.skillcircle.model.resolveSwapIsSentByMe
+import com.skillcircle.model.resolveSwapPartnerId
+import com.skillcircle.model.resolveSwapPartnerName
 import com.skillcircle.model.resolveThreadDisplayTitle
 import com.skillcircle.model.resolveThreadPartnerId
 import com.skillcircle.model.resolveThreadUnreadForUser
 import com.skillcircle.model.sanitizePublicCopy
 import com.skillcircle.model.shouldDisplayMemberInExplore
+import com.skillcircle.model.shouldNotifyIncomingSwap
+import com.skillcircle.model.shouldNotifySwapStatusUpdate
 import com.skillcircle.model.shouldTriggerSundayRefill
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
@@ -349,5 +358,90 @@ class SkillCircleTest {
             resolveBottomTabBackStack(BottomTab.SWAP, listOf(AppRoute.Home, AppRoute.Swap(SwapTab.SEND)))
         )
         assertNull(resolveBottomTabBackStack(BottomTab.SWAP, listOf(AppRoute.Home, AppRoute.Swap(SwapTab.RECEIVED))))
+    }
+
+    @Test
+    fun peerToPeerSwapResolvesDirectionPartnerAndNotificationsPerParticipant() {
+        val alice = "11111111-1111-1111-1111-111111111111"
+        val bob = "22222222-2222-2222-2222-222222222222"
+
+        // Direction resolves from sender/recipient IDs rather than sender-written flag
+        assertTrue(resolveSwapIsSentByMe(alice, alice, bob, legacyIsSentByMe = true))
+        assertFalse(resolveSwapIsSentByMe(bob, alice, bob, legacyIsSentByMe = true))
+        // Legacy fallback when recipient_id is null
+        assertTrue(resolveSwapIsSentByMe(alice, alice, null, legacyIsSentByMe = true))
+        assertFalse(resolveSwapIsSentByMe(bob, alice, null, legacyIsSentByMe = true))
+
+        // Partner ID and display name show the OTHER participant on each device
+        assertEquals(bob, resolveSwapPartnerId(alice, alice, bob, bob))
+        assertEquals(alice, resolveSwapPartnerId(bob, alice, bob, bob))
+        assertEquals("robbie_harrison", resolveSwapPartnerId(alice, alice, null, "robbie_harrison"))
+        assertEquals("Bob", resolveSwapPartnerName(alice, alice, bob, "Alice", "Bob"))
+        assertEquals("Alice", resolveSwapPartnerName(bob, alice, bob, "Alice", "Bob"))
+        assertEquals("Dr. Bob", resolveSwapPartnerName(alice, alice, bob, "Alice", "Bob", resolvedMentorName = "Dr. Bob"))
+
+        // Instant notifications fire for the recipient on new pending/seen swaps, never self
+        assertTrue(shouldNotifyIncomingSwap(bob, alice, bob, SwapStatus.PENDING, isBrandNew = true))
+        assertTrue(shouldNotifyIncomingSwap(bob, alice, bob, SwapStatus.SEEN, isBrandNew = true))
+        assertFalse(shouldNotifyIncomingSwap(bob, alice, bob, SwapStatus.PENDING, isBrandNew = false))
+        assertFalse(shouldNotifyIncomingSwap(bob, alice, bob, SwapStatus.ACCEPTED, isBrandNew = true))
+        assertFalse(shouldNotifyIncomingSwap(alice, alice, bob, SwapStatus.PENDING, isBrandNew = true))
+        assertFalse(shouldNotifyIncomingSwap(bob, alice, null, SwapStatus.PENDING, isBrandNew = true))
+
+        // Sender receives instant notification when recipient accepts or declines
+        assertTrue(shouldNotifySwapStatusUpdate(alice, alice, bob, SwapStatus.PENDING, SwapStatus.ACCEPTED))
+        assertTrue(shouldNotifySwapStatusUpdate(alice, alice, bob, SwapStatus.PENDING, SwapStatus.DECLINED))
+        assertFalse(shouldNotifySwapStatusUpdate(alice, alice, bob, SwapStatus.PENDING, SwapStatus.PENDING))
+        assertFalse(shouldNotifySwapStatusUpdate(alice, alice, bob, null, SwapStatus.ACCEPTED))
+        assertFalse(shouldNotifySwapStatusUpdate(bob, alice, bob, SwapStatus.PENDING, SwapStatus.ACCEPTED))
+
+        // Note summary strips private message body after pipe
+        assertEquals(
+            "Guitar ↔ UI/UX • Fri 6 pm • Online",
+            parseSwapSummary("Guitar ↔ UI/UX • Fri 6 pm • Online | Hey would love to learn!")
+        )
+        assertEquals("Skill swap request", parseSwapSummary("   "))
+
+        val entry = SwapEntry(
+            id = "swap_1",
+            mentorId = alice,
+            isSentByMe = false,
+            status = SwapStatus.PENDING,
+            senderId = alice,
+            recipientId = bob,
+            senderName = "Alice",
+            recipientName = "Bob"
+        )
+        assertEquals("Alice", entry.partnerDisplayName())
+        assertEquals("Alice Verified", entry.partnerDisplayName("Alice Verified"))
+    }
+
+    @Test
+    fun swapRequestDtoDecodesBothNewAndLegacyPayloads() {
+        val legacySwap = """
+            {"id":"s1","user_id":"11111111-1111-1111-1111-111111111111","mentor_id":"robbie_harrison","is_sent_by_me":true,"status":"PENDING","note":"Guitar swap"}
+        """.trimIndent()
+        val decodedLegacy = tolerantJson.decodeFromString<SwapRequestRow>(legacySwap)
+        assertNull(decodedLegacy.recipientId)
+        assertEquals("", decodedLegacy.senderName)
+        assertEquals("PENDING", decodedLegacy.status)
+
+        val peerSwap = SwapRequestRow(
+            id = "s2",
+            userId = "11111111-1111-1111-1111-111111111111",
+            recipientId = "22222222-2222-2222-2222-222222222222",
+            mentorId = "22222222-2222-2222-2222-222222222222",
+            senderName = "Alice",
+            recipientName = "Bob",
+            isSentByMe = true,
+            status = "PENDING",
+            note = "Python ↔ Piano • Sat 5 pm • Online"
+        )
+        val encoded = Json.encodeToString(peerSwap)
+        assertTrue(encoded.contains("\"recipient_id\":\"22222222-2222-2222-2222-222222222222\""))
+        assertTrue(encoded.contains("\"sender_name\":\"Alice\""))
+        assertTrue(encoded.contains("\"recipient_name\":\"Bob\""))
+        val decodedPeer = tolerantJson.decodeFromString<SwapRequestRow>(encoded)
+        assertEquals(peerSwap, decodedPeer)
     }
 }

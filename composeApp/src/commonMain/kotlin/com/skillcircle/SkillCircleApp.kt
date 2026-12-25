@@ -81,6 +81,7 @@ import com.skillcircle.model.BottomTab
 import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.bindNativeAppleTabCallbacks
 import com.skillcircle.platform.bindNotificationCallbacks
+import com.skillcircle.platform.consumePendingNotificationSwapTab
 import com.skillcircle.platform.consumePendingNotificationThreadId
 import com.skillcircle.platform.syncAppleChrome
 import com.skillcircle.platform.triggerSelectionHaptic
@@ -219,10 +220,16 @@ fun SkillCircleApp() {
             },
             onForegroundChanged = { inForeground ->
                 store.onAppForegroundChanged(inForeground)
+            },
+            onOpenSwap = { swapTab ->
+                store.handleNotificationSwapOpen(swapTab)
             }
         )
         consumePendingNotificationThreadId()?.let { threadId ->
             store.handleNotificationThreadOpen(threadId)
+        }
+        consumePendingNotificationSwapTab()?.let { swapTab ->
+            store.handleNotificationSwapOpen(swapTab)
         }
         onDispose { }
     }

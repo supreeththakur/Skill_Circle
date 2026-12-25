@@ -184,12 +184,15 @@ actual fun showSystemNotification(
     id: String,
     title: String,
     body: String,
-    threadId: String?
+    threadId: String?,
+    swapTab: String?
 ) {
-    runCatching { jsShowWebNotification(title, body, threadId ?: id) }
+    runCatching { jsShowWebNotification(title, body, threadId ?: swapTab?.let { "swap_$id" } ?: id) }
 }
 
 actual fun cancelSystemNotificationForThread(threadId: String) = Unit
+
+actual fun cancelSystemNotificationForSwaps() = Unit
 
 actual fun updateAppBadgeCount(count: Int) = Unit
 
@@ -197,7 +200,10 @@ actual fun isAppInForeground(): Boolean = runCatching { jsIsDocumentVisible() }.
 
 actual fun consumePendingNotificationThreadId(): String? = null
 
+actual fun consumePendingNotificationSwapTab(): String? = null
+
 actual fun bindNotificationCallbacks(
     onOpenThread: (String) -> Unit,
-    onForegroundChanged: (Boolean) -> Unit
+    onForegroundChanged: (Boolean) -> Unit,
+    onOpenSwap: (String) -> Unit
 ) = Unit

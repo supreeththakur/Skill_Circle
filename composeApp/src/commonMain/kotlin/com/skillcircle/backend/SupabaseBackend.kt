@@ -294,9 +294,7 @@ class SupabaseBackend {
             filter { eq("user_id", userId) }
         }.decodeList<CommunityMemberRow>()
 
-        val swaps = c.postgrest["swap_requests"].select {
-            filter { eq("user_id", userId) }
-        }.decodeList<SwapRequestRow>()
+        val swaps = fetchSwapRequests(userId)
 
         val threads = fetchChatThreads(userId)
         val messages = fetchChatMessages(userId, threads.map { it.id })
@@ -382,9 +380,58 @@ class SupabaseBackend {
         c.storage.from("avatars").publicUrl(path)
     }
 
+    suspend fun fetchSwapRequests(userId: String): List<SwapRequestRow> {
+        val c = ensureClient()
+        val fetched = runCatching {
+            c.postgrest["swap_requests"].select {
+                filter {
+                    or {
+                        eq("user_id", userId)
+                        eq("recipient_id", userId)
+                    }
+                }
+            }.decodeList<SwapRequestRow>()
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                c.postgrest["swap_requests"].select {
+                    filter { eq("user_id", userId) }
+                }.decodeList<SwapRequestRow>()
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+        return fetched.sortedWith(
+            compareByDescending<SwapRequestRow> { it.updatedAt ?: it.createdAt.orEmpty() }
+                .thenBy { it.id }
+        )
+    }
+
     suspend fun upsertSwap(row: SwapRequestRow): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["swap_requests"].upsert(row)
+        val fullJson = backendJson.encodeToJsonElement(SwapRequestRow.serializer(), row).jsonObject
+        val payload = encodeWithoutNulls(fullJson)
+        runCatching {
+            c.postgrest["swap_requests"].upsert(payload)
+        }.recoverCatching { err ->
+            if (isMissingColumnError(err)) {
+                val legacyPayload = encodeWithoutNulls(
+                    fullJson,
+                    dropKeys = setOf("recipient_id", "sender_name", "recipient_name", "created_at", "updated_at")
+                )
+                c.postgrest["swap_requests"].upsert(legacyPayload)
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+    }
+
+    suspend fun updateSwapStatus(swapId: String, status: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["swap_requests"].update({
+            set("status", status)
+        }) {
+            filter { eq("id", swapId) }
+        }
     }
 
     suspend fun deleteSwap(swapId: String): Result<Unit> = runCatching {
@@ -392,6 +439,21 @@ class SupabaseBackend {
         c.postgrest["swap_requests"].delete {
             filter { eq("id", swapId) }
         }
+    }
+
+    fun decodeSwapAction(action: PostgresAction): SwapRequestRow? = when (action) {
+        is PostgresAction.Insert -> runCatching {
+            backendJson.decodeFromJsonElement(SwapRequestRow.serializer(), action.record)
+        }.getOrNull()
+        is PostgresAction.Update -> runCatching {
+            backendJson.decodeFromJsonElement(SwapRequestRow.serializer(), action.record)
+        }.getOrNull()
+        else -> null
+    }
+
+    fun decodeDeletedSwapId(action: PostgresAction): String? = when (action) {
+        is PostgresAction.Delete -> action.oldRecord["id"]?.jsonPrimitive?.contentOrNull
+        else -> null
     }
 
     suspend fun setCommunityMembership(userId: String, communityId: String, joined: Boolean): Result<Unit> =
@@ -697,6 +759,7 @@ class SupabaseBackend {
     suspend fun subscribeToChat(
         onMessageChange: suspend (PostgresAction) -> Unit,
         onThreadChange: suspend (PostgresAction) -> Unit,
+        onSwapChange: suspend (PostgresAction) -> Unit = {},
         onSubscribed: suspend () -> Unit = {}
     ) {
         var backoffMs = 2_000L
@@ -719,6 +782,9 @@ class SupabaseBackend {
                 val threadFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
                     table = "chat_threads"
                 }
+                val swapFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                    table = "swap_requests"
+                }
                 coroutineScope {
                     val msgJob = launch {
                         messageFlow.collect { action ->
@@ -730,10 +796,15 @@ class SupabaseBackend {
                             runCatching { onThreadChange(action) }
                         }
                     }
+                    val swapJob = launch {
+                        swapFlow.collect { action ->
+                            runCatching { onSwapChange(action) }
+                        }
+                    }
                     channel.subscribe(blockUntilSubscribed = true)
                     backoffMs = 2_000L
                     runCatching { onSubscribed() }
-                    joinAll(msgJob, threadJob)
+                    joinAll(msgJob, threadJob, swapJob)
                 }
             } catch (err: Throwable) {
                 if (err is CancellationException) throw err

@@ -59,11 +59,14 @@ object AppleNotificationBridge {
     var isForeground: Boolean = true
         private set
     private var pendingThreadId: String? = null
+    private var pendingSwapTab: String? = null
     var onRequestPermission: (() -> Unit)? = null
-    var onShowNotification: ((String, String, String, String?) -> Unit)? = null
+    var onShowNotification: ((String, String, String, String?, String?) -> Unit)? = null
     var onCancelThreadNotifications: ((String) -> Unit)? = null
+    var onCancelSwapNotifications: (() -> Unit)? = null
     var onUpdateBadge: ((Int) -> Unit)? = null
     var onOpenThreadCallback: ((String) -> Unit)? = null
+    var onOpenSwapCallback: ((String) -> Unit)? = null
     var onForegroundChangedCallback: ((Boolean) -> Unit)? = null
 
     fun handleOpenThreadFromSwift(threadId: String) {
@@ -77,6 +80,17 @@ object AppleNotificationBridge {
         }
     }
 
+    fun handleOpenSwapFromSwift(swapTab: String) {
+        val cleaned = swapTab.trim()
+        if (cleaned.isEmpty()) return
+        val cb = onOpenSwapCallback
+        if (cb != null) {
+            cb(cleaned)
+        } else {
+            pendingSwapTab = cleaned
+        }
+    }
+
     fun setForegroundFromSwift(foreground: Boolean) {
         if (isForeground != foreground) {
             isForeground = foreground
@@ -87,6 +101,12 @@ object AppleNotificationBridge {
     fun consumePendingThreadId(): String? {
         val current = pendingThreadId
         pendingThreadId = null
+        return current
+    }
+
+    fun consumePendingSwapTab(): String? {
+        val current = pendingSwapTab
+        pendingSwapTab = null
         return current
     }
 }
@@ -283,13 +303,18 @@ actual fun showSystemNotification(
     id: String,
     title: String,
     body: String,
-    threadId: String?
+    threadId: String?,
+    swapTab: String?
 ) {
-    AppleNotificationBridge.onShowNotification?.invoke(id, title, body, threadId)
+    AppleNotificationBridge.onShowNotification?.invoke(id, title, body, threadId, swapTab)
 }
 
 actual fun cancelSystemNotificationForThread(threadId: String) {
     AppleNotificationBridge.onCancelThreadNotifications?.invoke(threadId)
+}
+
+actual fun cancelSystemNotificationForSwaps() {
+    AppleNotificationBridge.onCancelSwapNotifications?.invoke()
 }
 
 actual fun updateAppBadgeCount(count: Int) {
@@ -301,10 +326,15 @@ actual fun isAppInForeground(): Boolean = AppleNotificationBridge.isForeground
 actual fun consumePendingNotificationThreadId(): String? =
     AppleNotificationBridge.consumePendingThreadId()
 
+actual fun consumePendingNotificationSwapTab(): String? =
+    AppleNotificationBridge.consumePendingSwapTab()
+
 actual fun bindNotificationCallbacks(
     onOpenThread: (String) -> Unit,
-    onForegroundChanged: (Boolean) -> Unit
+    onForegroundChanged: (Boolean) -> Unit,
+    onOpenSwap: (String) -> Unit
 ) {
     AppleNotificationBridge.onOpenThreadCallback = onOpenThread
     AppleNotificationBridge.onForegroundChangedCallback = onForegroundChanged
+    AppleNotificationBridge.onOpenSwapCallback = onOpenSwap
 }

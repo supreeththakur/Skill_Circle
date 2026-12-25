@@ -431,6 +431,10 @@ fun SwapScreen(
         selectedTab = initialTab
     }
 
+    LaunchedEffect(selectedTab) {
+        store.onSwapTabViewed(selectedTab)
+    }
+
     val receivedList = store.swaps.filter { !it.isSentByMe }
     val sentList = store.swaps.filter { it.isSentByMe }
     val shownList = if (selectedTab == SwapTab.RECEIVED) receivedList else sentList
@@ -496,27 +500,35 @@ fun SwapScreen(
             }
         } else {
             items(shownList, key = { it.id }) { entry ->
-                val mentor = store.getMentor(entry.mentorId) ?: store.mentors.firstOrNull()
-                if (mentor != null) {
-                    val (teachText, learnText, timeText) = parseSwapDetails(
-                        entry = entry,
-                        fallbackTeach = userMainTeach,
-                        fallbackLearn = mentor.role
-                    )
-                    SwapRequestGlassCard(
-                        entry = entry,
-                        mentorName = mentor.name,
-                        mentorId = mentor.id,
-                        timeSubtitle = timeText,
-                        youTeach = teachText,
-                        youLearn = learnText,
-                        onOpenProfile = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) },
-                        onAccept = { store.acceptReceivedSwap(entry.id) },
-                        onDecline = { store.declineReceivedSwap(entry.id) },
-                        onUnswap = { store.unswap(entry.id) },
-                        onMessage = { store.openChatWithMentor(mentor) }
-                    )
-                }
+                val mentor = store.getMentor(entry.mentorId)
+                val partnerName = entry.partnerDisplayName(mentor?.name)
+                val fallbackLearn = mentor?.role
+                    ?: entry.note.substringBefore(" |").substringBefore(" •").substringAfter("↔", "").trim()
+                        .ifBlank { "Skill Swap" }
+                val (teachText, learnText, timeText) = parseSwapDetails(
+                    entry = entry,
+                    fallbackTeach = userMainTeach,
+                    fallbackLearn = fallbackLearn
+                )
+                SwapRequestGlassCard(
+                    entry = entry,
+                    mentorName = partnerName,
+                    mentorId = entry.mentorId,
+                    timeSubtitle = timeText,
+                    youTeach = teachText,
+                    youLearn = learnText,
+                    onOpenProfile = { store.navigate(AppRoute.MentorProfile(entry.mentorId, fallbackLearn)) },
+                    onAccept = { store.acceptReceivedSwap(entry.id) },
+                    onDecline = { store.declineReceivedSwap(entry.id) },
+                    onUnswap = { store.unswap(entry.id) },
+                    onMessage = {
+                        if (mentor != null) {
+                            store.openChatWithMentor(mentor)
+                        } else {
+                            store.openChatWithSwapPartner(entry)
+                        }
+                    }
+                )
             }
         }
     }

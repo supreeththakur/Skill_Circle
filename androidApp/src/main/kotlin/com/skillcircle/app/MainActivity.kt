@@ -54,5 +54,10 @@ class MainActivity : ComponentActivity() {
             AndroidNotificationBridge.handleOpenThreadIntent(threadId)
             intent.removeExtra(AndroidNotificationBridge.EXTRA_THREAD_ID)
         }
+        val swapTab = intent?.getStringExtra(AndroidNotificationBridge.EXTRA_SWAP_TAB)
+        if (!swapTab.isNullOrBlank()) {
+            AndroidNotificationBridge.handleOpenSwapIntent(swapTab)
+            intent.removeExtra(AndroidNotificationBridge.EXTRA_SWAP_TAB)
+        }
     }
 }

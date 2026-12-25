@@ -103,10 +103,15 @@ data class CommunityMemberRow(
 data class SwapRequestRow(
     val id: String,
     @SerialName("user_id") val userId: String,
+    @SerialName("recipient_id") val recipientId: String? = null,
     @SerialName("mentor_id") val mentorId: String,
+    @SerialName("sender_name") val senderName: String = "",
+    @SerialName("recipient_name") val recipientName: String = "",
     @SerialName("is_sent_by_me") val isSentByMe: Boolean = true,
     val status: String = "PENDING",
-    val note: String = "Skill swap request"
+    val note: String = "Skill swap request",
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
 )
 
 @Serializable

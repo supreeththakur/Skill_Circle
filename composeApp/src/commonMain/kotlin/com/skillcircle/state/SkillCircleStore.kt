@@ -54,16 +54,23 @@ import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveBottomTabRoute
 import com.skillcircle.model.resolveMessageSenderIsMe
+import com.skillcircle.model.resolveSwapIsSentByMe
+import com.skillcircle.model.resolveSwapPartnerId
+import com.skillcircle.model.resolveSwapPartnerName
 import com.skillcircle.model.resolveThreadDisplayTitle
 import com.skillcircle.model.resolveThreadPartnerId
 import com.skillcircle.model.resolveThreadUnreadForUser
 import com.skillcircle.model.sanitizePublicCopy
+import com.skillcircle.model.shouldNotifyIncomingSwap
+import com.skillcircle.model.shouldNotifySwapStatusUpdate
 import com.skillcircle.model.shouldTriggerSundayRefill
 import com.skillcircle.platform.AppStorage
+import com.skillcircle.platform.cancelSystemNotificationForSwaps
 import com.skillcircle.platform.cancelSystemNotificationForThread
 import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentSundayWindowBoundsMs
@@ -90,6 +97,7 @@ import com.skillcircle.resources.avatar_neha
 import com.skillcircle.resources.avatar_robbie
 import com.skillcircle.resources.avatar_teams_sc
 import com.skillcircle.resources.course_ux_designer
+import io.github.jan.supabase.realtime.PostgresAction
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -120,8 +128,12 @@ class SkillCircleStore {
     private var chatFallbackPollJob: Job? = null
     private var activeRealtimeUid: String? = null
     private val knownMessageIds = mutableSetOf<String>()
+    private val knownSwapIds = mutableSetOf<String>()
+    private val knownSwapStatuses = mutableMapOf<String, SwapStatus>()
     private var hasHydratedInitialChat = false
+    private var hasHydratedInitialSwaps = false
     private var pendingOpenThreadId: String? = null
+    private var pendingOpenSwapTab: SwapTab? = null
     private var directorySearchJob: Job? = null
     private val listStates = mutableMapOf<String, LazyListState>()
     private val scrollStates = mutableMapOf<String, ScrollState>()
@@ -253,7 +265,11 @@ class SkillCircleStore {
             )
 
     val unreadNotificationsCount: Int
-        get() = notifications.count { it.unread } + if (pendingReceivedSwapsCount > 0) 1 else 0
+        get() {
+            val explicitUnread = notifications.count { it.unread }
+            val hasUnreadSwapNotif = notifications.any { it.unread && it.kind == "swap" }
+            return explicitUnread + if (pendingReceivedSwapsCount > 0 && !hasUnreadSwapNotif) 1 else 0
+        }
 
     val unreadMessagesCount: Int
         get() = threads.count { it.hasUnread }
@@ -376,14 +392,52 @@ class SkillCircleStore {
         }
     }
 
+    fun handleNotificationSwapOpen(rawTab: String) {
+        val targetTab = runCatching { SwapTab.valueOf(rawTab.trim().uppercase()) }.getOrDefault(SwapTab.RECEIVED)
+        cancelSystemNotificationForSwaps()
+        if (!isLoggedIn || currentUserId == null) {
+            pendingOpenSwapTab = targetTab
+            return
+        }
+        pendingOpenSwapTab = null
+        markSwapNotificationsRead()
+        navigate(AppRoute.Swap(targetTab))
+    }
+
+    fun onSwapTabViewed(tab: SwapTab) {
+        cancelSystemNotificationForSwaps()
+        for (i in notifications.indices) {
+            val n = notifications[i]
+            val matchesTab = (n.kind == "swap" || n.kind == "accept") && (n.swapTab == null || n.swapTab == tab)
+            if (matchesTab && n.unread) {
+                notifications[i] = n.copy(unread = false)
+            }
+        }
+    }
+
+    private fun markSwapNotificationsRead() {
+        for (i in notifications.indices) {
+            if ((notifications[i].kind == "swap" || notifications[i].kind == "accept") && notifications[i].unread) {
+                notifications[i] = notifications[i].copy(unread = false)
+            }
+        }
+    }
+
+    private fun syncBadgeCount() {
+        updateAppBadgeCount(unreadMessagesCount + pendingReceivedSwapsCount)
+    }
+
     fun onAppForegroundChanged(inForeground: Boolean) {
         val uid = currentUserId ?: return
         if (inForeground && isLoggedIn) {
             refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
+            refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
             startRealtimeSync(uid)
             val activeRoute = currentRoute
             if (activeRoute is AppRoute.ChatThread) {
                 markThreadRead(activeRoute.threadId)
+            } else if (activeRoute == AppRoute.Swap(SwapTab.RECEIVED)) {
+                onSwapTabViewed(SwapTab.RECEIVED)
             }
         }
     }
@@ -418,8 +472,12 @@ class SkillCircleStore {
         chatFallbackPollJob = null
         activeRealtimeUid = null
         knownMessageIds.clear()
+        knownSwapIds.clear()
+        knownSwapStatuses.clear()
         hasHydratedInitialChat = false
+        hasHydratedInitialSwaps = false
         pendingOpenThreadId = null
+        pendingOpenSwapTab = null
         directorySearchJob?.cancel()
         listStates.clear()
         scrollStates.clear()
@@ -554,8 +612,12 @@ class SkillCircleStore {
                         handleRealtimeThreadRow(uid, row)
                     }
                 },
+                onSwapChange = { action ->
+                    handleRealtimeSwapAction(uid, action)
+                },
                 onSubscribed = {
                     refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
+                    refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
                 }
             )
         }
@@ -565,8 +627,219 @@ class SkillCircleStore {
                 delay(15_000L)
                 if (currentUserId == uid && isLoggedIn) {
                     refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
+                    refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
                 }
             }
+        }
+    }
+
+    private fun refreshSwaps(uid: String, notifyChanges: Boolean) {
+        backendScope.launch {
+            runCatching { supabase.fetchSwapRequests(uid) }
+                .onSuccess { rows ->
+                    if (currentUserId == uid) {
+                        applySwapRows(uid, rows, notifyChanges = notifyChanges)
+                    }
+                }
+        }
+    }
+
+    private fun mapSwapRow(uid: String, row: SwapRequestRow): SwapEntry {
+        val isSentByMe = resolveSwapIsSentByMe(uid, row.userId, row.recipientId, row.isSentByMe)
+        val partnerId = resolveSwapPartnerId(uid, row.userId, row.recipientId, row.mentorId)
+        val status = runCatching { SwapStatus.valueOf(row.status) }.getOrDefault(SwapStatus.PENDING)
+        return SwapEntry(
+            id = row.id,
+            mentorId = partnerId,
+            isSentByMe = isSentByMe,
+            status = status,
+            note = row.note,
+            senderId = row.userId,
+            recipientId = row.recipientId,
+            senderName = row.senderName,
+            recipientName = row.recipientName,
+            createdAt = row.createdAt,
+            updatedAt = row.updatedAt
+        )
+    }
+
+    private fun handleRealtimeSwapAction(uid: String, action: PostgresAction) {
+        when (action) {
+            is PostgresAction.Delete -> {
+                val deletedId = supabase.decodeDeletedSwapId(action)
+                if (!deletedId.isNullOrBlank()) {
+                    val existing = swaps.firstOrNull { it.id == deletedId }
+                    swaps.removeAll { it.id == deletedId }
+                    knownSwapIds.remove(deletedId)
+                    knownSwapStatuses.remove(deletedId)
+                    if (existing != null && pendingReceivedSwapsCount == 0) {
+                        cancelSystemNotificationForSwaps()
+                    }
+                    syncBadgeCount()
+                } else {
+                    refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
+                }
+            }
+            else -> {
+                val row = supabase.decodeSwapAction(action)
+                if (row != null) {
+                    handleRealtimeSwapRow(uid, row)
+                } else {
+                    refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
+                }
+            }
+        }
+    }
+
+    private fun handleRealtimeSwapRow(uid: String, row: SwapRequestRow) {
+        val isRelevant = row.userId == uid ||
+            row.recipientId == uid ||
+            (row.recipientId.isNullOrBlank() && row.mentorId == uid)
+        if (!isRelevant) return
+
+        val mapped = mapSwapRow(uid, row)
+        val isBrandNew = knownSwapIds.add(mapped.id)
+        val previousStatus = knownSwapStatuses.put(mapped.id, mapped.status)
+        val existingIdx = swaps.indexOfFirst { it.id == mapped.id }
+        if (existingIdx >= 0) {
+            swaps.removeAt(existingIdx)
+        }
+        swaps.add(0, mapped)
+
+        if (shouldNotifyIncomingSwap(uid, row.userId, row.recipientId, mapped.status, isBrandNew)) {
+            notifyIncomingSwap(uid, row, mapped)
+        } else if (shouldNotifySwapStatusUpdate(uid, row.userId, row.recipientId, previousStatus, mapped.status)) {
+            notifySwapStatusChanged(uid, row, mapped)
+            if (mapped.status == SwapStatus.ACCEPTED) {
+                refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
+            }
+        }
+        if (pendingReceivedSwapsCount == 0) {
+            cancelSystemNotificationForSwaps()
+        }
+        syncBadgeCount()
+    }
+
+    private fun applySwapRows(uid: String, rows: List<SwapRequestRow>, notifyChanges: Boolean) {
+        val newlyIncoming = mutableListOf<Pair<SwapRequestRow, SwapEntry>>()
+        val statusChanged = mutableListOf<Pair<SwapRequestRow, SwapEntry>>()
+        val mapped = rows
+            .filter { row ->
+                row.userId == uid ||
+                    row.recipientId == uid ||
+                    (row.recipientId.isNullOrBlank() && row.mentorId == uid)
+            }
+            .map { row ->
+                val entry = mapSwapRow(uid, row)
+                val isBrandNew = knownSwapIds.add(entry.id)
+                val previousStatus = knownSwapStatuses.put(entry.id, entry.status)
+                if (notifyChanges && hasHydratedInitialSwaps) {
+                    if (shouldNotifyIncomingSwap(uid, row.userId, row.recipientId, entry.status, isBrandNew)) {
+                        newlyIncoming.add(row to entry)
+                    } else if (shouldNotifySwapStatusUpdate(uid, row.userId, row.recipientId, previousStatus, entry.status)) {
+                        statusChanged.add(row to entry)
+                    }
+                }
+                entry
+            }
+
+        swaps.clear()
+        swaps.addAll(mapped)
+        hasHydratedInitialSwaps = true
+
+        newlyIncoming.forEach { (row, entry) ->
+            notifyIncomingSwap(uid, row, entry)
+        }
+        statusChanged.forEach { (row, entry) ->
+            notifySwapStatusChanged(uid, row, entry)
+        }
+        if (pendingReceivedSwapsCount == 0) {
+            cancelSystemNotificationForSwaps()
+        }
+        syncBadgeCount()
+
+        pendingOpenSwapTab?.let { pendingTab ->
+            pendingOpenSwapTab = null
+            markSwapNotificationsRead()
+            navigate(AppRoute.Swap(pendingTab))
+        }
+    }
+
+    private fun notifyIncomingSwap(uid: String, row: SwapRequestRow, entry: SwapEntry) {
+        val partnerName = resolveSwapPartnerName(
+            currentUserId = uid,
+            swapUserId = row.userId,
+            swapRecipientId = row.recipientId,
+            senderName = row.senderName,
+            recipientName = row.recipientName,
+            resolvedMentorName = getMentor(entry.mentorId)?.name
+        )
+        val summary = parseSwapSummary(entry.note)
+        val viewingReceived = isAppInForeground() && currentRoute == AppRoute.Swap(SwapTab.RECEIVED)
+        val notifId = "swap_in_${entry.id}"
+        if (notifications.none { it.id == notifId }) {
+            notifications.add(
+                0,
+                UiNotification(
+                    id = notifId,
+                    title = "New swap request from $partnerName",
+                    subtitle = summary,
+                    timeLabel = "Just now",
+                    isToday = true,
+                    unread = !viewingReceived,
+                    kind = "swap",
+                    swapTab = SwapTab.RECEIVED
+                )
+            )
+        }
+        if (notificationsEnabled && !viewingReceived) {
+            showSystemNotification(
+                id = entry.id,
+                title = "New swap request",
+                body = "$partnerName: $summary",
+                threadId = null,
+                swapTab = SwapTab.RECEIVED.name
+            )
+        }
+    }
+
+    private fun notifySwapStatusChanged(uid: String, row: SwapRequestRow, entry: SwapEntry) {
+        val partnerName = resolveSwapPartnerName(
+            currentUserId = uid,
+            swapUserId = row.userId,
+            swapRecipientId = row.recipientId,
+            senderName = row.senderName,
+            recipientName = row.recipientName,
+            resolvedMentorName = getMentor(entry.mentorId)?.name
+        )
+        val accepted = entry.status == SwapStatus.ACCEPTED
+        val title = if (accepted) "$partnerName accepted your swap" else "$partnerName declined your swap"
+        val body = parseSwapSummary(entry.note)
+        val viewingSent = isAppInForeground() && currentRoute == AppRoute.Swap(SwapTab.SEND)
+        val notifId = "swap_status_${entry.id}_${entry.status.name}"
+        if (notifications.none { it.id == notifId }) {
+            notifications.add(
+                0,
+                UiNotification(
+                    id = notifId,
+                    title = title,
+                    subtitle = body,
+                    timeLabel = "Just now",
+                    isToday = true,
+                    unread = !viewingSent,
+                    kind = if (accepted) "accept" else "swap",
+                    swapTab = SwapTab.SEND
+                )
+            )
+        }
+        if (notificationsEnabled && !viewingSent) {
+            showSystemNotification(
+                id = "${entry.id}_${entry.status.name}",
+                title = title,
+                body = body,
+                threadId = null,
+                swapTab = SwapTab.SEND.name
+            )
         }
     }
 
@@ -617,7 +890,7 @@ class SkillCircleStore {
                 peerName = row.peerName.ifBlank { existing.peerName },
                 updatedAt = row.updatedAt ?: existing.updatedAt
             )
-            updateAppBadgeCount(unreadMessagesCount)
+            syncBadgeCount()
         } else {
             refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
         }
@@ -689,7 +962,7 @@ class SkillCircleStore {
         } else if (viewingThisThread && thread.hasUnread) {
             markThreadRead(updatedThread.id)
         }
-        updateAppBadgeCount(unreadMessagesCount)
+        syncBadgeCount()
     }
 
     private fun notifyIncomingMessage(
@@ -829,7 +1102,7 @@ class SkillCircleStore {
                 messageId = msg.id
             )
         }
-        updateAppBadgeCount(unreadMessagesCount)
+        syncBadgeCount()
 
         pendingOpenThreadId?.let { pendingId ->
             if (threads.any { it.id == pendingId }) {
@@ -972,17 +1245,10 @@ class SkillCircleStore {
             currentUserId?.let { hydrateUsernameFromLocalAndAuth(it) }
         }
 
-        swaps.clear()
-        swaps.addAll(
-            snapshot.swaps.map { s ->
-                SwapEntry(
-                    id = s.id,
-                    mentorId = s.mentorId,
-                    isSentByMe = s.isSentByMe,
-                    status = runCatching { SwapStatus.valueOf(s.status) }.getOrDefault(SwapStatus.PENDING),
-                    note = s.note
-                )
-            }
+        applySwapRows(
+            uid = currentUserId ?: remoteProfile?.id.orEmpty(),
+            rows = snapshot.swaps,
+            notifyChanges = hasHydratedInitialSwaps
         )
 
         applyChatRows(
@@ -1585,21 +1851,33 @@ class SkillCircleStore {
         val existingIdx = swaps.indexOfFirst { it.isSentByMe && it.mentorId == mentorId }
         if (existingIdx >= 0) {
             val removed = swaps.removeAt(existingIdx)
+            knownSwapIds.remove(removed.id)
+            knownSwapStatuses.remove(removed.id)
             backendScope.launch {
                 supabase.deleteSwap(removed.id)
                     .onFailure { reportBackendError("Withdraw swap", it) }
             }
+            syncBadgeCount()
             showToast("Swap request withdrawn")
         } else {
+            val m = getMentor(mentorId)
+            val recipientId = mentorId.takeIf { isUuid(it) && it != uid }
+            val myDisplayName = userProfile.fullName
+            val recipientDisplayName = m?.name.orEmpty()
             val newEntry = SwapEntry(
                 id = nextRemoteId("swap", uid),
                 mentorId = mentorId,
                 isSentByMe = true,
-                status = SwapStatus.SEEN
+                status = SwapStatus.SEEN,
+                senderId = uid,
+                recipientId = recipientId,
+                senderName = myDisplayName,
+                recipientName = recipientDisplayName
             )
+            knownSwapIds.add(newEntry.id)
+            knownSwapStatuses[newEntry.id] = newEntry.status
             swaps.add(0, newEntry)
             swapsCount += 1
-            val m = getMentor(mentorId)
             val hist = if (m != null) {
                 HistoryItem(
                     id = nextRemoteId("hist", uid),
@@ -1615,7 +1893,10 @@ class SkillCircleStore {
                     SwapRequestRow(
                         id = newEntry.id,
                         userId = uid,
+                        recipientId = recipientId,
                         mentorId = mentorId,
+                        senderName = myDisplayName,
+                        recipientName = recipientDisplayName,
                         isSentByMe = true,
                         status = newEntry.status.name,
                         note = newEntry.note
@@ -1628,18 +1909,57 @@ class SkillCircleStore {
                 }
                 syncProfileToBackend()
             }
+            syncBadgeCount()
             showToast("Swap request sent!")
         }
     }
 
     fun unswap(swapId: String) {
-        val uid = requireSignedInUser() ?: return
+        requireSignedInUser() ?: return
         swaps.removeAll { it.id == swapId }
+        knownSwapIds.remove(swapId)
+        knownSwapStatuses.remove(swapId)
+        if (pendingReceivedSwapsCount == 0) {
+            cancelSystemNotificationForSwaps()
+        }
+        syncBadgeCount()
         backendScope.launch {
             supabase.deleteSwap(swapId)
                 .onFailure { reportBackendError("Unswap", it) }
         }
         showToast("Unswapped successfully")
+    }
+
+    private fun swapPartnerMentor(entry: SwapEntry): Mentor {
+        getMentor(entry.mentorId)?.let { return it }
+        val partnerName = entry.partnerDisplayName()
+        val presetKeys = listOf("avatar_robbie", "avatar_james", "avatar_neha", "avatar_elvin", "avatar_jessamine", "avatar_marcus")
+        val avatarKey = presetKeys[(entry.mentorId.hashCode() and 0x7fffffff) % presetKeys.size]
+        val skillPart = entry.note.substringBefore(" |").substringBefore(" •").substringBefore("↔").trim()
+        return Mentor(
+            id = entry.mentorId,
+            name = partnerName,
+            role = skillPart.ifBlank { "SkillCircle Member" },
+            rating = 4.9f,
+            experienceYears = 1,
+            likesLabel = "0",
+            swapsLabel = "0",
+            reviewsCount = 1,
+            avatar = drawableForKey(avatarKey),
+            phone = "",
+            email = "",
+            linkedInUrl = "",
+            description = "SkillCircle member ready to swap skills.",
+            achievements = emptyList(),
+            categoryTags = listOf(skillPart.ifBlank { "Skill Swap" })
+        )
+    }
+
+    fun swapPartnerMentorById(partnerId: String): Mentor? =
+        swaps.firstOrNull { it.mentorId == partnerId }?.let { swapPartnerMentor(it) }
+
+    fun openChatWithSwapPartner(entry: SwapEntry) {
+        openChatWithMentor(swapPartnerMentor(entry))
     }
 
     fun acceptReceivedSwap(swapId: String) {
@@ -1648,38 +1968,46 @@ class SkillCircleStore {
         if (idx >= 0) {
             val entry = swaps[idx]
             val updated = entry.copy(status = SwapStatus.ACCEPTED)
+            knownSwapStatuses[updated.id] = SwapStatus.ACCEPTED
             swaps[idx] = updated
             swapsCount += 1
-            val mentor = getMentor(entry.mentorId)
+            val mentor = swapPartnerMentor(updated)
             backendScope.launch {
-                supabase.upsertSwap(
-                    SwapRequestRow(updated.id, uid, updated.mentorId, updated.isSentByMe, updated.status.name, updated.note)
-                ).onFailure { reportBackendError("Accept swap", it) }
+                supabase.updateSwapStatus(updated.id, SwapStatus.ACCEPTED.name)
+                    .onFailure { reportBackendError("Accept swap", it) }
                 syncProfileToBackend()
             }
-            if (mentor != null) {
-                ensureThreadForMentor(mentor)
-                val hist = HistoryItem(
-                    id = nextRemoteId("hist", uid),
-                    title = "Swap Accepted with ${mentor.name}",
-                    subtitle = "${mentor.role} • Ready to message & schedule",
-                    dateLabel = "Just now",
-                    statusLabel = "Accepted"
-                )
-                historyItems.add(0, hist)
-                backendScope.launch {
-                    supabase.insertHistoryLog(
-                        HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
-                    ).onFailure { reportBackendError("History sync", it) }
-                }
-                showToast("Accepted swap with ${mentor.name}!")
+            if (pendingReceivedSwapsCount == 0) {
+                cancelSystemNotificationForSwaps()
             }
+            syncBadgeCount()
+            ensureThreadForMentor(mentor)
+            val hist = HistoryItem(
+                id = nextRemoteId("hist", uid),
+                title = "Swap Accepted with ${mentor.name}",
+                subtitle = "${mentor.role} • Ready to message & schedule",
+                dateLabel = "Just now",
+                statusLabel = "Accepted"
+            )
+            historyItems.add(0, hist)
+            backendScope.launch {
+                supabase.insertHistoryLog(
+                    HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
+                ).onFailure { reportBackendError("History sync", it) }
+            }
+            showToast("Accepted swap with ${mentor.name}!")
         }
     }
 
     fun declineReceivedSwap(swapId: String) {
         requireSignedInUser() ?: return
         swaps.removeAll { it.id == swapId }
+        knownSwapIds.remove(swapId)
+        knownSwapStatuses.remove(swapId)
+        if (pendingReceivedSwapsCount == 0) {
+            cancelSystemNotificationForSwaps()
+        }
+        syncBadgeCount()
         backendScope.launch {
             supabase.deleteSwap(swapId)
                 .onFailure { reportBackendError("Decline swap", it) }
@@ -1832,7 +2160,7 @@ class SkillCircleStore {
             val thread = threads[idx]
             if (thread.hasUnread) {
                 threads[idx] = thread.copy(hasUnread = false)
-                updateAppBadgeCount(unreadMessagesCount)
+                syncBadgeCount()
                 backendScope.launch {
                     supabase.markThreadRead(
                         threadId = thread.id,
@@ -1856,7 +2184,7 @@ class SkillCircleStore {
             cancelSystemNotificationForThread(threads[i].id)
             threads[i] = threads[i].copy(hasUnread = false)
         }
-        updateAppBadgeCount(0)
+        syncBadgeCount()
         backendScope.launch {
             supabase.markAllThreadsRead(uid)
                 .onFailure { reportBackendError("Mark all read", it) }
@@ -1895,7 +2223,7 @@ class SkillCircleStore {
         )
         threads.removeAt(idx)
         threads.add(0, updated)
-        updateAppBadgeCount(unreadMessagesCount)
+        syncBadgeCount()
         backendScope.launch {
             supabase.upsertChatMessage(
                 ChatMessageRow(
@@ -2218,6 +2546,10 @@ class SkillCircleStore {
         message: String
     ) {
         val uid = requireSignedInUser() ?: return
+        val mentor = getMentor(mentorId)
+        val recipientId = mentorId.takeIf { isUuid(it) && it != uid }
+        val myDisplayName = userProfile.fullName
+        val recipientDisplayName = mentor?.name.orEmpty()
         val noteText = "$teachSkill ↔ $learnSkill • $proposedTime • $mode" +
             if (message.isNotBlank()) " | ${message.trim()}" else ""
         val newEntry = SwapEntry(
@@ -2225,11 +2557,16 @@ class SkillCircleStore {
             mentorId = mentorId,
             isSentByMe = true,
             status = SwapStatus.PENDING,
-            note = noteText
+            note = noteText,
+            senderId = uid,
+            recipientId = recipientId,
+            senderName = myDisplayName,
+            recipientName = recipientDisplayName
         )
+        knownSwapIds.add(newEntry.id)
+        knownSwapStatuses[newEntry.id] = newEntry.status
         swaps.add(0, newEntry)
         swapsCount += 1
-        val mentor = getMentor(mentorId)
         val hist = HistoryItem(
             id = nextRemoteId("hist", uid),
             title = "Requested: $learnSkill",
@@ -2247,18 +2584,30 @@ class SkillCircleStore {
                 timeLabel = "Just now",
                 isToday = true,
                 unread = false,
-                kind = "swap"
+                kind = "swap",
+                swapTab = SwapTab.SEND
             )
         )
         backendScope.launch {
             supabase.upsertSwap(
-                SwapRequestRow(newEntry.id, uid, mentorId, true, newEntry.status.name, newEntry.note)
+                SwapRequestRow(
+                    id = newEntry.id,
+                    userId = uid,
+                    recipientId = recipientId,
+                    mentorId = mentorId,
+                    senderName = myDisplayName,
+                    recipientName = recipientDisplayName,
+                    isSentByMe = true,
+                    status = newEntry.status.name,
+                    note = newEntry.note
+                )
             ).onFailure { reportBackendError("Swap request", it) }
             supabase.insertHistoryLog(
                 HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
             ).onFailure { reportBackendError("History sync", it) }
             syncProfileToBackend()
         }
+        syncBadgeCount()
         showToast("Swap request sent! Credits update only when a class completes.")
         replaceRoot(AppRoute.Home)
         navigate(AppRoute.Swap(SwapTab.SEND))
@@ -2342,6 +2691,7 @@ class SkillCircleStore {
     }
 
     fun markAllNotificationsRead() {
+        cancelSystemNotificationForSwaps()
         for (i in notifications.indices) {
             notifications[i] = notifications[i].copy(unread = false)
         }

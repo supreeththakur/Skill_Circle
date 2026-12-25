@@ -59,6 +59,7 @@ import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapStatus
+import com.skillcircle.model.SwapTab
 import com.skillcircle.model.UiNotification
 import com.skillcircle.model.WEEKLY_CREDITS_ALLOWANCE
 import com.skillcircle.model.isCreditEarnedStatus
@@ -841,18 +842,20 @@ fun NotificationsScreen(
         } else {
             val swapNotifs = store.swaps.take(2).mapIndexed { i, swap ->
                 val m = store.getMentor(swap.mentorId)
+                val partnerName = swap.partnerDisplayName(m?.name)
                 UiNotification(
                     id = "auto_${swap.id}",
-                    title = if (swap.status == SwapStatus.ACCEPTED) {
-                        "${m?.name ?: "Partner"} accepted your request"
-                    } else {
-                        "New swap request from ${m?.name ?: "Member"}"
+                    title = when {
+                        swap.status == SwapStatus.ACCEPTED -> "$partnerName accepted your request"
+                        swap.isSentByMe -> "Swap request sent to $partnerName"
+                        else -> "New swap request from $partnerName"
                     },
                     subtitle = m?.role ?: swap.note.substringBefore("|"),
                     timeLabel = if (i == 0) "2 min" else "1 hr",
                     isToday = true,
-                    unread = i == 0 || swap.status == SwapStatus.PENDING,
-                    kind = if (swap.status == SwapStatus.ACCEPTED) "accept" else "swap"
+                    unread = !swap.isSentByMe && (swap.status == SwapStatus.PENDING || swap.status == SwapStatus.SEEN),
+                    kind = if (swap.status == SwapStatus.ACCEPTED) "accept" else "swap",
+                    swapTab = if (swap.isSentByMe) SwapTab.SEND else SwapTab.RECEIVED
                 )
             }
             swapNotifs + listOf(
@@ -912,7 +915,11 @@ fun NotificationsScreen(
                                     store.navigate(AppRoute.Messages)
                                 }
                             }
-                            "swap", "accept" -> store.navigate(AppRoute.Swap())
+                            "swap", "accept" -> {
+                                val targetTab = notif.swapTab ?: SwapTab.RECEIVED
+                                store.onSwapTabViewed(targetTab)
+                                store.navigate(AppRoute.Swap(targetTab))
+                            }
                             "clock" -> store.navigate(AppRoute.TimeTable)
                             "community" -> store.navigate(AppRoute.Community())
                             "wallet" -> store.navigate(AppRoute.Wallet)

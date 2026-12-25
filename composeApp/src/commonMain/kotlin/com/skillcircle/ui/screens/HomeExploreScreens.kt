@@ -1019,7 +1019,10 @@ fun MentorProfileScreen(
     @Suppress("UNUSED_PARAMETER") searchContext: String = "",
     modifier: Modifier = Modifier
 ) {
-    val mentor = store.getMentor(mentorId) ?: store.mentors.firstOrNull() ?: return
+    val mentor = store.getMentor(mentorId)
+        ?: store.swapPartnerMentorById(mentorId)
+        ?: store.mentors.firstOrNull()
+        ?: return
     val isBookmarked = store.isMentorBookmarked(mentor.id)
     var showMenu by remember { mutableStateOf(false) }
 
@@ -1291,7 +1294,10 @@ fun RequestSwapScreen(
     mentorId: String,
     modifier: Modifier = Modifier
 ) {
-    val mentor = store.getMentor(mentorId) ?: store.mentors.firstOrNull() ?: return
+    val mentor = store.getMentor(mentorId)
+        ?: store.swapPartnerMentorById(mentorId)
+        ?: store.mentors.firstOrNull()
+        ?: return
     val learnOptions = remember(mentor.id) {
         (listOf(mentor.role) + mentor.categoryTags).distinct()
     }

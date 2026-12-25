@@ -137,8 +137,23 @@ data class SwapEntry(
     val mentorId: String,
     val isSentByMe: Boolean,
     val status: SwapStatus,
-    val note: String = "Skill swap request"
-)
+    val note: String = "Skill swap request",
+    val senderId: String? = null,
+    val recipientId: String? = null,
+    val senderName: String = "",
+    val recipientName: String = "",
+    val createdAt: String? = null,
+    val updatedAt: String? = null
+) {
+    fun partnerDisplayName(resolvedMentorName: String? = null): String {
+        if (!resolvedMentorName.isNullOrBlank()) return resolvedMentorName
+        return if (isSentByMe) {
+            recipientName.ifBlank { senderName.ifBlank { "SkillCircle Member" } }
+        } else {
+            senderName.ifBlank { recipientName.ifBlank { "SkillCircle Member" } }
+        }
+    }
+}
 
 data class ChatMessage(
     val id: String,
@@ -248,7 +263,8 @@ data class UiNotification(
     val isToday: Boolean,
     val unread: Boolean,
     val kind: String, // "swap", "accept", "clock", "star", "community", "wallet", "message"
-    val threadId: String? = null
+    val threadId: String? = null,
+    val swapTab: SwapTab? = null
 )
 
 data class WorkshopItem(
@@ -383,6 +399,79 @@ fun resolveMessageSenderIsMe(
     if (isWelcomeBanner) return false
     if (!messageSenderId.isNullOrBlank()) return messageSenderId == currentUserId
     return if (messageUserId == currentUserId) legacySenderIsMe else false
+}
+
+fun resolveSwapIsSentByMe(
+    currentUserId: String,
+    swapUserId: String,
+    swapRecipientId: String?,
+    legacyIsSentByMe: Boolean
+): Boolean = when {
+    !swapRecipientId.isNullOrBlank() -> swapUserId == currentUserId
+    swapUserId == currentUserId -> legacyIsSentByMe
+    else -> false
+}
+
+fun resolveSwapPartnerId(
+    currentUserId: String,
+    swapUserId: String,
+    swapRecipientId: String?,
+    swapMentorId: String
+): String = when {
+    !swapRecipientId.isNullOrBlank() && swapRecipientId == currentUserId -> swapUserId
+    !swapRecipientId.isNullOrBlank() && swapUserId == currentUserId -> swapRecipientId
+    else -> swapMentorId
+}
+
+fun resolveSwapPartnerName(
+    currentUserId: String,
+    swapUserId: String,
+    swapRecipientId: String?,
+    senderName: String,
+    recipientName: String,
+    resolvedMentorName: String? = null
+): String {
+    if (!resolvedMentorName.isNullOrBlank()) return resolvedMentorName
+    return when {
+        !swapRecipientId.isNullOrBlank() && swapRecipientId == currentUserId ->
+            senderName.ifBlank { recipientName.ifBlank { "SkillCircle Member" } }
+        !swapRecipientId.isNullOrBlank() && swapUserId == currentUserId ->
+            recipientName.ifBlank { senderName.ifBlank { "SkillCircle Member" } }
+        else -> recipientName.ifBlank { senderName.ifBlank { "SkillCircle Member" } }
+    }
+}
+
+fun shouldNotifyIncomingSwap(
+    currentUserId: String,
+    swapUserId: String,
+    swapRecipientId: String?,
+    status: SwapStatus,
+    isBrandNew: Boolean
+): Boolean {
+    if (!isBrandNew) return false
+    val isRecipient = !swapRecipientId.isNullOrBlank() &&
+        swapRecipientId == currentUserId &&
+        swapUserId != currentUserId
+    return isRecipient && (status == SwapStatus.PENDING || status == SwapStatus.SEEN)
+}
+
+fun shouldNotifySwapStatusUpdate(
+    currentUserId: String,
+    swapUserId: String,
+    swapRecipientId: String?,
+    previousStatus: SwapStatus?,
+    newStatus: SwapStatus
+): Boolean {
+    if (previousStatus == null || previousStatus == newStatus) return false
+    val isSender = swapUserId == currentUserId &&
+        !swapRecipientId.isNullOrBlank() &&
+        swapRecipientId != currentUserId
+    return isSender && (newStatus == SwapStatus.ACCEPTED || newStatus == SwapStatus.DECLINED)
+}
+
+fun parseSwapSummary(note: String): String {
+    val clean = note.substringBefore(" |").trim()
+    return clean.ifBlank { "Skill swap request" }
 }
 
 data class TimeCreditSummary(

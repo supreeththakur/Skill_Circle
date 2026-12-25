@@ -40,15 +40,20 @@ object AndroidContextHolder {
 
 object AndroidNotificationBridge {
     const val CHANNEL_MESSAGES = "skillcircle_messages"
+    const val CHANNEL_SWAPS = "skillcircle_swaps"
     const val CHANNEL_UPDATES = "skillcircle_updates"
     const val EXTRA_THREAD_ID = "skillcircle_thread_id"
+    const val EXTRA_SWAP_TAB = "skillcircle_swap_tab"
     private const val THREAD_NOTIFICATION_ID = 4100
+    private const val SWAP_NOTIFICATION_ID = 4200
 
     var permissionRequester: (() -> Unit)? = null
     var isForeground: Boolean = true
         private set
     private var pendingThreadId: String? = null
+    private var pendingSwapTab: String? = null
     var onOpenThreadCallback: ((String) -> Unit)? = null
+    var onOpenSwapCallback: ((String) -> Unit)? = null
     var onForegroundChangedCallback: ((Boolean) -> Unit)? = null
 
     fun ensureChannels(context: Context) {
@@ -63,15 +68,25 @@ object AndroidNotificationBridge {
             enableVibration(true)
             setShowBadge(true)
         }
+        val swapsChannel = NotificationChannel(
+            CHANNEL_SWAPS,
+            "Swap Requests",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Instant alerts for incoming swap requests and status updates"
+            enableVibration(true)
+            setShowBadge(true)
+        }
         val updatesChannel = NotificationChannel(
             CHANNEL_UPDATES,
             "Updates",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "Swap requests, class reminders, and account updates"
+            description = "Class reminders and account updates"
             setShowBadge(true)
         }
         manager.createNotificationChannel(messagesChannel)
+        manager.createNotificationChannel(swapsChannel)
         manager.createNotificationChannel(updatesChannel)
     }
 
@@ -93,9 +108,26 @@ object AndroidNotificationBridge {
         }
     }
 
+    fun handleOpenSwapIntent(swapTab: String?) {
+        val cleaned = swapTab?.trim().orEmpty()
+        if (cleaned.isEmpty()) return
+        val callback = onOpenSwapCallback
+        if (callback != null) {
+            callback(cleaned)
+        } else {
+            pendingSwapTab = cleaned
+        }
+    }
+
     fun consumePendingThreadId(): String? {
         val current = pendingThreadId
         pendingThreadId = null
+        return current
+    }
+
+    fun consumePendingSwapTab(): String? {
+        val current = pendingSwapTab
+        pendingSwapTab = null
         return current
     }
 
@@ -105,23 +137,38 @@ object AndroidNotificationBridge {
             PackageManager.PERMISSION_GRANTED
     }
 
-    fun showNotification(id: String, title: String, body: String, threadId: String?) {
+    fun showNotification(
+        id: String,
+        title: String,
+        body: String,
+        threadId: String?,
+        swapTab: String? = null
+    ) {
         val context = AndroidContextHolder.contextOrNull() ?: return
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val channelId = if (!threadId.isNullOrBlank()) CHANNEL_MESSAGES else CHANNEL_UPDATES
+        val isMessage = !threadId.isNullOrBlank()
+        val isSwap = !swapTab.isNullOrBlank()
+        val channelId = when {
+            isMessage -> CHANNEL_MESSAGES
+            isSwap -> CHANNEL_SWAPS
+            else -> CHANNEL_UPDATES
+        }
         val smallIconRes = context.resources
             .getIdentifier("ic_stat_skillcircle", "drawable", context.packageName)
             .takeIf { it != 0 } ?: context.applicationInfo.icon
 
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (!threadId.isNullOrBlank()) {
+            if (isMessage) {
                 putExtra(EXTRA_THREAD_ID, threadId)
             }
+            if (isSwap) {
+                putExtra(EXTRA_SWAP_TAB, swapTab)
+            }
         }
-        val requestCode = (threadId ?: id).hashCode()
+        val requestCode = (threadId ?: swapTab?.let { "swap_$id" } ?: id).hashCode()
         val contentIntent = launchIntent?.let {
             PendingIntent.getActivity(
                 context,
@@ -136,7 +183,7 @@ object AndroidNotificationBridge {
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(context).setPriority(
-                if (!threadId.isNullOrBlank()) Notification.PRIORITY_HIGH else Notification.PRIORITY_DEFAULT
+                if (isMessage || isSwap) Notification.PRIORITY_HIGH else Notification.PRIORITY_DEFAULT
             )
         }
 
@@ -149,16 +196,22 @@ object AndroidNotificationBridge {
             .setShowWhen(true)
             .setWhen(System.currentTimeMillis())
 
-        if (!threadId.isNullOrBlank()) {
-            builder.setCategory(Notification.CATEGORY_MESSAGE)
+        when {
+            isMessage -> builder.setCategory(Notification.CATEGORY_MESSAGE)
+            isSwap -> builder.setCategory(Notification.CATEGORY_SOCIAL)
         }
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent)
         }
 
-        val tag = threadId?.takeIf { it.isNotBlank() } ?: id
+        val tag = when {
+            isMessage -> threadId!!
+            isSwap -> "swap_$id"
+            else -> id
+        }
+        val notifId = if (isSwap) SWAP_NOTIFICATION_ID else THREAD_NOTIFICATION_ID
         runCatching {
-            manager.notify(tag, THREAD_NOTIFICATION_ID, builder.build())
+            manager.notify(tag, notifId, builder.build())
         }
     }
 
@@ -167,6 +220,16 @@ object AndroidNotificationBridge {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         runCatching {
             manager.cancel(threadId, THREAD_NOTIFICATION_ID)
+        }
+    }
+
+    fun cancelForSwaps() {
+        val context = AndroidContextHolder.contextOrNull() ?: return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching {
+            manager.activeNotifications
+                ?.filter { it.id == SWAP_NOTIFICATION_ID }
+                ?.forEach { manager.cancel(it.tag, it.id) }
         }
     }
 }
@@ -290,13 +353,18 @@ actual fun showSystemNotification(
     id: String,
     title: String,
     body: String,
-    threadId: String?
+    threadId: String?,
+    swapTab: String?
 ) {
-    AndroidNotificationBridge.showNotification(id, title, body, threadId)
+    AndroidNotificationBridge.showNotification(id, title, body, threadId, swapTab)
 }
 
 actual fun cancelSystemNotificationForThread(threadId: String) {
     AndroidNotificationBridge.cancelForThread(threadId)
+}
+
+actual fun cancelSystemNotificationForSwaps() {
+    AndroidNotificationBridge.cancelForSwaps()
 }
 
 actual fun updateAppBadgeCount(count: Int) = Unit
@@ -306,10 +374,15 @@ actual fun isAppInForeground(): Boolean = AndroidNotificationBridge.isForeground
 actual fun consumePendingNotificationThreadId(): String? =
     AndroidNotificationBridge.consumePendingThreadId()
 
+actual fun consumePendingNotificationSwapTab(): String? =
+    AndroidNotificationBridge.consumePendingSwapTab()
+
 actual fun bindNotificationCallbacks(
     onOpenThread: (String) -> Unit,
-    onForegroundChanged: (Boolean) -> Unit
+    onForegroundChanged: (Boolean) -> Unit,
+    onOpenSwap: (String) -> Unit
 ) {
     AndroidNotificationBridge.onOpenThreadCallback = onOpenThread
     AndroidNotificationBridge.onForegroundChangedCallback = onForegroundChanged
+    AndroidNotificationBridge.onOpenSwapCallback = onOpenSwap
 }
