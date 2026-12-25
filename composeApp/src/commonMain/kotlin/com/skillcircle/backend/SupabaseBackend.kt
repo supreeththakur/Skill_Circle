@@ -297,9 +297,7 @@ class SupabaseBackend {
             )
         }
 
-        val profile = c.postgrest["profiles"].select {
-            filter { eq("id", userId) }
-        }.decodeSingleOrNull<ProfileRow>()
+        val profile = fetchProfile(userId)
 
         val memberships = c.postgrest["community_members"].select {
             filter { eq("user_id", userId) }
@@ -381,22 +379,35 @@ class SupabaseBackend {
         return normalizedRoles to resolvedAdmin
     }
 
-    suspend fun upsertProfile(row: ProfileRow): Result<Unit> = runCatching {
-        cacheProfile(row)
+    suspend fun fetchProfile(userId: String): ProfileRow? {
         val c = ensureClient()
+        return c.postgrest["profiles"].select {
+            filter { eq("id", userId) }
+        }.decodeSingleOrNull<ProfileRow>()
+    }
+
+    suspend fun upsertProfile(payload: ProfileUpdatePayload): Result<Unit> = runCatching {
+        val c = ensureClient()
+        val payloadJson = sanitizeProfileWritePayload(
+            backendJson.encodeToJsonElement(ProfileUpdatePayload.serializer(), payload).jsonObject
+        )
         runCatching {
-            c.postgrest["profiles"].upsert(row)
+            c.postgrest["profiles"].upsert(payloadJson) {
+                onConflict = "id"
+            }
         }.recoverCatching { err ->
             val msg = err.message.orEmpty()
             if (msg.contains("username", ignoreCase = true) &&
                 (msg.contains("PGRST204") || msg.contains("column", ignoreCase = true) || msg.contains("42703"))
             ) {
                 val legacyPayload: JsonObject = buildJsonObject {
-                    backendJson.encodeToJsonElement(ProfileRow.serializer(), row).jsonObject.forEach { (k, v) ->
+                    payloadJson.forEach { (k, v) ->
                         if (k != "username") put(k, v)
                     }
                 }
-                c.postgrest["profiles"].upsert(legacyPayload)
+                c.postgrest["profiles"].upsert(legacyPayload) {
+                    onConflict = "id"
+                }
             } else {
                 throw err
             }

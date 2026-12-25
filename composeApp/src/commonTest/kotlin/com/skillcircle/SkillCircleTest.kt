@@ -10,8 +10,11 @@ import com.skillcircle.backend.CreditLedgerRow
 import com.skillcircle.backend.CreditRpcResult
 import com.skillcircle.backend.HistoryLogRow
 import com.skillcircle.backend.MemberDirectoryRow
+import com.skillcircle.backend.PROTECTED_PROFILE_COLUMNS
 import com.skillcircle.backend.ProfileRow
+import com.skillcircle.backend.ProfileUpdatePayload
 import com.skillcircle.backend.ScheduledClassRow
+import com.skillcircle.backend.sanitizeProfileWritePayload
 import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.backend.SwapRequestRow
@@ -982,5 +985,78 @@ class SkillCircleTest {
         val adminRpc = tolerantJson.decodeFromString<AdminRoleRpcResult>("""{"is_admin":true,"roles":["admin"]}""")
         assertTrue(adminRpc.isAdmin)
         assertEquals(listOf("admin"), adminRpc.roles)
+    }
+
+    @Test
+    fun profileWritePayloadExcludesBackendControlledFieldsAndKeepsPublicEdits() {
+        val defaultRow = ProfileRow(id = "user-default")
+        assertFalse(defaultRow.isPremium)
+        assertEquals("plan_3m", defaultRow.selectedPlanId)
+        assertEquals(0, defaultRow.swapsCount)
+        assertEquals(0, defaultRow.likesCount)
+        assertEquals(0f, defaultRow.rating)
+
+        val spoofedRow = ProfileRow(
+            id = "user-123",
+            username = "alice_dev",
+            firstName = "Alice",
+            lastName = "Updated",
+            phone = "555-0100",
+            email = "alice@skillcircle.app",
+            dobDay = 12,
+            dobMonth = 7,
+            dobYear = 1999,
+            occupation = "Designer",
+            skillOwned = "Figma",
+            experienceYears = 4,
+            location = "Berlin",
+            workLink = "https://example.com/alice",
+            description = "Product designer",
+            achievements = "Guitar",
+            avatarUrl = "https://cdn.example.com/a1.jpg",
+            secondaryAvatarUrl = "https://cdn.example.com/a2.jpg",
+            isPremium = true,
+            selectedPlanId = "plan_12m",
+            swapsCount = 9999,
+            likesCount = 9999,
+            rating = 5.0f,
+            language = "Spanish"
+        )
+
+        val payload = ProfileUpdatePayload.fromProfileRow(spoofedRow)
+        val encoded = Json { encodeDefaults = true }.encodeToJsonElement(
+            ProfileUpdatePayload.serializer(),
+            payload
+        ) as kotlinx.serialization.json.JsonObject
+
+        // All backend-controlled fields must be absent from the client write payload
+        for (protectedCol in PROTECTED_PROFILE_COLUMNS) {
+            assertFalse(encoded.containsKey(protectedCol), "Write payload must omit $protectedCol")
+        }
+
+        // Public editable profile fields are still included for normal profile updates
+        assertEquals("user-123", encoded["id"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+        assertEquals("alice_dev", encoded["username"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+        assertEquals("Alice", encoded["first_name"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+        assertEquals("Updated", encoded["last_name"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+        assertEquals("Designer", encoded["occupation"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+        assertEquals("Figma", encoded["skill_owned"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+        assertEquals("Berlin", encoded["location"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+        assertEquals("Spanish", encoded["language"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+
+        // Even a raw JSON object containing injected trusted keys has them stripped before write
+        val injectedJson = Json.encodeToJsonElement(ProfileRow.serializer(), spoofedRow) as kotlinx.serialization.json.JsonObject
+        assertTrue(injectedJson.containsKey("is_premium"))
+        assertTrue(injectedJson.containsKey("selected_plan_id"))
+        assertTrue(injectedJson.containsKey("swaps_count"))
+        assertTrue(injectedJson.containsKey("likes_count"))
+        assertTrue(injectedJson.containsKey("rating"))
+
+        val sanitized = sanitizeProfileWritePayload(injectedJson)
+        for (protectedCol in PROTECTED_PROFILE_COLUMNS) {
+            assertFalse(sanitized.containsKey(protectedCol), "Sanitized payload must strip $protectedCol")
+        }
+        assertEquals("Alice", sanitized["first_name"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+        assertEquals("Berlin", sanitized["location"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
     }
 }

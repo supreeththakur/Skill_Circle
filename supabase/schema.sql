@@ -24,12 +24,40 @@ create table if not exists public.profiles (
     selected_plan_id text not null default 'plan_3m',
     swaps_count int not null default 0,
     likes_count int not null default 0,
+    rating double precision not null default 0,
     language text not null default 'English',
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
 
 alter table public.profiles add column if not exists username text not null default '';
+alter table public.profiles add column if not exists rating double precision not null default 0;
+
+update public.profiles
+set
+    swaps_count = greatest(0, coalesce(swaps_count, 0)),
+    likes_count = greatest(0, coalesce(likes_count, 0)),
+    rating = least(5, greatest(0, coalesce(rating, 0)))
+where swaps_count < 0
+   or likes_count < 0
+   or rating < 0
+   or rating > 5
+   or swaps_count is null
+   or likes_count is null
+   or rating is null;
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'profiles_stats_bounds_check'
+          and conrelid = 'public.profiles'::regclass
+    ) then
+        alter table public.profiles
+            add constraint profiles_stats_bounds_check
+            check (swaps_count >= 0 and likes_count >= 0 and rating >= 0 and rating <= 5);
+    end if;
+end $$;
 
 do $$
 begin
@@ -67,7 +95,14 @@ drop policy if exists "Users can insert own profile" on public.profiles;
 create policy "Users can insert own profile"
     on public.profiles for insert
     to authenticated
-    with check ((select auth.uid()) = id);
+    with check (
+        (select auth.uid()) = id
+        and is_premium = false
+        and selected_plan_id = 'plan_3m'
+        and swaps_count = 0
+        and likes_count = 0
+        and rating = 0
+    );
 
 drop policy if exists "Users can update own profile" on public.profiles;
 create policy "Users can update own profile"
@@ -75,6 +110,106 @@ create policy "Users can update own profile"
     to authenticated
     using ((select auth.uid()) = id)
     with check ((select auth.uid()) = id);
+
+-- Protect backend-controlled profile fields (premium, plan, counts, rating, timestamps)
+-- via both column-level privileges and a BEFORE INSERT/UPDATE trigger guard.
+revoke insert, update, delete, truncate on table public.profiles from public, anon, authenticated;
+revoke insert (is_premium, selected_plan_id, swaps_count, likes_count, rating, created_at, updated_at)
+    on table public.profiles from public, anon, authenticated;
+revoke update (is_premium, selected_plan_id, swaps_count, likes_count, rating, created_at, updated_at)
+    on table public.profiles from public, anon, authenticated;
+grant select on table public.profiles to authenticated;
+grant insert (
+    id,
+    username,
+    first_name,
+    last_name,
+    phone,
+    email,
+    dob_day,
+    dob_month,
+    dob_year,
+    occupation,
+    skill_owned,
+    experience_years,
+    location,
+    work_link,
+    description,
+    achievements,
+    avatar_url,
+    secondary_avatar_url,
+    language
+) on table public.profiles to authenticated;
+grant update (
+    id,
+    username,
+    first_name,
+    last_name,
+    phone,
+    email,
+    dob_day,
+    dob_month,
+    dob_year,
+    occupation,
+    skill_owned,
+    experience_years,
+    location,
+    work_link,
+    description,
+    achievements,
+    avatar_url,
+    secondary_avatar_url,
+    language
+) on table public.profiles to authenticated;
+
+create or replace function public.enforce_profile_trusted_fields()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' then
+        if current_user in ('anon', 'authenticated') then
+            if coalesce(new.is_premium, false) is distinct from false
+               or coalesce(new.selected_plan_id, 'plan_3m') is distinct from 'plan_3m'
+               or coalesce(new.swaps_count, 0) is distinct from 0
+               or coalesce(new.likes_count, 0) is distinct from 0
+               or coalesce(new.rating, 0) is distinct from 0 then
+                raise exception 'Premium status, plan, counts, and rating are backend controlled';
+            end if;
+            new.is_premium := false;
+            new.selected_plan_id := 'plan_3m';
+            new.swaps_count := 0;
+            new.likes_count := 0;
+            new.rating := 0;
+            new.created_at := now();
+        end if;
+        new.updated_at := now();
+        return new;
+    end if;
+
+    if current_user in ('anon', 'authenticated') then
+        if new.id is distinct from old.id
+           or new.is_premium is distinct from old.is_premium
+           or new.selected_plan_id is distinct from old.selected_plan_id
+           or new.swaps_count is distinct from old.swaps_count
+           or new.likes_count is distinct from old.likes_count
+           or new.rating is distinct from old.rating
+           or new.created_at is distinct from old.created_at then
+            raise exception 'Premium status, plan, counts, and rating are backend controlled';
+        end if;
+    end if;
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_profile_trusted_fields() from public, anon, authenticated;
+
+drop trigger if exists trg_profiles_trusted_fields on public.profiles;
+create trigger trg_profiles_trusted_fields
+    before insert or update on public.profiles
+    for each row execute procedure public.enforce_profile_trusted_fields();
 
 -- Public member search by username/name without exposing private email/phone columns
 create or replace function public.search_members(search_query text default '')
@@ -1924,6 +2059,242 @@ $$;
 
 revoke execute on function public.leave_workshop_credit(text, text) from public, anon;
 grant execute on function public.leave_workshop_credit(text, text) to authenticated;
+
+-- 9c. BACKEND-CONTROLLED PROFILE STATS (swaps_count, likes_count, rating)
+-- Recalculated exclusively by SECURITY DEFINER triggers; never client writable.
+create or replace function public.recalculate_profile_stats_internal(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_accepted_swaps int := 0;
+    v_completed_classes int := 0;
+    v_likes int := 0;
+    v_avg_rating double precision := 0;
+begin
+    if p_user_id is null then
+        return;
+    end if;
+
+    select count(*)::int
+      into v_accepted_swaps
+    from public.swap_requests sr
+    where sr.status = 'ACCEPTED'
+      and (sr.sender_id = p_user_id or sr.user_id = p_user_id or sr.recipient_id = p_user_id);
+
+    select count(*)::int
+      into v_completed_classes
+    from public.scheduled_classes sc
+    where sc.status = 'completed'
+      and (sc.user_id = p_user_id or sc.partner_id = p_user_id);
+
+    select count(*)::int
+      into v_likes
+    from public.bookmarks b
+    where b.item_type = 'mentor'
+      and b.item_id = p_user_id::text
+      and b.user_id <> p_user_id;
+
+    select coalesce(round(avg(cc.stars)::numeric, 2)::double precision, 0)
+      into v_avg_rating
+    from public.class_completions cc
+    where cc.partner_user_id = p_user_id;
+
+    update public.profiles
+    set
+        swaps_count = greatest(0, v_accepted_swaps + v_completed_classes),
+        likes_count = greatest(0, v_likes),
+        rating = least(5, greatest(0, v_avg_rating))
+    where id = p_user_id;
+end;
+$$;
+
+revoke execute on function public.recalculate_profile_stats_internal(uuid) from public, anon, authenticated;
+
+create or replace function public.sync_profile_swaps_from_swap_request()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid;
+begin
+    if tg_op = 'INSERT' then
+        if new.status <> 'ACCEPTED' then
+            return new;
+        end if;
+        for v_uid in
+            select distinct uid
+            from unnest(array[new.user_id, new.sender_id, new.recipient_id]) as uid
+            where uid is not null
+            order by uid
+        loop
+            perform public.recalculate_profile_stats_internal(v_uid);
+        end loop;
+        return new;
+    elsif tg_op = 'UPDATE' then
+        if old.status is not distinct from new.status
+           or (old.status <> 'ACCEPTED' and new.status <> 'ACCEPTED') then
+            return new;
+        end if;
+        for v_uid in
+            select distinct uid
+            from unnest(array[old.user_id, old.sender_id, old.recipient_id, new.user_id, new.sender_id, new.recipient_id]) as uid
+            where uid is not null
+            order by uid
+        loop
+            perform public.recalculate_profile_stats_internal(v_uid);
+        end loop;
+        return new;
+    else
+        if old.status <> 'ACCEPTED' then
+            return old;
+        end if;
+        for v_uid in
+            select distinct uid
+            from unnest(array[old.user_id, old.sender_id, old.recipient_id]) as uid
+            where uid is not null
+            order by uid
+        loop
+            perform public.recalculate_profile_stats_internal(v_uid);
+        end loop;
+        return old;
+    end if;
+end;
+$$;
+
+revoke execute on function public.sync_profile_swaps_from_swap_request() from public, anon, authenticated;
+
+drop trigger if exists trg_swap_requests_sync_profile_stats on public.swap_requests;
+create trigger trg_swap_requests_sync_profile_stats
+    after insert or update of status or delete on public.swap_requests
+    for each row execute procedure public.sync_profile_swaps_from_swap_request();
+
+create or replace function public.sync_profile_swaps_from_scheduled_class()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid;
+begin
+    if tg_op = 'UPDATE' then
+        if old.status is not distinct from new.status
+           or (old.status <> 'completed' and new.status <> 'completed') then
+            return new;
+        end if;
+        for v_uid in
+            select distinct uid
+            from unnest(array[old.user_id, old.partner_id, new.user_id, new.partner_id]) as uid
+            where uid is not null
+            order by uid
+        loop
+            perform public.recalculate_profile_stats_internal(v_uid);
+        end loop;
+        return new;
+    else
+        if old.status <> 'completed' then
+            return old;
+        end if;
+        for v_uid in
+            select distinct uid
+            from unnest(array[old.user_id, old.partner_id]) as uid
+            where uid is not null
+            order by uid
+        loop
+            perform public.recalculate_profile_stats_internal(v_uid);
+        end loop;
+        return old;
+    end if;
+end;
+$$;
+
+revoke execute on function public.sync_profile_swaps_from_scheduled_class() from public, anon, authenticated;
+
+drop trigger if exists trg_scheduled_classes_sync_profile_stats on public.scheduled_classes;
+create trigger trg_scheduled_classes_sync_profile_stats
+    after update of status or delete on public.scheduled_classes
+    for each row execute procedure public.sync_profile_swaps_from_scheduled_class();
+
+create or replace function public.sync_profile_likes_from_bookmarks()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_target_text text;
+    v_target_ids text[];
+begin
+    v_target_ids := array[]::text[];
+    if tg_op in ('INSERT', 'UPDATE') and new.item_type = 'mentor' then
+        v_target_ids := array_append(v_target_ids, new.item_id);
+    end if;
+    if tg_op in ('UPDATE', 'DELETE') and old.item_type = 'mentor' then
+        v_target_ids := array_append(v_target_ids, old.item_id);
+    end if;
+
+    for v_target_text in
+        select distinct val
+        from unnest(v_target_ids) as val
+        where val is not null
+          and val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        order by val
+    loop
+        perform public.recalculate_profile_stats_internal(v_target_text::uuid);
+    end loop;
+
+    return case when tg_op = 'DELETE' then old else new end;
+end;
+$$;
+
+revoke execute on function public.sync_profile_likes_from_bookmarks() from public, anon, authenticated;
+
+drop trigger if exists trg_bookmarks_sync_profile_likes on public.bookmarks;
+create trigger trg_bookmarks_sync_profile_likes
+    after insert or update or delete on public.bookmarks
+    for each row execute procedure public.sync_profile_likes_from_bookmarks();
+
+create or replace function public.sync_profile_rating_from_class_completions()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid;
+    v_user_ids uuid[];
+begin
+    v_user_ids := array[]::uuid[];
+    if tg_op in ('INSERT', 'UPDATE') and new.partner_user_id is not null then
+        v_user_ids := array_append(v_user_ids, new.partner_user_id);
+    end if;
+    if tg_op in ('UPDATE', 'DELETE') and old.partner_user_id is not null then
+        v_user_ids := array_append(v_user_ids, old.partner_user_id);
+    end if;
+
+    for v_uid in
+        select distinct uid
+        from unnest(v_user_ids) as uid
+        where uid is not null
+        order by uid
+    loop
+        perform public.recalculate_profile_stats_internal(v_uid);
+    end loop;
+    return case when tg_op = 'DELETE' then old else new end;
+end;
+$$;
+
+revoke execute on function public.sync_profile_rating_from_class_completions() from public, anon, authenticated;
+
+drop trigger if exists trg_class_completions_sync_profile_rating on public.class_completions;
+create trigger trg_class_completions_sync_profile_rating
+    after insert or update of stars, partner_user_id or delete on public.class_completions
+    for each row execute procedure public.sync_profile_rating_from_class_completions();
 
 -- 10. STORAGE BUCKET FOR PROFILE AVATARS
 insert into storage.buckets (id, name, public)

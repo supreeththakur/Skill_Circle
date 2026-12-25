@@ -2,6 +2,26 @@ package com.skillcircle.backend
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+
+val PROTECTED_PROFILE_COLUMNS: Set<String> = setOf(
+    "is_premium",
+    "selected_plan_id",
+    "swaps_count",
+    "likes_count",
+    "rating",
+    "created_at",
+    "updated_at"
+)
+
+fun sanitizeProfileWritePayload(payload: JsonObject): JsonObject = buildJsonObject {
+    payload.forEach { (key, value) ->
+        if (key !in PROTECTED_PROFILE_COLUMNS) {
+            put(key, value)
+        }
+    }
+}
 
 @Serializable
 data class ProfileRow(
@@ -25,10 +45,63 @@ data class ProfileRow(
     @SerialName("secondary_avatar_url") val secondaryAvatarUrl: String = "",
     @SerialName("is_premium") val isPremium: Boolean = false,
     @SerialName("selected_plan_id") val selectedPlanId: String = "plan_3m",
-    @SerialName("swaps_count") val swapsCount: Int = 9,
-    @SerialName("likes_count") val likesCount: Int = 15,
+    @SerialName("swaps_count") val swapsCount: Int = 0,
+    @SerialName("likes_count") val likesCount: Int = 0,
+    val rating: Float = 0f,
     val language: String = "English"
 )
+
+/**
+ * Public, client-editable subset of `public.profiles`.
+ * Backend-controlled fields (`is_premium`, `selected_plan_id`, `swaps_count`,
+ * `likes_count`, `rating`) are intentionally excluded so clients never send them.
+ */
+@Serializable
+data class ProfileUpdatePayload(
+    val id: String,
+    @SerialName("username") val username: String = "",
+    @SerialName("first_name") val firstName: String = "",
+    @SerialName("last_name") val lastName: String = "",
+    val phone: String = "",
+    val email: String = "",
+    @SerialName("dob_day") val dobDay: Int = 6,
+    @SerialName("dob_month") val dobMonth: Int = 4,
+    @SerialName("dob_year") val dobYear: Int = 2003,
+    val occupation: String = "",
+    @SerialName("skill_owned") val skillOwned: String = "",
+    @SerialName("experience_years") val experienceYears: Int = 0,
+    val location: String = "",
+    @SerialName("work_link") val workLink: String = "",
+    val description: String = "",
+    val achievements: String = "",
+    @SerialName("avatar_url") val avatarUrl: String = "",
+    @SerialName("secondary_avatar_url") val secondaryAvatarUrl: String = "",
+    val language: String = "English"
+) {
+    companion object {
+        fun fromProfileRow(row: ProfileRow): ProfileUpdatePayload = ProfileUpdatePayload(
+            id = row.id,
+            username = row.username,
+            firstName = row.firstName,
+            lastName = row.lastName,
+            phone = row.phone,
+            email = row.email,
+            dobDay = row.dobDay,
+            dobMonth = row.dobMonth,
+            dobYear = row.dobYear,
+            occupation = row.occupation,
+            skillOwned = row.skillOwned,
+            experienceYears = row.experienceYears,
+            location = row.location,
+            workLink = row.workLink,
+            description = row.description,
+            achievements = row.achievements,
+            avatarUrl = row.avatarUrl,
+            secondaryAvatarUrl = row.secondaryAvatarUrl,
+            language = row.language
+        )
+    }
+}
 
 @Serializable
 data class MemberDirectoryRow(

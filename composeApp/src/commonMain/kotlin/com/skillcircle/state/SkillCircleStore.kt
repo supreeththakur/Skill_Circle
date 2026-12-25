@@ -17,6 +17,7 @@ import com.skillcircle.backend.CreditLedgerRow
 import com.skillcircle.backend.HistoryLogRow
 import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.ProfileRow
+import com.skillcircle.backend.ProfileUpdatePayload
 import com.skillcircle.backend.RemoteSnapshot
 import com.skillcircle.backend.ScheduledClassRow
 import com.skillcircle.backend.SupabaseBackend
@@ -211,11 +212,17 @@ class SkillCircleStore {
     var notificationsEnabled by mutableStateOf(AppStorage.getBoolean("notifications_enabled", true))
     var rememberedEmail by mutableStateOf(AppStorage.getString("remembered_email", ""))
     var isPremium by mutableStateOf(false)
+        private set
     var selectedPlanId by mutableStateOf("plan_3m")
+        private set
     var selectedLanguage by mutableStateOf("English")
 
     var swapsCount by mutableStateOf(0)
+        private set
     var likesCount by mutableStateOf(0)
+        private set
+    var profileRating by mutableStateOf(0f)
+        private set
 
     var userProfile by mutableStateOf(UserProfile())
 
@@ -655,6 +662,7 @@ class SkillCircleStore {
         selectedLanguage = "English"
         swapsCount = 0
         likesCount = 0
+        profileRating = 0f
         remoteAvatarUrl = ""
         remoteSecondaryAvatarUrl = ""
         primaryPhotoBytes = null
@@ -1343,6 +1351,7 @@ class SkillCircleStore {
         selectedPlanId = remoteProfile.selectedPlanId
         swapsCount = remoteProfile.swapsCount
         likesCount = remoteProfile.likesCount
+        profileRating = remoteProfile.rating
         selectedLanguage = remoteProfile.language
     }
 
@@ -1559,17 +1568,60 @@ class SkillCircleStore {
             selectedPlanId = selectedPlanId,
             swapsCount = swapsCount,
             likesCount = likesCount,
+            rating = profileRating,
+            language = selectedLanguage
+        )
+    }
+
+    private fun currentProfileUpdatePayload(uid: String): ProfileUpdatePayload {
+        val p = userProfile
+        return ProfileUpdatePayload(
+            id = uid,
+            username = normalizeUsername(p.username),
+            firstName = p.firstName,
+            lastName = p.lastName,
+            phone = p.phone,
+            email = p.email,
+            dobDay = p.dobDay,
+            dobMonth = p.dobMonthIndex,
+            dobYear = p.dobYear,
+            occupation = p.occupation,
+            skillOwned = p.skillOwned,
+            experienceYears = p.experienceYears,
+            location = p.location,
+            workLink = p.workLink,
+            description = p.description,
+            achievements = p.achievements,
+            avatarUrl = remoteAvatarUrl,
+            secondaryAvatarUrl = remoteSecondaryAvatarUrl,
             language = selectedLanguage
         )
     }
 
     private fun syncProfileToBackend() {
         val uid = currentUserId ?: return
-        val row = currentProfileRow(uid)
-        supabase.cacheProfile(row)
+        val cachedRow = currentProfileRow(uid)
+        val payload = currentProfileUpdatePayload(uid)
+        supabase.cacheProfile(cachedRow)
         backendScope.launch {
-            supabase.upsertProfile(row)
+            supabase.upsertProfile(payload)
                 .onFailure { reportBackendError("Profile sync", it) }
+        }
+    }
+
+    private fun refreshProfileStats(uid: String) {
+        backendScope.launch {
+            runCatching { supabase.fetchProfile(uid) }
+                .onSuccess { remoteProfile ->
+                    if (currentUserId == uid && remoteProfile != null) {
+                        isPremium = remoteProfile.isPremium
+                        selectedPlanId = remoteProfile.selectedPlanId
+                        swapsCount = remoteProfile.swapsCount
+                        likesCount = remoteProfile.likesCount
+                        profileRating = remoteProfile.rating
+                        supabase.cacheProfile(remoteProfile)
+                    }
+                }
         }
     }
 
@@ -1759,8 +1811,9 @@ class SkillCircleStore {
                     AppStorage.putString("pending_signup_username", "")
                     initWeeklyRolloutState(outcome.userId)
                     val row = currentProfileRow(outcome.userId)
+                    val payload = currentProfileUpdatePayload(outcome.userId)
                     supabase.cacheProfile(row)
-                    supabase.upsertProfile(row)
+                    supabase.upsertProfile(payload)
                         .onFailure { reportBackendError("Profile setup", it) }
                     syncFromSupabase(outcome.userId)
                     navigate(AppRoute.PersonalDob(fromAccount = false))
@@ -1789,10 +1842,11 @@ class SkillCircleStore {
             AppStorage.putString("cached_username_$uid", clean)
             AppStorage.putString("pending_signup_username", "")
             val row = currentProfileRow(uid)
+            val payload = currentProfileUpdatePayload(uid)
             supabase.cacheProfile(row)
             backendScope.launch {
                 supabase.updateAuthUserMetadata(username = clean)
-                supabase.upsertProfile(row)
+                supabase.upsertProfile(payload)
                     .onFailure { reportBackendError("Username save", it) }
             }
         } else {
@@ -1918,8 +1972,9 @@ class SkillCircleStore {
                     .onFailure { reportBackendError("Avatar upload", it) }
             }
             val row = currentProfileRow(uid)
+            val payload = currentProfileUpdatePayload(uid)
             supabase.cacheProfile(row)
-            supabase.upsertProfile(row)
+            supabase.upsertProfile(payload)
                 .onFailure { reportBackendError("Profile save", it) }
             isAuthBusy = false
             isLoggedIn = true
@@ -2032,14 +2087,12 @@ class SkillCircleStore {
             false
         } else {
             bookmarkedMentorIds.add(id)
-            likesCount += 1
             showToast("Saved to Reference")
             true
         }
         backendScope.launch {
             supabase.setBookmark(uid, "mentor", id, saved)
                 .onFailure { reportBackendError("Bookmark save", it) }
-            syncProfileToBackend()
         }
     }
 
@@ -2127,7 +2180,6 @@ class SkillCircleStore {
             knownSwapIds.add(newEntry.id)
             knownSwapStatuses[newEntry.id] = newEntry.status
             swaps.add(0, newEntry)
-            swapsCount += 1
             val hist = if (m != null) {
                 HistoryItem(
                     id = nextRemoteId("hist", uid),
@@ -2164,13 +2216,11 @@ class SkillCircleStore {
                             HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
                         ).onFailure { reportBackendError("History sync", it) }
                     }
-                    syncProfileToBackend()
                 }.onFailure {
                     swaps.removeAll { s -> s.id == newEntry.id }
                     knownSwapIds.remove(newEntry.id)
                     knownSwapStatuses.remove(newEntry.id)
                     if (hist != null) historyItems.removeAll { h -> h.id == hist.id }
-                    swapsCount = maxOf(0, swapsCount - 1)
                     syncBadgeCount()
                     reportBackendError("Swap request", it)
                 }
@@ -2255,19 +2305,19 @@ class SkillCircleStore {
             val updated = entry.copy(status = SwapStatus.ACCEPTED)
             knownSwapStatuses[updated.id] = SwapStatus.ACCEPTED
             swaps[idx] = updated
-            swapsCount += 1
             val mentor = swapPartnerMentor(updated)
             backendScope.launch {
                 supabase.updateSwapStatus(updated.id, SwapStatus.ACCEPTED.name)
+                    .onSuccess {
+                        refreshProfileStats(uid)
+                    }
                     .onFailure {
                         val curIdx = swaps.indexOfFirst { s -> s.id == entry.id }
                         if (curIdx >= 0) swaps[curIdx] = entry
                         knownSwapStatuses[entry.id] = entry.status
-                        swapsCount = maxOf(0, swapsCount - 1)
                         syncBadgeCount()
                         reportBackendError("Accept swap", it)
                     }
-                syncProfileToBackend()
             }
             if (pendingReceivedSwapsCount == 0) {
                 cancelSystemNotificationForSwaps()
@@ -3041,7 +3091,6 @@ class SkillCircleStore {
         knownSwapIds.add(newEntry.id)
         knownSwapStatuses[newEntry.id] = newEntry.status
         swaps.add(0, newEntry)
-        swapsCount += 1
         val hist = HistoryItem(
             id = nextRemoteId("hist", uid),
             title = "Requested: $cleanLearn",
@@ -3087,13 +3136,11 @@ class SkillCircleStore {
                 supabase.insertHistoryLog(
                     HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
                 ).onFailure { reportBackendError("History sync", it) }
-                syncProfileToBackend()
             }.onFailure {
                 swaps.removeAll { s -> s.id == newEntry.id }
                 knownSwapIds.remove(newEntry.id)
                 knownSwapStatuses.remove(newEntry.id)
                 historyItems.removeAll { h -> h.id == hist.id }
-                swapsCount = maxOf(0, swapsCount - 1)
                 syncBadgeCount()
                 reportBackendError("Swap request", it)
             }
@@ -3206,8 +3253,7 @@ class SkillCircleStore {
                         result.applied -> {
                             completedClassIds.add(scheduledClass.id)
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
-                            swapsCount += 1
-                            syncProfileToBackend()
+                            refreshProfileStats(uid)
                             val notifId = "cls_credit_${scheduledClass.id}"
                             if (notifications.none { it.id == notifId }) {
                                 notifications.add(
