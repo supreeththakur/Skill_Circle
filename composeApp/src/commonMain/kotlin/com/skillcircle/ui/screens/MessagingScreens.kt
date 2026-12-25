@@ -60,6 +60,9 @@ import com.skillcircle.model.AppRoute
 import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.ScheduleInviteState
+import com.skillcircle.model.formatScheduleProposalSummary
+import com.skillcircle.model.isScheduleInviteSender
+import com.skillcircle.model.resolveScheduleInviteAcceptanceLabel
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.ui.components.DarkGlassCard
@@ -459,7 +462,10 @@ fun ChatThreadScreen(
                     msg.scheduleInviteState != null -> {
                         ScheduledClassChatCard(
                             msg = msg,
+                            currentUserId = store.currentUserId.orEmpty(),
                             partnerName = thread.title,
+                            canAccept = store.canAcceptScheduleInvite(thread.id, msg),
+                            isAccepting = store.isInviteAcceptanceInFlight(msg.id),
                             onAcceptInvite = { store.acceptScheduleInviteInThread(thread.id, msg.id) },
                             onViewTimetable = { store.navigate(AppRoute.TimeTable) }
                         )
@@ -697,11 +703,17 @@ private fun WelcomeGlassBanner(text: String) {
 @Composable
 private fun ScheduledClassChatCard(
     msg: ChatMessage,
+    currentUserId: String,
     partnerName: String,
+    canAccept: Boolean,
+    isAccepting: Boolean,
     onAcceptInvite: () -> Unit,
     onViewTimetable: () -> Unit
 ) {
     val isAccepted = msg.scheduleInviteState == ScheduleInviteState.ACCEPTED
+    val isSender = isScheduleInviteSender(currentUserId, msg)
+    val proposalSummary = formatScheduleProposalSummary(msg.scheduleProposal)
+    val acceptanceLabel = resolveScheduleInviteAcceptanceLabel(currentUserId, msg, partnerName)
     GlassCard(
         cornerRadius = 22.dp,
         strong = true,
@@ -710,7 +722,11 @@ private fun ScheduledClassChatCard(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = if (isAccepted) "Class scheduled" else "Class invite",
+                text = when {
+                    isAccepted -> "Class scheduled"
+                    isSender -> "Invite sent"
+                    else -> "Class invite"
+                },
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = SkillCircleColors.Secondary
@@ -721,30 +737,77 @@ private fun ScheduledClassChatCard(
                 fontWeight = FontWeight.Bold,
                 color = SkillCircleColors.Ink
             )
+            if (proposalSummary != null) {
+                Text(
+                    text = proposalSummary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkillCircleColors.Accent
+                )
+            }
             Text(
-                text = if (isAccepted) "Added to your upcoming classes · ${msg.timestamp}" else msg.text,
+                text = if (isAccepted) acceptanceLabel else msg.text,
                 fontSize = 13.sp,
                 color = SkillCircleColors.Secondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(4.dp))
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(SkillCircleColors.Ink)
-                    .clickable {
-                        if (isAccepted) onViewTimetable() else onAcceptInvite()
+            when {
+                isAccepted -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(SkillCircleColors.Ink)
+                            .clickable { onViewTimetable() }
+                            .padding(horizontal = 18.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "View timetable",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
                     }
-                    .padding(horizontal = 18.dp, vertical = 9.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (isAccepted) "View timetable" else "Confirm schedule",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
+                }
+                canAccept -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (isAccepting) SkillCircleColors.Ink.copy(alpha = 0.55f)
+                                else SkillCircleColors.Ink
+                            )
+                            .clickable(enabled = !isAccepting) { onAcceptInvite() }
+                            .padding(horizontal = 18.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isAccepting) "Confirming..." else "Confirm schedule",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
+                }
+                isSender -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.72f))
+                            .border(0.8.dp, SkillCircleColors.Hairline, CircleShape)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Waiting for $partnerName",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                }
             }
         }
     }

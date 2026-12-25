@@ -37,7 +37,9 @@ import com.skillcircle.model.CreditLedgerEntry
 import com.skillcircle.model.ExploreArticle
 import com.skillcircle.model.HistoryItem
 import com.skillcircle.model.Mentor
+import com.skillcircle.model.ScheduleInviteAcceptGuard
 import com.skillcircle.model.ScheduleInviteState
+import com.skillcircle.model.ScheduleProposal
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
 import com.skillcircle.model.SessionVerificationResult
@@ -62,6 +64,7 @@ import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.classCompletionIdempotencyKey
 import com.skillcircle.model.evaluateClassCompletionGuard
+import com.skillcircle.model.evaluateScheduleInviteAcceptGuard
 import com.skillcircle.model.evaluateSwapRequestGuard
 import com.skillcircle.model.extractCreditedClassIds
 import com.skillcircle.model.filterActiveScheduledClasses
@@ -85,6 +88,8 @@ import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveBottomTabRoute
 import com.skillcircle.model.resolveChatRecipientId
 import com.skillcircle.model.resolveMessageSenderIsMe
+import com.skillcircle.model.resolveScheduledClassPartnerName
+import com.skillcircle.model.scheduleInviteAcceptGuardMessage
 import com.skillcircle.model.resolveSwapIsSentByMe
 import com.skillcircle.model.resolveSwapPartnerId
 import com.skillcircle.model.resolveSwapPartnerName
@@ -167,6 +172,7 @@ class SkillCircleStore {
     private val knownSwapIds = mutableSetOf<String>()
     private val knownSwapStatuses = mutableMapOf<String, SwapStatus>()
     private val inFlightSwapTargetIds = mutableSetOf<String>()
+    private var inFlightInviteAcceptanceIds by mutableStateOf<Set<String>>(emptySet())
     private var hasHydratedInitialChat = false
     private var hasHydratedInitialSwaps = false
     private var pendingOpenThreadId: String? = null
@@ -397,6 +403,7 @@ class SkillCircleStore {
         userConfirmedClassIds.clear()
         userConfirmedClassIds.addAll(confirmedClassIds)
 
+        val uid = currentUserId
         val mapped = rows.map { sc ->
             val resolvedStatus = resolveScheduledClassStatus(sc.status, sc.completedAt)
             if (resolvedStatus == ScheduledClassStatus.COMPLETED || sc.id in creditedClassIds) {
@@ -404,6 +411,23 @@ class SkillCircleStore {
             } else if (resolvedStatus == ScheduledClassStatus.CANCELLED) {
                 cancelledClassIds.add(sc.id)
             }
+            val otherUserId = when {
+                uid != null && sc.userId == uid -> sc.partnerId
+                uid != null && sc.partnerId == uid -> sc.userId
+                else -> sc.partnerId
+            }
+            val otherMentorName = otherUserId?.let { getMentor(it)?.name }
+            val threadTitle = otherUserId?.let { other ->
+                threads.firstOrNull { it.peerId == other || it.creatorId == other || it.mentorId == other }?.title
+            }
+            val displayPartnerName = resolveScheduledClassPartnerName(
+                currentUserId = uid,
+                classUserId = sc.userId,
+                classPartnerId = sc.partnerId,
+                storedPartnerName = sc.partnerName,
+                resolvedOtherUserName = otherMentorName,
+                fallbackThreadTitle = threadTitle
+            )
             ScheduledClass(
                 id = sc.id,
                 monthName = sc.monthName,
@@ -413,9 +437,11 @@ class SkillCircleStore {
                 totalDays = sc.totalDays,
                 gapDays = sc.gapDays,
                 note = sc.note,
-                partnerName = sc.partnerName,
+                partnerName = displayPartnerName,
                 topic = sc.topic,
+                userId = sc.userId,
                 partnerId = sc.partnerId,
+                sourceInviteMessageId = sc.sourceInviteMessageId,
                 status = if (sc.id in creditedClassIds) ScheduledClassStatus.COMPLETED else resolvedStatus,
                 completedAt = sc.completedAt
             )
@@ -620,6 +646,16 @@ class SkillCircleStore {
     private fun friendlyBackendError(err: Throwable): String {
         val msg = (err.message ?: err.toString()).trim()
         return when {
+            msg.contains("cannot accept their own schedule invite", ignoreCase = true) ->
+                "You cannot accept your own schedule invite. Wait for your partner to confirm."
+            msg.contains("Only the invite recipient can accept", ignoreCase = true) ->
+                "Only the invite recipient can accept this schedule invite."
+            msg.contains("Schedule invites require a distinct recipient", ignoreCase = true) ->
+                "Schedule invites can only be sent in a chat with another member."
+            msg.contains("Schedule invites must start as PENDING_TAP", ignoreCase = true) ||
+                msg.contains("Schedule invite acceptance fields are backend controlled", ignoreCase = true) ||
+                msg.contains("accept_schedule_invite", ignoreCase = true) ->
+                "Schedule invite acceptance must be completed by the recipient."
             msg.contains("swap_requests_no_self_request", ignoreCase = true) ||
                 msg.contains("cannot send a swap request to yourself", ignoreCase = true) ->
                 "You cannot send a swap request to yourself."
@@ -670,6 +706,7 @@ class SkillCircleStore {
         knownSwapIds.clear()
         knownSwapStatuses.clear()
         inFlightSwapTargetIds.clear()
+        inFlightInviteAcceptanceIds = emptySet()
         hasHydratedInitialChat = false
         hasHydratedInitialSwaps = false
         pendingOpenThreadId = null
@@ -855,6 +892,9 @@ class SkillCircleStore {
                     val row = supabase.decodeMessageAction(action)
                     if (row != null) {
                         handleRealtimeMessageRow(uid, row)
+                        if (row.scheduleInviteState == ScheduleInviteState.ACCEPTED.name) {
+                            refreshScheduledClasses(uid)
+                        }
                     } else {
                         refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
                     }
@@ -867,6 +907,12 @@ class SkillCircleStore {
                 },
                 onSwapChange = { action ->
                     handleRealtimeSwapAction(uid, action)
+                },
+                onScheduledClassChange = { action ->
+                    val row = supabase.decodeScheduledClassAction(action)
+                    if (row == null || row.userId == uid || row.partnerId == uid) {
+                        refreshScheduledClasses(uid)
+                    }
                 },
                 onSubscribed = {
                     refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
@@ -882,6 +928,7 @@ class SkillCircleStore {
                 if (currentUserId == uid && isLoggedIn) {
                     refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
                     refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
+                    refreshScheduledClasses(uid)
                 }
             }
         }
@@ -1164,6 +1211,53 @@ class SkillCircleStore {
         }
     }
 
+    private fun mapChatMessageRow(uid: String, row: ChatMessageRow): ChatMessage {
+        val senderIsMe = resolveMessageSenderIsMe(
+            currentUserId = uid,
+            messageSenderId = row.senderId,
+            messageUserId = row.userId,
+            legacySenderIsMe = row.senderIsMe,
+            isWelcomeBanner = row.isWelcomeBanner
+        )
+        val proposal = if (
+            !row.scheduleMonthName.isNullOrBlank() &&
+            row.scheduleDayOfMonth != null &&
+            row.scheduleYear != null &&
+            !row.scheduleTimingLabel.isNullOrBlank()
+        ) {
+            ScheduleProposal(
+                monthName = row.scheduleMonthName,
+                dayOfMonth = row.scheduleDayOfMonth,
+                year = row.scheduleYear,
+                timingLabel = row.scheduleTimingLabel,
+                totalDays = row.scheduleTotalDays ?: 1,
+                gapDays = row.scheduleGapDays ?: 0,
+                note = row.scheduleNote.orEmpty(),
+                topic = row.scheduleTopic.orEmpty().ifBlank { "SkillCircle 1-on-1 Session" }
+            )
+        } else {
+            null
+        }
+        return ChatMessage(
+            id = row.id,
+            senderIsMe = senderIsMe,
+            text = row.body,
+            timestamp = row.timestampLabel,
+            isWelcomeBanner = row.isWelcomeBanner,
+            scheduleInviteState = row.scheduleInviteState?.let {
+                runCatching { ScheduleInviteState.valueOf(it) }.getOrNull()
+            },
+            scheduleInviteAcceptedBy = row.scheduleInviteAcceptedBy,
+            scheduleInviteAcceptedAt = row.scheduleInviteAcceptedAt,
+            scheduledClassId = row.scheduledClassId,
+            scheduleProposal = proposal,
+            senderId = row.senderId,
+            recipientId = row.recipientId,
+            senderName = row.senderName,
+            createdAt = row.createdAt
+        )
+    }
+
     private fun handleRealtimeMessageRow(uid: String, row: ChatMessageRow) {
         val existingIdx = threads.indexOfFirst { it.id == row.threadId }
         if (existingIdx < 0) {
@@ -1174,27 +1268,8 @@ class SkillCircleStore {
         val thread = threads[existingIdx]
         val threadCreatorId = thread.creatorId ?: uid
         if (!isChatThreadParticipant(uid, threadCreatorId, thread.peerId)) return
-        val senderIsMe = resolveMessageSenderIsMe(
-            currentUserId = uid,
-            messageSenderId = row.senderId,
-            messageUserId = row.userId,
-            legacySenderIsMe = row.senderIsMe,
-            isWelcomeBanner = row.isWelcomeBanner
-        )
-        val mapped = ChatMessage(
-            id = row.id,
-            senderIsMe = senderIsMe,
-            text = row.body,
-            timestamp = row.timestampLabel,
-            isWelcomeBanner = row.isWelcomeBanner,
-            scheduleInviteState = row.scheduleInviteState?.let {
-                runCatching { ScheduleInviteState.valueOf(it) }.getOrNull()
-            },
-            senderId = row.senderId,
-            recipientId = row.recipientId,
-            senderName = row.senderName,
-            createdAt = row.createdAt
-        )
+        val mapped = mapChatMessageRow(uid, row)
+        val senderIsMe = mapped.senderIsMe
         val isBrandNew = knownMessageIds.add(mapped.id)
         val msgIdx = thread.messages.indexOfFirst { it.id == mapped.id }
         val nextMessages = if (msgIdx >= 0) {
@@ -1300,29 +1375,7 @@ class SkillCircleStore {
                     compareBy<ChatMessageRow> { it.createdAt.orEmpty().ifBlank { "9999" } }
                         .thenBy { it.id }
                 )
-                .map { m ->
-                    val senderIsMe = resolveMessageSenderIsMe(
-                        currentUserId = uid,
-                        messageSenderId = m.senderId,
-                        messageUserId = m.userId,
-                        legacySenderIsMe = m.senderIsMe,
-                        isWelcomeBanner = m.isWelcomeBanner
-                    )
-                    ChatMessage(
-                        id = m.id,
-                        senderIsMe = senderIsMe,
-                        text = m.body,
-                        timestamp = m.timestampLabel,
-                        isWelcomeBanner = m.isWelcomeBanner,
-                        scheduleInviteState = m.scheduleInviteState?.let {
-                            runCatching { ScheduleInviteState.valueOf(it) }.getOrNull()
-                        },
-                        senderId = m.senderId,
-                        recipientId = m.recipientId,
-                        senderName = m.senderName,
-                        createdAt = m.createdAt
-                    )
-                }
+                .map { m -> mapChatMessageRow(uid, m) }
             val remoteIds = remoteMsgs.mapTo(mutableSetOf()) { it.id }
             val optimisticMsgs = previousThreadsById[t.id]?.messages
                 .orEmpty()
@@ -2771,7 +2824,25 @@ class SkillCircleStore {
         }
     }
 
-    fun sendScheduleInviteMessage(threadId: String) {
+    fun isInviteAcceptanceInFlight(messageId: String): Boolean =
+        messageId in inFlightInviteAcceptanceIds
+
+    fun canAcceptScheduleInvite(threadId: String, message: ChatMessage): Boolean {
+        val uid = currentUserId ?: return false
+        val thread = threads.firstOrNull { it.id == threadId } ?: return false
+        return evaluateScheduleInviteAcceptGuard(
+            currentUserId = uid,
+            message = message,
+            threadCreatorId = thread.creatorId ?: uid,
+            threadPeerId = thread.peerId,
+            inFlightMessageIds = inFlightInviteAcceptanceIds
+        ) == ScheduleInviteAcceptGuard.ALLOW
+    }
+
+    fun sendScheduleInviteMessage(
+        threadId: String,
+        scheduleProposal: ScheduleProposal? = null
+    ) {
         val uid = requireSignedInUser() ?: return
         val idx = threads.indexOfFirst { it.id == threadId }
         if (idx < 0) return
@@ -2783,14 +2854,20 @@ class SkillCircleStore {
             return
         }
         val recipientId = resolveChatRecipientId(uid, creatorId, peerId, thread.mentorId)
+        if (recipientId.isNullOrBlank()) {
+            showToast("Schedule invites can only be sent in a chat with another member")
+            return
+        }
         val myDisplayName = userProfile.fullName
         val now = currentTimestampLabel()
         val invite = ChatMessage(
             id = nextRemoteId("invite", uid),
             senderIsMe = true,
-            text = "Let's find a mutually convenient time to schedule our class and make the most of our shared skills!",
+            text = scheduleProposal?.note?.takeIf { it.isNotBlank() }
+                ?: "Let's find a mutually convenient time to schedule our class and make the most of our shared skills!",
             timestamp = now,
             scheduleInviteState = ScheduleInviteState.PENDING_TAP,
+            scheduleProposal = scheduleProposal,
             senderId = uid,
             recipientId = recipientId,
             senderName = myDisplayName
@@ -2818,7 +2895,15 @@ class SkillCircleStore {
                         body = invite.text,
                         timestampLabel = now,
                         isWelcomeBanner = false,
-                        scheduleInviteState = ScheduleInviteState.PENDING_TAP.name
+                        scheduleInviteState = ScheduleInviteState.PENDING_TAP.name,
+                        scheduleMonthName = scheduleProposal?.monthName,
+                        scheduleDayOfMonth = scheduleProposal?.dayOfMonth,
+                        scheduleYear = scheduleProposal?.year,
+                        scheduleTimingLabel = scheduleProposal?.timingLabel,
+                        scheduleTotalDays = scheduleProposal?.totalDays,
+                        scheduleGapDays = scheduleProposal?.gapDays,
+                        scheduleNote = scheduleProposal?.note,
+                        scheduleTopic = scheduleProposal?.topic
                     )
                 )
                 res.onSuccess {
@@ -2854,120 +2939,129 @@ class SkillCircleStore {
         val idx = threads.indexOfFirst { it.id == threadId }
         if (idx < 0) return
         val thread = threads[idx]
+        val invite = thread.messages.firstOrNull { it.id == messageId } ?: return
         val creatorId = thread.creatorId ?: uid
         val peerId = thread.peerId
-        if (!canSendChatMessage(uid, creatorId, peerId, uid)) {
-            showToast("Only thread participants can confirm invites")
+        val guard = evaluateScheduleInviteAcceptGuard(
+            currentUserId = uid,
+            message = invite,
+            threadCreatorId = creatorId,
+            threadPeerId = peerId,
+            inFlightMessageIds = inFlightInviteAcceptanceIds
+        )
+        if (guard != ScheduleInviteAcceptGuard.ALLOW) {
+            scheduleInviteAcceptGuardMessage(guard)?.let { showToast(it) }
             return
         }
-        val recipientId = resolveChatRecipientId(uid, creatorId, peerId, thread.mentorId)
-        val now = currentTimestampLabel()
-        val confirmMsg = ChatMessage(
-            id = nextRemoteId("accept", uid),
-            senderIsMe = true,
-            text = "Let's find a mutually convenient time to schedule our class and make the most of our shared skills!",
-            timestamp = now,
-            scheduleInviteState = ScheduleInviteState.ACCEPTED,
-            senderId = uid,
-            recipientId = recipientId,
-            senderName = userProfile.fullName
-        )
-        knownMessageIds.add(confirmMsg.id)
-        inFlightMessageIds.add(confirmMsg.id)
-        val updatedMessages = thread.messages.map {
-            if (it.id == messageId) it.copy(scheduleInviteState = ScheduleInviteState.ACCEPTED) else it
-        } + confirmMsg
-        val updatedThread = thread.copy(
-            messages = updatedMessages,
-            subtitlePreview = "Class schedule accepted!",
-            timeLabel = now
-        )
-        threads[idx] = updatedThread
+
+        val proposal = invite.scheduleProposal
         val monthNames = listOf(
             "January", "February", "March", "April", "May", "June",
             "July", "August", "September", "October", "November", "December"
         )
-        val newClass = ScheduledClass(
-            id = nextRemoteId("class", uid),
-            monthName = monthNames[draftMonthIndex.coerceIn(0, 11)],
-            dayOfMonth = draftDayOfMonth,
-            year = draftYear,
-            timingLabel = draftSelectedTiming,
-            totalDays = draftTotalDays,
-            gapDays = draftGapDays,
-            note = draftNote,
-            partnerName = thread.title,
-            topic = "SkillCircle 1-on-1 Session",
-            partnerId = recipientId
-        )
-        scheduledClasses.add(0, newClass)
-        val classSyncJob = backendScope.launch {
-            try {
-                supabase.upsertScheduledClass(
-                    ScheduledClassRow(
-                        id = newClass.id,
-                        userId = uid,
-                        partnerId = newClass.partnerId,
-                        monthName = newClass.monthName,
-                        dayOfMonth = newClass.dayOfMonth,
-                        year = newClass.year,
-                        timingLabel = newClass.timingLabel,
-                        totalDays = newClass.totalDays,
-                        gapDays = newClass.gapDays,
-                        note = newClass.note,
-                        partnerName = newClass.partnerName,
-                        topic = newClass.topic
-                    )
-                ).onFailure { reportBackendError("Save scheduled class", it) }
-            } finally {
-                pendingClassSyncJobs.remove(newClass.id)
-            }
-        }
-        pendingClassSyncJobs[newClass.id] = classSyncJob
+        val fallbackMonth = proposal?.monthName ?: monthNames[draftMonthIndex.coerceIn(0, 11)]
+        val fallbackDay = proposal?.dayOfMonth ?: draftDayOfMonth
+        val fallbackYear = proposal?.year ?: draftYear
+        val fallbackTiming = proposal?.timingLabel ?: draftSelectedTiming
+        val fallbackTotalDays = proposal?.totalDays ?: draftTotalDays
+        val fallbackGapDays = proposal?.gapDays ?: draftGapDays
+        val fallbackNote = proposal?.note?.ifBlank { draftNote } ?: draftNote
+        val fallbackTopic = proposal?.topic ?: "SkillCircle 1-on-1 Session"
+        val now = currentTimestampLabel()
+
+        inFlightInviteAcceptanceIds = inFlightInviteAcceptanceIds + messageId
         backendScope.launch {
             try {
                 pendingThreadCreations[thread.id]?.join()
-                supabase.updateMessageScheduleInviteState(messageId, ScheduleInviteState.ACCEPTED.name)
-                    .onFailure { reportBackendError("Invite update", it) }
-                supabase.upsertChatMessage(
-                    ChatMessageRow(
-                        id = confirmMsg.id,
-                        threadId = thread.id,
-                        userId = uid,
-                        senderId = uid,
-                        recipientId = recipientId,
-                        senderName = userProfile.fullName,
-                        senderIsMe = true,
-                        body = confirmMsg.text,
-                        timestampLabel = now,
-                        isWelcomeBanner = false,
-                        scheduleInviteState = ScheduleInviteState.ACCEPTED.name
-                    )
-                ).onSuccess {
-                    supabase.updateChatThreadAfterMessage(
-                        threadId = thread.id,
-                        senderId = uid,
-                        threadCreatorId = creatorId,
-                        threadPeerId = peerId,
-                        preview = "Class schedule accepted!",
-                        timeLabel = now
-                    )
-                }.onFailure { err ->
-                    knownMessageIds.remove(confirmMsg.id)
+                val res = supabase.acceptScheduleInvite(
+                    messageId = messageId,
+                    monthName = fallbackMonth,
+                    dayOfMonth = fallbackDay,
+                    year = fallbackYear,
+                    timingLabel = fallbackTiming,
+                    totalDays = fallbackTotalDays,
+                    gapDays = fallbackGapDays,
+                    note = fallbackNote,
+                    partnerName = userProfile.fullName,
+                    topic = fallbackTopic
+                )
+                res.onSuccess { rpcResult ->
+                    val acceptedActorId = rpcResult.acceptedBy?.takeIf { it.isNotBlank() } ?: uid
+                    val acceptedAt = rpcResult.acceptedAt?.takeIf { it.isNotBlank() }
+                    val classId = rpcResult.scheduledClassId ?: rpcResult.scheduledClass?.id
                     val curIdx = threads.indexOfFirst { t -> t.id == thread.id }
                     if (curIdx >= 0) {
                         val cur = threads[curIdx]
                         threads[curIdx] = cur.copy(
-                            messages = cur.messages.filterNot { m -> m.id == confirmMsg.id }
+                            messages = cur.messages.map { m ->
+                                if (m.id == messageId) {
+                                    m.copy(
+                                        scheduleInviteState = ScheduleInviteState.ACCEPTED,
+                                        scheduleInviteAcceptedBy = acceptedActorId,
+                                        scheduleInviteAcceptedAt = acceptedAt,
+                                        scheduledClassId = classId
+                                    )
+                                } else {
+                                    m
+                                }
+                            },
+                            subtitlePreview = "Class schedule accepted!",
+                            timeLabel = now,
+                            hasUnread = false
                         )
                     }
-                    reportBackendError("Schedule confirmation", err)
+                    rpcResult.scheduledClass?.let { row ->
+                        val resolvedStatus = resolveScheduledClassStatus(row.status, row.completedAt)
+                        val otherUserId = if (row.userId == uid) row.partnerId else row.userId
+                        val otherName = otherUserId?.let { getMentor(it)?.name }
+                        val mappedClass = ScheduledClass(
+                            id = row.id,
+                            monthName = row.monthName,
+                            dayOfMonth = row.dayOfMonth,
+                            year = row.year,
+                            timingLabel = row.timingLabel,
+                            totalDays = row.totalDays,
+                            gapDays = row.gapDays,
+                            note = row.note,
+                            partnerName = resolveScheduledClassPartnerName(
+                                currentUserId = uid,
+                                classUserId = row.userId,
+                                classPartnerId = row.partnerId,
+                                storedPartnerName = row.partnerName,
+                                resolvedOtherUserName = otherName,
+                                fallbackThreadTitle = thread.title
+                            ),
+                            topic = row.topic,
+                            userId = row.userId,
+                            partnerId = row.partnerId,
+                            sourceInviteMessageId = row.sourceInviteMessageId ?: messageId,
+                            status = resolvedStatus,
+                            completedAt = row.completedAt
+                        )
+                        if (isActiveScheduledClass(mappedClass) && mappedClass.id !in completedClassIds && mappedClass.id !in cancelledClassIds) {
+                            val existingClassIdx = scheduledClasses.indexOfFirst { it.id == mappedClass.id }
+                            if (existingClassIdx >= 0) {
+                                scheduledClasses[existingClassIdx] = mappedClass
+                            } else {
+                                scheduledClasses.add(0, mappedClass)
+                            }
+                        }
+                    }
+                    refreshScheduledClasses(uid)
+                    showToast(
+                        if (rpcResult.alreadyAccepted) {
+                            "This schedule invite was already accepted"
+                        } else {
+                            "Class confirmed & added to Time Table!"
+                        }
+                    )
+                }.onFailure { err ->
+                    reportBackendError("Accept schedule invite", err)
                 }
             } finally {
-                inFlightMessageIds.remove(confirmMsg.id)
+                inFlightInviteAcceptanceIds = inFlightInviteAcceptanceIds - messageId
             }
         }
-        showToast("Class confirmed & added to Time Table!")
     }
 
     fun addCustomScheduledClass(
@@ -3038,56 +3132,37 @@ class SkillCircleStore {
             "July", "August", "September", "October", "November", "December"
         )
         val mName = monthNames[draftMonthIndex.coerceIn(0, 11)]
+        val proposal = ScheduleProposal(
+            monthName = mName,
+            dayOfMonth = draftDayOfMonth,
+            year = draftYear,
+            timingLabel = draftSelectedTiming,
+            totalDays = draftTotalDays,
+            gapDays = draftGapDays,
+            note = draftNote,
+            topic = "Scheduled Class • $draftTotalDays days (${draftGapDays}d gap)"
+        )
+        var sentCount = 0
         recipients.forEach { tid ->
             val t = threads.find { it.id == tid }
             val partnerUid = t?.let { thread ->
                 resolveChatRecipientId(uid, thread.creatorId ?: uid, thread.peerId, thread.mentorId)
             }
-            val newClass = ScheduledClass(
-                id = nextRemoteId("sched", uid),
-                monthName = mName,
-                dayOfMonth = draftDayOfMonth,
-                year = draftYear,
-                timingLabel = draftSelectedTiming,
-                totalDays = draftTotalDays,
-                gapDays = draftGapDays,
-                note = draftNote,
-                partnerName = t?.title ?: "SkillCircle Partner",
-                topic = "Scheduled Class • $draftTotalDays days (${draftGapDays}d gap)",
-                partnerId = partnerUid
-            )
-            scheduledClasses.add(0, newClass)
-            val syncJob = backendScope.launch {
-                try {
-                    supabase.upsertScheduledClass(
-                        ScheduledClassRow(
-                            id = newClass.id,
-                            userId = uid,
-                            partnerId = newClass.partnerId,
-                            monthName = newClass.monthName,
-                            dayOfMonth = newClass.dayOfMonth,
-                            year = newClass.year,
-                            timingLabel = newClass.timingLabel,
-                            totalDays = newClass.totalDays,
-                            gapDays = newClass.gapDays,
-                            note = newClass.note,
-                            partnerName = newClass.partnerName,
-                            topic = newClass.topic
-                        )
-                    ).onFailure { reportBackendError("Schedule save", it) }
-                } finally {
-                    pendingClassSyncJobs.remove(newClass.id)
-                }
+            if (!partnerUid.isNullOrBlank()) {
+                sendScheduleInviteMessage(tid, proposal)
+                sentCount++
             }
-            pendingClassSyncJobs[newClass.id] = syncJob
-            sendScheduleInviteMessage(tid)
+        }
+        if (sentCount == 0) {
+            showToast("Schedule invites can only be sent to another SkillCircle member")
+            return
         }
         val hist = HistoryItem(
             id = nextRemoteId("hist", uid),
-            title = "Scheduled Class on $draftDayOfMonth $mName",
-            subtitle = "$draftSelectedTiming • ${recipients.size} recipient(s)",
+            title = "Sent class invite for $draftDayOfMonth $mName",
+            subtitle = "$draftSelectedTiming • $sentCount recipient(s)",
             dateLabel = "Just now",
-            statusLabel = "Scheduled"
+            statusLabel = "Invited"
         )
         historyItems.add(0, hist)
         backendScope.launch {
@@ -3095,7 +3170,7 @@ class SkillCircleStore {
                 HistoryLogRow(hist.id, uid, hist.title, hist.subtitle, hist.dateLabel, hist.statusLabel)
             ).onFailure { reportBackendError("History sync", it) }
         }
-        showToast("Class invite sent to ${recipients.size} recipient(s)!")
+        showToast("Class invite sent to $sentCount recipient(s). Waiting for confirmation.")
         replaceRoot(AppRoute.Home)
         navigate(AppRoute.TimeTable)
     }

@@ -938,8 +938,19 @@ create table if not exists public.chat_messages (
 alter table public.chat_messages add column if not exists sender_id uuid references auth.users(id) on delete set null;
 alter table public.chat_messages add column if not exists recipient_id uuid references auth.users(id) on delete set null;
 alter table public.chat_messages add column if not exists sender_name text not null default '';
+alter table public.chat_messages add column if not exists schedule_invite_accepted_by uuid references auth.users(id) on delete set null;
+alter table public.chat_messages add column if not exists schedule_invite_accepted_at timestamptz;
+alter table public.chat_messages add column if not exists scheduled_class_id text;
+alter table public.chat_messages add column if not exists schedule_month_name text;
+alter table public.chat_messages add column if not exists schedule_day_of_month int;
+alter table public.chat_messages add column if not exists schedule_year int;
+alter table public.chat_messages add column if not exists schedule_timing_label text;
+alter table public.chat_messages add column if not exists schedule_total_days int;
+alter table public.chat_messages add column if not exists schedule_gap_days int;
+alter table public.chat_messages add column if not exists schedule_note text;
+alter table public.chat_messages add column if not exists schedule_topic text;
 
--- Backfill sender_id / recipient_id on existing rows
+-- Backfill sender_id / recipient_id on existing rows and sanitize legacy invite states
 do $$
 begin
     update public.chat_messages
@@ -956,6 +967,75 @@ begin
     where m.thread_id = t.id
       and m.recipient_id is null
       and t.peer_id is not null;
+
+    -- Backfill actor/timestamp on legacy ACCEPTED invites only when a distinct recipient exists
+    update public.chat_messages
+    set
+        schedule_invite_accepted_by = recipient_id,
+        schedule_invite_accepted_at = coalesce(schedule_invite_accepted_at, created_at, now())
+    where schedule_invite_state = 'ACCEPTED'
+      and schedule_invite_accepted_by is null
+      and recipient_id is not null
+      and recipient_id <> coalesce(sender_id, user_id);
+
+    -- Reset any unattributable or self-accepted legacy invite rows back to PENDING_TAP
+    update public.chat_messages
+    set
+        schedule_invite_state = 'PENDING_TAP',
+        schedule_invite_accepted_by = null,
+        schedule_invite_accepted_at = null,
+        scheduled_class_id = null
+    where schedule_invite_state = 'ACCEPTED'
+      and (
+          schedule_invite_accepted_by is null
+          or schedule_invite_accepted_at is null
+          or schedule_invite_accepted_by = coalesce(sender_id, user_id)
+      );
+
+    -- Clear stray acceptance metadata on non-accepted rows
+    update public.chat_messages
+    set
+        schedule_invite_accepted_by = null,
+        schedule_invite_accepted_at = null,
+        scheduled_class_id = null
+    where coalesce(schedule_invite_state, '') <> 'ACCEPTED'
+      and (
+          schedule_invite_accepted_by is not null
+          or schedule_invite_accepted_at is not null
+          or scheduled_class_id is not null
+      );
+
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'chat_messages_schedule_invite_state_check'
+          and conrelid = 'public.chat_messages'::regclass
+    ) then
+        alter table public.chat_messages
+            add constraint chat_messages_schedule_invite_state_check
+            check (schedule_invite_state is null or schedule_invite_state in ('PENDING_TAP', 'ACCEPTED'));
+    end if;
+
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'chat_messages_schedule_invite_accept_consistency'
+          and conrelid = 'public.chat_messages'::regclass
+    ) then
+        alter table public.chat_messages
+            add constraint chat_messages_schedule_invite_accept_consistency
+            check (
+                (
+                    schedule_invite_state = 'ACCEPTED'
+                    and schedule_invite_accepted_by is not null
+                    and schedule_invite_accepted_at is not null
+                    and schedule_invite_accepted_by <> coalesce(sender_id, user_id)
+                )
+                or (
+                    coalesce(schedule_invite_state, '') <> 'ACCEPTED'
+                    and schedule_invite_accepted_by is null
+                    and schedule_invite_accepted_at is null
+                )
+            );
+    end if;
 end $$;
 
 create or replace function public.enforce_chat_message_invariants()
@@ -1001,24 +1081,26 @@ begin
             end if;
             new.recipient_id := null;
         end if;
+
+        if current_user in ('anon', 'authenticated') then
+            if new.schedule_invite_state is not null and new.schedule_invite_state <> 'PENDING_TAP' then
+                raise exception 'Schedule invites must start as PENDING_TAP';
+            end if;
+            if new.schedule_invite_accepted_by is not null
+               or new.schedule_invite_accepted_at is not null
+               or new.scheduled_class_id is not null then
+                raise exception 'Schedule invite acceptance fields are backend controlled';
+            end if;
+            if new.schedule_invite_state = 'PENDING_TAP' and new.recipient_id is null then
+                raise exception 'Schedule invites require a distinct recipient';
+            end if;
+        end if;
         return new;
     end if;
 
-    -- On UPDATE, authenticated callers may only update schedule_invite_state
-    if (select auth.uid()) is not null then
-        if new.id is distinct from old.id
-           or new.thread_id is distinct from old.thread_id
-           or new.user_id is distinct from old.user_id
-           or new.sender_id is distinct from old.sender_id
-           or new.recipient_id is distinct from old.recipient_id
-           or new.sender_name is distinct from old.sender_name
-           or new.sender_is_me is distinct from old.sender_is_me
-           or new.body is distinct from old.body
-           or new.timestamp_label is distinct from old.timestamp_label
-           or new.is_welcome_banner is distinct from old.is_welcome_banner
-           or new.created_at is distinct from old.created_at then
-            raise exception 'Only schedule_invite_state can be updated';
-        end if;
+    -- On UPDATE, direct client updates are blocked; invite acceptance must go through accept_schedule_invite()
+    if current_user in ('anon', 'authenticated') then
+        raise exception 'Chat messages and schedule invite acceptance can only be updated via accept_schedule_invite';
     end if;
     return new;
 end;
@@ -1059,6 +1141,15 @@ create policy "Participants can insert chat messages"
     with check (
         (select auth.uid()) = user_id
         and (sender_id is null or (select auth.uid()) = sender_id)
+        and (
+            schedule_invite_state is null
+            or (
+                schedule_invite_state = 'PENDING_TAP'
+                and schedule_invite_accepted_by is null
+                and schedule_invite_accepted_at is null
+                and scheduled_class_id is null
+            )
+        )
         and exists (
             select 1 from public.chat_threads t
             where t.id = thread_id
@@ -1067,23 +1158,7 @@ create policy "Participants can insert chat messages"
     );
 
 drop policy if exists "Participants can update chat messages" on public.chat_messages;
-create policy "Participants can update chat messages"
-    on public.chat_messages for update
-    to authenticated
-    using (
-        exists (
-            select 1 from public.chat_threads t
-            where t.id = thread_id
-              and ((select auth.uid()) = t.user_id or (select auth.uid()) = t.peer_id)
-        )
-    )
-    with check (
-        exists (
-            select 1 from public.chat_threads t
-            where t.id = thread_id
-              and ((select auth.uid()) = t.user_id or (select auth.uid()) = t.peer_id)
-        )
-    );
+revoke update on table public.chat_messages from public, anon, authenticated;
 
 drop policy if exists "Participants can delete chat messages" on public.chat_messages;
 create policy "Participants can delete chat messages"
@@ -1091,6 +1166,7 @@ create policy "Participants can delete chat messages"
     to authenticated
     using (
         ((select auth.uid()) = user_id or (select auth.uid()) = sender_id)
+        and coalesce(schedule_invite_state, '') <> 'ACCEPTED'
         and exists (
             select 1 from public.chat_threads t
             where t.id = thread_id
@@ -1140,6 +1216,7 @@ create table if not exists public.scheduled_classes (
 alter table public.scheduled_classes add column if not exists partner_id uuid references auth.users(id) on delete set null;
 alter table public.scheduled_classes add column if not exists status text not null default 'scheduled';
 alter table public.scheduled_classes add column if not exists completed_at timestamptz;
+alter table public.scheduled_classes add column if not exists source_invite_message_id text references public.chat_messages(id) on delete set null;
 
 -- Backfill status and completed_at consistency for existing rows before adding constraints
 update public.scheduled_classes
@@ -1233,6 +1310,249 @@ create index if not exists idx_scheduled_classes_user_id on public.scheduled_cla
 create index if not exists idx_scheduled_classes_partner_id on public.scheduled_classes (partner_id);
 create index if not exists idx_scheduled_classes_user_status on public.scheduled_classes (user_id, status);
 create index if not exists idx_scheduled_classes_partner_status on public.scheduled_classes (partner_id, status);
+create unique index if not exists idx_scheduled_classes_unique_source_invite
+    on public.scheduled_classes (source_invite_message_id)
+    where source_invite_message_id is not null;
+
+-- Trusted RPC: Accept a schedule invite strictly as the real recipient.
+-- Updates the shared invite message with actor ID & timestamp and atomically
+-- creates a single shared scheduled_classes row visible to both participants.
+create or replace function public.accept_schedule_invite(
+    p_message_id text,
+    p_month_name text default null,
+    p_day_of_month int default null,
+    p_year int default null,
+    p_timing_label text default null,
+    p_total_days int default null,
+    p_gap_days int default null,
+    p_note text default null,
+    p_partner_name text default null,
+    p_topic text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_msg_id text := btrim(coalesce(p_message_id, ''));
+    v_msg public.chat_messages%rowtype;
+    v_thread public.chat_threads%rowtype;
+    v_class public.scheduled_classes%rowtype;
+    v_sender_id uuid;
+    v_expected_recipient uuid;
+    v_accepted_at timestamptz;
+    v_class_id text;
+    v_month_name text;
+    v_day int;
+    v_year int;
+    v_timing text;
+    v_total_days int;
+    v_gap_days int;
+    v_note text;
+    v_topic text;
+    v_partner_name text;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_msg_id = '' then
+        raise exception 'Invite message ID is required';
+    end if;
+
+    select *
+      into v_msg
+    from public.chat_messages
+    where id = v_clean_msg_id
+    for update;
+
+    if not found then
+        raise exception 'Schedule invite not found';
+    end if;
+
+    select *
+      into v_thread
+    from public.chat_threads
+    where id = v_msg.thread_id;
+
+    if not found then
+        raise exception 'Chat thread not found';
+    end if;
+
+    if v_uid is distinct from v_thread.user_id and v_uid is distinct from v_thread.peer_id then
+        raise exception 'Only thread participants can access this schedule invite';
+    end if;
+
+    if v_msg.schedule_invite_state is null then
+        raise exception 'Message is not a schedule invite';
+    end if;
+
+    v_sender_id := coalesce(v_msg.sender_id, v_msg.user_id);
+    if v_sender_id = v_uid then
+        raise exception 'Invite sender cannot accept their own schedule invite';
+    end if;
+
+    if v_thread.peer_id is null then
+        raise exception 'Schedule invite requires a distinct recipient';
+    end if;
+
+    v_expected_recipient := case
+        when v_sender_id = v_thread.user_id then v_thread.peer_id
+        when v_sender_id = v_thread.peer_id then v_thread.user_id
+        else null
+    end;
+
+    if v_expected_recipient is null or v_uid is distinct from v_expected_recipient then
+        raise exception 'Only the invite recipient can accept this schedule invite';
+    end if;
+
+    if v_msg.recipient_id is not null and v_msg.recipient_id is distinct from v_uid then
+        raise exception 'Only the invite recipient can accept this schedule invite';
+    end if;
+
+    if v_msg.schedule_invite_state = 'ACCEPTED' then
+        select *
+          into v_class
+        from public.scheduled_classes sc
+        where sc.id = coalesce(v_msg.scheduled_class_id, 'sched_inv_' || v_msg.id)
+           or sc.source_invite_message_id = v_msg.id
+        limit 1;
+
+        return jsonb_build_object(
+            'accepted', true,
+            'already_accepted', true,
+            'message_id', v_msg.id,
+            'thread_id', v_msg.thread_id,
+            'schedule_invite_state', 'ACCEPTED',
+            'accepted_by', v_msg.schedule_invite_accepted_by,
+            'accepted_at', v_msg.schedule_invite_accepted_at,
+            'scheduled_class_id', coalesce(v_class.id, v_msg.scheduled_class_id),
+            'scheduled_class', case when v_class.id is not null then to_jsonb(v_class) else null end
+        );
+    end if;
+
+    if v_msg.schedule_invite_state <> 'PENDING_TAP' then
+        raise exception 'Schedule invite is no longer pending';
+    end if;
+
+    v_accepted_at := now();
+    v_class_id := coalesce(nullif(btrim(v_msg.scheduled_class_id), ''), 'sched_inv_' || v_msg.id);
+    v_month_name := coalesce(
+        nullif(btrim(v_msg.schedule_month_name), ''),
+        nullif(btrim(p_month_name), ''),
+        to_char(v_accepted_at at time zone 'UTC', 'FMMonth')
+    );
+    v_day := greatest(1, least(31, coalesce(
+        v_msg.schedule_day_of_month,
+        p_day_of_month,
+        extract(day from v_accepted_at at time zone 'UTC')::int
+    )));
+    v_year := greatest(2020, least(2100, coalesce(
+        v_msg.schedule_year,
+        p_year,
+        extract(year from v_accepted_at at time zone 'UTC')::int
+    )));
+    v_timing := left(coalesce(
+        nullif(btrim(v_msg.schedule_timing_label), ''),
+        nullif(btrim(p_timing_label), ''),
+        '4:00 - 6:00 pm'
+    ), 100);
+    v_total_days := greatest(1, least(365, coalesce(v_msg.schedule_total_days, p_total_days, 1)));
+    v_gap_days := greatest(0, least(30, coalesce(v_msg.schedule_gap_days, p_gap_days, 0)));
+    v_note := left(coalesce(
+        nullif(btrim(v_msg.schedule_note), ''),
+        nullif(btrim(p_note), ''),
+        ''
+    ), 500);
+    v_topic := left(coalesce(
+        nullif(btrim(v_msg.schedule_topic), ''),
+        nullif(btrim(p_topic), ''),
+        'SkillCircle 1-on-1 Session'
+    ), 140);
+    v_partner_name := left(coalesce(
+        nullif(btrim(case when v_sender_id = v_thread.user_id then v_thread.peer_name else v_thread.creator_name end), ''),
+        nullif(btrim(p_partner_name), ''),
+        nullif(btrim(v_thread.title), ''),
+        'SkillCircle Partner'
+    ), 140);
+
+    insert into public.scheduled_classes (
+        id,
+        user_id,
+        partner_id,
+        month_name,
+        day_of_month,
+        year,
+        timing_label,
+        total_days,
+        gap_days,
+        note,
+        partner_name,
+        topic,
+        status,
+        completed_at,
+        source_invite_message_id
+    )
+    values (
+        v_class_id,
+        v_sender_id,
+        v_uid,
+        v_month_name,
+        v_day,
+        v_year,
+        v_timing,
+        v_total_days,
+        v_gap_days,
+        v_note,
+        v_partner_name,
+        v_topic,
+        'scheduled',
+        null,
+        v_msg.id
+    )
+    on conflict do nothing;
+
+    select *
+      into v_class
+    from public.scheduled_classes sc
+    where sc.id = v_class_id
+       or sc.source_invite_message_id = v_msg.id
+    limit 1;
+
+    update public.chat_messages
+    set
+        schedule_invite_state = 'ACCEPTED',
+        schedule_invite_accepted_by = v_uid,
+        schedule_invite_accepted_at = v_accepted_at,
+        scheduled_class_id = v_class.id
+    where id = v_msg.id;
+
+    update public.chat_threads
+    set
+        subtitle_preview = 'Class schedule accepted!',
+        time_label = to_char(v_accepted_at at time zone 'UTC', 'HH24:MI'),
+        user_unread = case when v_uid = v_thread.user_id then false else true end,
+        peer_unread = case when v_uid = v_thread.peer_id then false else true end,
+        has_unread = true
+    where id = v_thread.id;
+
+    return jsonb_build_object(
+        'accepted', true,
+        'already_accepted', false,
+        'message_id', v_msg.id,
+        'thread_id', v_msg.thread_id,
+        'schedule_invite_state', 'ACCEPTED',
+        'accepted_by', v_uid,
+        'accepted_at', v_accepted_at,
+        'scheduled_class_id', v_class.id,
+        'scheduled_class', to_jsonb(v_class)
+    );
+end;
+$$;
+
+revoke execute on function public.accept_schedule_invite(text, text, int, int, text, int, int, text, text, text) from public, anon;
+grant execute on function public.accept_schedule_invite(text, text, int, int, text, int, int, text, text, text) to authenticated;
 
 alter table public.scheduled_classes enable row level security;
 
@@ -2396,6 +2716,7 @@ create policy "Users can update own avatars"
 alter table public.chat_threads replica identity full;
 alter table public.chat_messages replica identity full;
 alter table public.swap_requests replica identity full;
+alter table public.scheduled_classes replica identity full;
 
 do $$
 begin
@@ -2412,6 +2733,12 @@ end $$;
 do $$
 begin
     alter publication supabase_realtime add table public.swap_requests;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+    alter publication supabase_realtime add table public.scheduled_classes;
 exception when duplicate_object then null;
 end $$;
 

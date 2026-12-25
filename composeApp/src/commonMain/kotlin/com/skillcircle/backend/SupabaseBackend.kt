@@ -948,28 +948,85 @@ class SupabaseBackend {
         }.getOrThrow()
     }
 
-    suspend fun updateMessageScheduleInviteState(messageId: String, state: String): Result<Unit> = runCatching {
+    suspend fun acceptScheduleInvite(
+        messageId: String,
+        monthName: String? = null,
+        dayOfMonth: Int? = null,
+        year: Int? = null,
+        timingLabel: String? = null,
+        totalDays: Int? = null,
+        gapDays: Int? = null,
+        note: String? = null,
+        partnerName: String? = null,
+        topic: String? = null
+    ): Result<AcceptScheduleInviteRpcResult> = runCatching {
         val c = ensureClient()
-        c.postgrest["chat_messages"].update({
-            set("schedule_invite_state", state)
-        }) {
-            filter { eq("id", messageId) }
-        }
+        c.postgrest.rpc(
+            "accept_schedule_invite",
+            buildJsonObject {
+                put("p_message_id", messageId.trim())
+                monthName?.takeIf { it.isNotBlank() }?.let { put("p_month_name", it.trim()) }
+                dayOfMonth?.let { put("p_day_of_month", it) }
+                year?.let { put("p_year", it) }
+                timingLabel?.takeIf { it.isNotBlank() }?.let { put("p_timing_label", it.trim()) }
+                totalDays?.let { put("p_total_days", it) }
+                gapDays?.let { put("p_gap_days", it) }
+                note?.takeIf { it.isNotBlank() }?.let { put("p_note", it.trim()) }
+                partnerName?.takeIf { it.isNotBlank() }?.let { put("p_partner_name", it.trim()) }
+                topic?.takeIf { it.isNotBlank() }?.let { put("p_topic", it.trim()) }
+            }
+        ).decodeAs<AcceptScheduleInviteRpcResult>()
     }
 
     suspend fun upsertChatMessage(row: ChatMessageRow): Result<Unit> = runCatching {
         val c = ensureClient()
         val fullJson = backendJson.encodeToJsonElement(ChatMessageRow.serializer(), row).jsonObject
-        val payload = encodeWithoutNulls(fullJson)
+        val payload = encodeWithoutNulls(
+            fullJson,
+            dropKeys = setOf("schedule_invite_accepted_by", "schedule_invite_accepted_at", "scheduled_class_id")
+        )
         runCatching {
-            c.postgrest["chat_messages"].upsert(payload)
+            c.postgrest["chat_messages"].upsert(payload) {
+                onConflict = "id"
+                ignoreDuplicates = true
+            }
         }.recoverCatching { err ->
             if (isMissingColumnError(err)) {
-                val legacyPayload = encodeWithoutNulls(
+                val noScheduleMetaPayload = encodeWithoutNulls(
                     fullJson,
-                    dropKeys = setOf("sender_id", "recipient_id", "sender_name")
+                    dropKeys = setOf(
+                        "schedule_invite_accepted_by",
+                        "schedule_invite_accepted_at",
+                        "scheduled_class_id",
+                        "schedule_month_name",
+                        "schedule_day_of_month",
+                        "schedule_year",
+                        "schedule_timing_label",
+                        "schedule_total_days",
+                        "schedule_gap_days",
+                        "schedule_note",
+                        "schedule_topic"
+                    )
                 )
-                c.postgrest["chat_messages"].upsert(legacyPayload)
+                runCatching {
+                    c.postgrest["chat_messages"].upsert(noScheduleMetaPayload) {
+                        onConflict = "id"
+                        ignoreDuplicates = true
+                    }
+                }.recoverCatching { legacyErr ->
+                    if (isMissingColumnError(legacyErr)) {
+                        val legacyPayload = encodeWithoutNulls(
+                            noScheduleMetaPayload,
+                            dropKeys = setOf("sender_id", "recipient_id", "sender_name")
+                        )
+                        c.postgrest["chat_messages"].upsert(legacyPayload) {
+                            onConflict = "id"
+                            ignoreDuplicates = true
+                        }
+                    } else {
+                        throw legacyErr
+                    }
+                }.getOrThrow()
             } else {
                 throw err
             }
@@ -992,6 +1049,16 @@ class SupabaseBackend {
         }.getOrNull()
         is PostgresAction.Update -> runCatching {
             backendJson.decodeFromJsonElement(ChatThreadRow.serializer(), action.record)
+        }.getOrNull()
+        else -> null
+    }
+
+    fun decodeScheduledClassAction(action: PostgresAction): ScheduledClassRow? = when (action) {
+        is PostgresAction.Insert -> runCatching {
+            backendJson.decodeFromJsonElement(ScheduledClassRow.serializer(), action.record)
+        }.getOrNull()
+        is PostgresAction.Update -> runCatching {
+            backendJson.decodeFromJsonElement(ScheduledClassRow.serializer(), action.record)
         }.getOrNull()
         else -> null
     }
@@ -1022,7 +1089,7 @@ class SupabaseBackend {
         val c = ensureClient()
         val normalized = row.copy(status = "scheduled")
         val fullJson = backendJson.encodeToJsonElement(ScheduledClassRow.serializer(), normalized).jsonObject
-        val payload = encodeWithoutNulls(fullJson, dropKeys = setOf("completed_at"))
+        val payload = encodeWithoutNulls(fullJson, dropKeys = setOf("completed_at", "source_invite_message_id"))
         runCatching {
             c.postgrest["scheduled_classes"].upsert(payload) {
                 onConflict = "id"
@@ -1032,7 +1099,7 @@ class SupabaseBackend {
             if (isMissingColumnError(err)) {
                 val noStatusPayload = encodeWithoutNulls(
                     fullJson,
-                    dropKeys = setOf("status", "completed_at")
+                    dropKeys = setOf("status", "completed_at", "source_invite_message_id")
                 )
                 runCatching {
                     c.postgrest["scheduled_classes"].upsert(noStatusPayload) {
@@ -1043,7 +1110,7 @@ class SupabaseBackend {
                     if (isMissingColumnError(legacyErr)) {
                         val legacyPayload = encodeWithoutNulls(
                             fullJson,
-                            dropKeys = setOf("partner_id", "status", "completed_at")
+                            dropKeys = setOf("partner_id", "status", "completed_at", "source_invite_message_id")
                         )
                         c.postgrest["scheduled_classes"].upsert(legacyPayload) {
                             onConflict = "id"
@@ -1170,6 +1237,7 @@ class SupabaseBackend {
         onMessageChange: suspend (PostgresAction) -> Unit,
         onThreadChange: suspend (PostgresAction) -> Unit,
         onSwapChange: suspend (PostgresAction) -> Unit = {},
+        onScheduledClassChange: suspend (PostgresAction) -> Unit = {},
         onSubscribed: suspend () -> Unit = {}
     ) {
         var backoffMs = 2_000L
@@ -1195,6 +1263,9 @@ class SupabaseBackend {
                 val swapFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
                     table = "swap_requests"
                 }
+                val classFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                    table = "scheduled_classes"
+                }
                 coroutineScope {
                     val msgJob = launch {
                         messageFlow.collect { action ->
@@ -1211,10 +1282,15 @@ class SupabaseBackend {
                             runCatching { onSwapChange(action) }
                         }
                     }
+                    val classJob = launch {
+                        classFlow.collect { action ->
+                            runCatching { onScheduledClassChange(action) }
+                        }
+                    }
                     channel.subscribe(blockUntilSubscribed = true)
                     backoffMs = 2_000L
                     runCatching { onSubscribed() }
-                    joinAll(msgJob, threadJob, swapJob)
+                    joinAll(msgJob, threadJob, swapJob, classJob)
                 }
             } catch (err: Throwable) {
                 if (err is CancellationException) throw err

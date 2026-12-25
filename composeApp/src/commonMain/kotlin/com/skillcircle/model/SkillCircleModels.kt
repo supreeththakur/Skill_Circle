@@ -252,6 +252,17 @@ data class SwapEntry(
     }
 }
 
+data class ScheduleProposal(
+    val monthName: String,
+    val dayOfMonth: Int,
+    val year: Int,
+    val timingLabel: String,
+    val totalDays: Int = 1,
+    val gapDays: Int = 0,
+    val note: String = "",
+    val topic: String = "SkillCircle 1-on-1 Session"
+)
+
 data class ChatMessage(
     val id: String,
     val senderIsMe: Boolean,
@@ -260,6 +271,10 @@ data class ChatMessage(
     val isWelcomeBanner: Boolean = false,
     val isTypingIndicator: Boolean = false,
     val scheduleInviteState: ScheduleInviteState? = null,
+    val scheduleInviteAcceptedBy: String? = null,
+    val scheduleInviteAcceptedAt: String? = null,
+    val scheduledClassId: String? = null,
+    val scheduleProposal: ScheduleProposal? = null,
     val senderId: String? = null,
     val recipientId: String? = null,
     val senderName: String = "",
@@ -314,7 +329,9 @@ data class ScheduledClass(
     val note: String,
     val partnerName: String,
     val topic: String,
+    val userId: String? = null,
     val partnerId: String? = null,
+    val sourceInviteMessageId: String? = null,
     val status: ScheduledClassStatus = ScheduledClassStatus.SCHEDULED,
     val completedAt: String? = null
 )
@@ -597,6 +614,147 @@ fun resolveChatRecipientId(
         }
     }
     return fallbackMentorId?.takeIf { isUuid(it) && it != senderId }
+}
+
+enum class ScheduleInviteAcceptGuard {
+    ALLOW,
+    NOT_AN_INVITE,
+    IN_FLIGHT,
+    ALREADY_ACCEPTED,
+    SELF_ACCEPT,
+    NOT_RECIPIENT
+}
+
+fun isScheduleInviteSender(
+    currentUserId: String,
+    message: ChatMessage
+): Boolean {
+    val sender = message.senderId?.trim()?.takeIf { it.isNotEmpty() }
+    return if (sender != null) {
+        sender.equals(currentUserId.trim(), ignoreCase = true)
+    } else {
+        message.senderIsMe
+    }
+}
+
+fun evaluateScheduleInviteAcceptGuard(
+    currentUserId: String,
+    message: ChatMessage,
+    threadCreatorId: String,
+    threadPeerId: String?,
+    inFlightMessageIds: Set<String> = emptySet()
+): ScheduleInviteAcceptGuard {
+    val uid = currentUserId.trim()
+    if (message.scheduleInviteState == null) return ScheduleInviteAcceptGuard.NOT_AN_INVITE
+    if (message.id in inFlightMessageIds) return ScheduleInviteAcceptGuard.IN_FLIGHT
+    if (message.scheduleInviteState == ScheduleInviteState.ACCEPTED ||
+        !message.scheduleInviteAcceptedBy.isNullOrBlank() ||
+        !message.scheduleInviteAcceptedAt.isNullOrBlank()
+    ) {
+        return ScheduleInviteAcceptGuard.ALREADY_ACCEPTED
+    }
+    if (uid.isEmpty() || !isChatThreadParticipant(uid, threadCreatorId, threadPeerId)) {
+        return ScheduleInviteAcceptGuard.NOT_RECIPIENT
+    }
+    if (isScheduleInviteSender(uid, message)) {
+        return ScheduleInviteAcceptGuard.SELF_ACCEPT
+    }
+    val senderId = message.senderId?.trim()?.takeIf { it.isNotEmpty() }
+    val explicitRecipient = message.recipientId?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedRecipient = explicitRecipient ?: senderId?.let {
+        resolveChatRecipientId(
+            senderId = it,
+            threadUserId = threadCreatorId,
+            threadPeerId = threadPeerId
+        )
+    }
+    if (resolvedRecipient.isNullOrBlank() || !resolvedRecipient.equals(uid, ignoreCase = true)) {
+        return ScheduleInviteAcceptGuard.NOT_RECIPIENT
+    }
+    if (senderId != null && !threadPeerId.isNullOrBlank()) {
+        val threadExpectedRecipient = resolveChatRecipientId(
+            senderId = senderId,
+            threadUserId = threadCreatorId,
+            threadPeerId = threadPeerId
+        )
+        if (threadExpectedRecipient.isNullOrBlank() || !threadExpectedRecipient.equals(uid, ignoreCase = true)) {
+            return ScheduleInviteAcceptGuard.NOT_RECIPIENT
+        }
+    }
+    return ScheduleInviteAcceptGuard.ALLOW
+}
+
+fun canAcceptScheduleInvite(
+    currentUserId: String,
+    message: ChatMessage,
+    threadCreatorId: String,
+    threadPeerId: String?,
+    inFlightMessageIds: Set<String> = emptySet()
+): Boolean =
+    evaluateScheduleInviteAcceptGuard(
+        currentUserId = currentUserId,
+        message = message,
+        threadCreatorId = threadCreatorId,
+        threadPeerId = threadPeerId,
+        inFlightMessageIds = inFlightMessageIds
+    ) == ScheduleInviteAcceptGuard.ALLOW
+
+fun scheduleInviteAcceptGuardMessage(guard: ScheduleInviteAcceptGuard): String? = when (guard) {
+    ScheduleInviteAcceptGuard.ALLOW -> null
+    ScheduleInviteAcceptGuard.NOT_AN_INVITE -> "This message is not a schedule invite"
+    ScheduleInviteAcceptGuard.IN_FLIGHT -> "Accepting schedule invite..."
+    ScheduleInviteAcceptGuard.ALREADY_ACCEPTED -> "This schedule invite has already been accepted"
+    ScheduleInviteAcceptGuard.SELF_ACCEPT -> "You cannot accept your own schedule invite. Wait for your partner to confirm."
+    ScheduleInviteAcceptGuard.NOT_RECIPIENT -> "Only the invite recipient can accept this schedule invite"
+}
+
+fun formatScheduleProposalSummary(proposal: ScheduleProposal?): String? {
+    if (proposal == null) return null
+    val date = "${proposal.dayOfMonth} ${proposal.monthName} ${proposal.year}".trim()
+    return listOf(date, proposal.timingLabel.trim())
+        .filter { it.isNotEmpty() }
+        .joinToString(" · ")
+        .ifBlank { null }
+}
+
+fun resolveScheduleInviteAcceptanceLabel(
+    currentUserId: String,
+    message: ChatMessage,
+    partnerName: String
+): String {
+    val actorId = message.scheduleInviteAcceptedBy?.trim().orEmpty()
+    val actorLabel = when {
+        actorId.isNotEmpty() && actorId.equals(currentUserId.trim(), ignoreCase = true) -> "Accepted by you"
+        actorId.isNotEmpty() -> "Accepted by ${partnerName.ifBlank { "partner" }}"
+        else -> "Accepted"
+    }
+    val timeLabel = message.scheduleInviteAcceptedAt
+        ?.substringAfter('T', "")
+        ?.take(5)
+        ?.takeIf { it.length == 5 }
+        ?: message.timestamp.takeIf { it.isNotBlank() }
+    return if (timeLabel != null) "$actorLabel · $timeLabel" else actorLabel
+}
+
+fun resolveScheduledClassPartnerName(
+    currentUserId: String?,
+    classUserId: String?,
+    classPartnerId: String?,
+    storedPartnerName: String,
+    resolvedOtherUserName: String? = null,
+    fallbackThreadTitle: String? = null
+): String {
+    if (!resolvedOtherUserName.isNullOrBlank()) return resolvedOtherUserName
+    val uid = currentUserId?.trim().orEmpty()
+    if (uid.isNotEmpty() &&
+        !classUserId.isNullOrBlank() &&
+        !classPartnerId.isNullOrBlank() &&
+        classPartnerId.equals(uid, ignoreCase = true) &&
+        !classUserId.equals(uid, ignoreCase = true)
+    ) {
+        return fallbackThreadTitle?.takeIf { it.isNotBlank() } ?: "SkillCircle Partner"
+    }
+    return storedPartnerName.ifBlank { fallbackThreadTitle.orEmpty().ifBlank { "SkillCircle Partner" } }
 }
 
 fun resolveSwapIsSentByMe(

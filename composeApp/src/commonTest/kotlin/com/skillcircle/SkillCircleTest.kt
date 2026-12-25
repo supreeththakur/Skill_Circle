@@ -1,5 +1,6 @@
 package com.skillcircle
 
+import com.skillcircle.backend.AcceptScheduleInviteRpcResult
 import com.skillcircle.backend.AdminRoleRpcResult
 import com.skillcircle.backend.AppStorageSessionManager
 import com.skillcircle.backend.CancelClassRpcResult
@@ -23,9 +24,13 @@ import com.skillcircle.backend.WorkshopRegistrationRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ClassCompletionGuard
 import com.skillcircle.model.CreditEntryType
 import com.skillcircle.model.CreditLedgerEntry
+import com.skillcircle.model.ScheduleInviteAcceptGuard
+import com.skillcircle.model.ScheduleInviteState
+import com.skillcircle.model.ScheduleProposal
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
 import com.skillcircle.model.SessionVerificationResult
@@ -38,15 +43,18 @@ import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
 import com.skillcircle.model.canAcceptOrDeclineSwap
+import com.skillcircle.model.canAcceptScheduleInvite
 import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.classCompletionIdempotencyKey
 import com.skillcircle.model.evaluateClassCompletionGuard
+import com.skillcircle.model.evaluateScheduleInviteAcceptGuard
 import com.skillcircle.model.evaluateSwapRequestGuard
 import com.skillcircle.model.extractCreditedClassIds
 import com.skillcircle.model.extractRolesForUser
 import com.skillcircle.model.filterActiveScheduledClasses
+import com.skillcircle.model.formatScheduleProposalSummary
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
 import com.skillcircle.model.isAuthRejectionMessage
@@ -55,6 +63,7 @@ import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isRestrictedCreditHistoryStatus
+import com.skillcircle.model.isScheduleInviteSender
 import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
@@ -66,6 +75,8 @@ import com.skillcircle.model.resolveChatRecipientId
 import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.model.resolveMessageSenderIsMe
 import com.skillcircle.model.resolvePostSplashRoute
+import com.skillcircle.model.resolveScheduleInviteAcceptanceLabel
+import com.skillcircle.model.resolveScheduledClassPartnerName
 import com.skillcircle.model.resolveScheduledClassStatus
 import com.skillcircle.model.resolveSessionRestoreDecision
 import com.skillcircle.model.resolveSwapIsSentByMe
@@ -75,6 +86,7 @@ import com.skillcircle.model.resolveThreadDisplayTitle
 import com.skillcircle.model.resolveThreadPartnerId
 import com.skillcircle.model.resolveThreadUnreadForUser
 import com.skillcircle.model.sanitizePublicCopy
+import com.skillcircle.model.scheduleInviteAcceptGuardMessage
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.shouldNotifyIncomingSwap
 import com.skillcircle.model.shouldNotifySwapStatusUpdate
@@ -1442,5 +1454,218 @@ class SkillCircleTest {
             assertTrue(selfByRecipient.isFailure, "Self swap via recipientId must fail")
             assertTrue(selfByRecipient.exceptionOrNull() is IllegalArgumentException)
         }
+    }
+
+    @Test
+    fun scheduleInviteAcceptanceGuardsAndSharedRowSerialization() {
+        val alice = "11111111-1111-4111-8111-111111111111"
+        val bob = "22222222-2222-4222-8222-222222222222"
+        val charlie = "33333333-3333-4333-8333-333333333333"
+
+        val pendingInvite = ChatMessage(
+            id = "invite_alice_1",
+            senderIsMe = true,
+            text = "Let's schedule our guitar class",
+            timestamp = "12:05",
+            scheduleInviteState = ScheduleInviteState.PENDING_TAP,
+            scheduleProposal = ScheduleProposal(
+                monthName = "July",
+                dayOfMonth = 31,
+                year = 2026,
+                timingLabel = "4:00 - 6:00 pm",
+                totalDays = 10,
+                gapDays = 2,
+                note = "Bring acoustic guitar",
+                topic = "Guitar basics"
+            ),
+            senderId = alice,
+            recipientId = bob,
+            senderName = "Alice"
+        )
+
+        // Sender cannot accept own invite
+        assertTrue(isScheduleInviteSender(alice, pendingInvite))
+        assertFalse(isScheduleInviteSender(bob, pendingInvite))
+        assertEquals(
+            ScheduleInviteAcceptGuard.SELF_ACCEPT,
+            evaluateScheduleInviteAcceptGuard(alice, pendingInvite, alice, bob)
+        )
+        assertFalse(canAcceptScheduleInvite(alice, pendingInvite, alice, bob))
+        assertTrue(
+            scheduleInviteAcceptGuardMessage(ScheduleInviteAcceptGuard.SELF_ACCEPT)
+                .orEmpty()
+                .contains("cannot accept your own")
+        )
+
+        // Legacy senderIsMe = true without senderId still blocks self-accept
+        val legacyOwnInvite = pendingInvite.copy(senderId = null, recipientId = null, senderIsMe = true)
+        assertEquals(
+            ScheduleInviteAcceptGuard.SELF_ACCEPT,
+            evaluateScheduleInviteAcceptGuard(alice, legacyOwnInvite, alice, null)
+        )
+
+        // Non-participant and wrong recipient cannot accept
+        assertEquals(
+            ScheduleInviteAcceptGuard.NOT_RECIPIENT,
+            evaluateScheduleInviteAcceptGuard(charlie, pendingInvite, alice, bob)
+        )
+        val noPeerInvite = pendingInvite.copy(recipientId = null)
+        assertEquals(
+            ScheduleInviteAcceptGuard.NOT_RECIPIENT,
+            evaluateScheduleInviteAcceptGuard(bob, noPeerInvite, alice, null)
+        )
+
+        // Real recipient can accept when invite is pending and not in-flight
+        val bobViewInvite = pendingInvite.copy(senderIsMe = false)
+        assertEquals(
+            ScheduleInviteAcceptGuard.ALLOW,
+            evaluateScheduleInviteAcceptGuard(bob, bobViewInvite, alice, bob)
+        )
+        assertTrue(canAcceptScheduleInvite(bob, bobViewInvite, alice, bob))
+
+        // In-flight guard blocks duplicate taps
+        assertEquals(
+            ScheduleInviteAcceptGuard.IN_FLIGHT,
+            evaluateScheduleInviteAcceptGuard(bob, bobViewInvite, alice, bob, setOf(bobViewInvite.id))
+        )
+
+        // Non-invite message rejected
+        val plainMsg = pendingInvite.copy(scheduleInviteState = null)
+        assertEquals(
+            ScheduleInviteAcceptGuard.NOT_AN_INVITE,
+            evaluateScheduleInviteAcceptGuard(bob, plainMsg, alice, bob)
+        )
+
+        // Accepted invite (state, actor, or timestamp) cannot be re-accepted
+        val acceptedInvite = bobViewInvite.copy(
+            scheduleInviteState = ScheduleInviteState.ACCEPTED,
+            scheduleInviteAcceptedBy = bob,
+            scheduleInviteAcceptedAt = "2026-12-25T14:30:00Z",
+            scheduledClassId = "sched_inv_invite_alice_1"
+        )
+        assertEquals(
+            ScheduleInviteAcceptGuard.ALREADY_ACCEPTED,
+            evaluateScheduleInviteAcceptGuard(bob, acceptedInvite, alice, bob)
+        )
+        assertEquals(
+            ScheduleInviteAcceptGuard.ALREADY_ACCEPTED,
+            evaluateScheduleInviteAcceptGuard(
+                bob,
+                bobViewInvite.copy(scheduleInviteAcceptedBy = bob),
+                alice,
+                bob
+            )
+        )
+        assertEquals(
+            ScheduleInviteAcceptGuard.ALREADY_ACCEPTED,
+            evaluateScheduleInviteAcceptGuard(
+                bob,
+                bobViewInvite.copy(scheduleInviteAcceptedAt = "2026-12-25T14:30:00Z"),
+                alice,
+                bob
+            )
+        )
+
+        // Acceptance label shows real actor and timestamp for each user
+        assertEquals(
+            "Accepted by you · 14:30",
+            resolveScheduleInviteAcceptanceLabel(bob, acceptedInvite, "Alice")
+        )
+        assertEquals(
+            "Accepted by Bob · 14:30",
+            resolveScheduleInviteAcceptanceLabel(alice, acceptedInvite, "Bob")
+        )
+        assertEquals(
+            "31 July 2026 · 4:00 - 6:00 pm",
+            formatScheduleProposalSummary(pendingInvite.scheduleProposal)
+        )
+
+        // Shared scheduled class displays the other participant's name for both users
+        assertEquals(
+            "Bob",
+            resolveScheduledClassPartnerName(
+                currentUserId = alice,
+                classUserId = alice,
+                classPartnerId = bob,
+                storedPartnerName = "Bob",
+                fallbackThreadTitle = "Bob"
+            )
+        )
+        assertEquals(
+            "Alice",
+            resolveScheduledClassPartnerName(
+                currentUserId = bob,
+                classUserId = alice,
+                classPartnerId = bob,
+                storedPartnerName = "Bob",
+                fallbackThreadTitle = "Alice"
+            )
+        )
+
+        // Serialization round-trip for updated ChatMessageRow and AcceptScheduleInviteRpcResult
+        val inviteRow = ChatMessageRow(
+            id = "invite_alice_1",
+            threadId = "dm_test",
+            userId = alice,
+            senderId = alice,
+            recipientId = bob,
+            senderName = "Alice",
+            senderIsMe = true,
+            body = "Let's schedule our guitar class",
+            timestampLabel = "12:05",
+            scheduleInviteState = "ACCEPTED",
+            scheduleInviteAcceptedBy = bob,
+            scheduleInviteAcceptedAt = "2026-12-25T14:30:00Z",
+            scheduledClassId = "sched_inv_invite_alice_1",
+            scheduleMonthName = "July",
+            scheduleDayOfMonth = 31,
+            scheduleYear = 2026,
+            scheduleTimingLabel = "4:00 - 6:00 pm",
+            scheduleTotalDays = 10,
+            scheduleGapDays = 2,
+            scheduleNote = "Bring acoustic guitar",
+            scheduleTopic = "Guitar basics"
+        )
+        val encodedInvite = tolerantJson.encodeToString(ChatMessageRow.serializer(), inviteRow)
+        val decodedInvite = tolerantJson.decodeFromString<ChatMessageRow>(encodedInvite)
+        assertEquals(inviteRow, decodedInvite)
+
+        val rpcJson = """
+            {
+              "accepted": true,
+              "already_accepted": false,
+              "message_id": "invite_alice_1",
+              "thread_id": "dm_test",
+              "schedule_invite_state": "ACCEPTED",
+              "accepted_by": "$bob",
+              "accepted_at": "2026-12-25T14:30:00Z",
+              "scheduled_class_id": "sched_inv_invite_alice_1",
+              "scheduled_class": {
+                "id": "sched_inv_invite_alice_1",
+                "user_id": "$alice",
+                "partner_id": "$bob",
+                "month_name": "July",
+                "day_of_month": 31,
+                "year": 2026,
+                "timing_label": "4:00 - 6:00 pm",
+                "total_days": 10,
+                "gap_days": 2,
+                "note": "Bring acoustic guitar",
+                "partner_name": "Bob",
+                "topic": "Guitar basics",
+                "status": "scheduled",
+                "source_invite_message_id": "invite_alice_1"
+              }
+            }
+        """.trimIndent()
+        val decodedRpc = tolerantJson.decodeFromString<AcceptScheduleInviteRpcResult>(rpcJson)
+        assertTrue(decodedRpc.accepted)
+        assertFalse(decodedRpc.alreadyAccepted)
+        assertEquals(bob, decodedRpc.acceptedBy)
+        assertEquals("2026-12-25T14:30:00Z", decodedRpc.acceptedAt)
+        assertEquals("sched_inv_invite_alice_1", decodedRpc.scheduledClassId)
+        assertEquals(alice, decodedRpc.scheduledClass?.userId)
+        assertEquals(bob, decodedRpc.scheduledClass?.partnerId)
+        assertEquals("invite_alice_1", decodedRpc.scheduledClass?.sourceInviteMessageId)
     }
 }

@@ -228,6 +228,17 @@ data class ChatMessageRow(
     @SerialName("timestamp_label") val timestampLabel: String,
     @SerialName("is_welcome_banner") val isWelcomeBanner: Boolean = false,
     @SerialName("schedule_invite_state") val scheduleInviteState: String? = null,
+    @SerialName("schedule_invite_accepted_by") val scheduleInviteAcceptedBy: String? = null,
+    @SerialName("schedule_invite_accepted_at") val scheduleInviteAcceptedAt: String? = null,
+    @SerialName("scheduled_class_id") val scheduledClassId: String? = null,
+    @SerialName("schedule_month_name") val scheduleMonthName: String? = null,
+    @SerialName("schedule_day_of_month") val scheduleDayOfMonth: Int? = null,
+    @SerialName("schedule_year") val scheduleYear: Int? = null,
+    @SerialName("schedule_timing_label") val scheduleTimingLabel: String? = null,
+    @SerialName("schedule_total_days") val scheduleTotalDays: Int? = null,
+    @SerialName("schedule_gap_days") val scheduleGapDays: Int? = null,
+    @SerialName("schedule_note") val scheduleNote: String? = null,
+    @SerialName("schedule_topic") val scheduleTopic: String? = null,
     @SerialName("created_at") val createdAt: String? = null
 )
 
@@ -246,7 +257,21 @@ data class ScheduledClassRow(
     @SerialName("partner_name") val partnerName: String,
     val topic: String,
     val status: String = "scheduled",
-    @SerialName("completed_at") val completedAt: String? = null
+    @SerialName("completed_at") val completedAt: String? = null,
+    @SerialName("source_invite_message_id") val sourceInviteMessageId: String? = null
+)
+
+@Serializable
+data class AcceptScheduleInviteRpcResult(
+    val accepted: Boolean = false,
+    @SerialName("already_accepted") val alreadyAccepted: Boolean = false,
+    @SerialName("message_id") val messageId: String = "",
+    @SerialName("thread_id") val threadId: String = "",
+    @SerialName("schedule_invite_state") val scheduleInviteState: String = "",
+    @SerialName("accepted_by") val acceptedBy: String? = null,
+    @SerialName("accepted_at") val acceptedAt: String? = null,
+    @SerialName("scheduled_class_id") val scheduledClassId: String? = null,
+    @SerialName("scheduled_class") val scheduledClass: ScheduledClassRow? = null
 )
 
 @Serializable
