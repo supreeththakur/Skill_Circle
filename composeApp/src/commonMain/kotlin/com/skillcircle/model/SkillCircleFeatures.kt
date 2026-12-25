@@ -794,14 +794,80 @@ enum class ContactVisibility(val wireValue: String, val label: String) {
 
 // ==================== AUTH DEEP LINK PARSING (#44) ====================
 
+const val PENDING_AUTH_EMAIL_STORAGE_KEY = "pending_auth_email"
+
+enum class AuthDeepLinkErrorKind {
+    EXPIRED,
+    REUSED,
+    WRONG_ACCOUNT,
+    INVALID
+}
+
 data class AuthDeepLinkOutcome(
     val kind: String, // "recovery", "signup", "error", "unknown"
     val accessToken: String? = null,
     val refreshToken: String? = null,
     val code: String? = null,
     val errorCode: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val rawType: String? = null,
+    val errorKind: AuthDeepLinkErrorKind? = null
 )
+
+/**
+ * Returns true only for the app's registered Supabase auth callback URL
+ * (`skillcircle://auth/callback`), rejecting mismatched schemes, hosts, userinfo, and paths.
+ */
+fun isAuthCallbackDeepLink(rawUri: String): Boolean {
+    val uri = rawUri.trim()
+    if (uri.isEmpty()) return false
+    val schemeEnd = uri.indexOf("://")
+    if (schemeEnd <= 0) return false
+    val scheme = uri.substring(0, schemeEnd)
+    if (!scheme.equals(AppLinks.AUTH_REDIRECT_SCHEME, ignoreCase = true)) return false
+    val afterScheme = uri.substring(schemeEnd + 3)
+    val authorityEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        .let { if (it < 0) afterScheme.length else it }
+    val authority = afterScheme.substring(0, authorityEnd)
+    if (authority.contains('@')) return false
+    val host = authority.substringBefore(':')
+    if (!host.equals(AppLinks.AUTH_REDIRECT_HOST, ignoreCase = true)) return false
+    val rest = afterScheme.substring(authorityEnd)
+    val path = rest.substringBefore('?').substringBefore('#')
+    return path == AppLinks.AUTH_REDIRECT_PATH || path.startsWith("${AppLinks.AUTH_REDIRECT_PATH}/")
+}
+
+private fun hexDigitValue(c: Char): Int = when (c) {
+    in '0'..'9' -> c - '0'
+    in 'a'..'f' -> c - 'a' + 10
+    in 'A'..'F' -> c - 'A' + 10
+    else -> -1
+}
+
+private fun decodeUrlComponent(raw: String): String {
+    val plusDecoded = raw.replace('+', ' ')
+    if ('%' !in plusDecoded) return plusDecoded
+    val out = ByteArray(plusDecoded.length * 3)
+    var outLen = 0
+    var i = 0
+    while (i < plusDecoded.length) {
+        val c = plusDecoded[i]
+        if (c == '%' && i + 2 < plusDecoded.length) {
+            val hi = hexDigitValue(plusDecoded[i + 1])
+            val lo = hexDigitValue(plusDecoded[i + 2])
+            if (hi >= 0 && lo >= 0) {
+                out[outLen++] = ((hi shl 4) or lo).toByte()
+                i += 3
+                continue
+            }
+        }
+        val encoded = c.toString().encodeToByteArray()
+        encoded.copyInto(out, outLen)
+        outLen += encoded.size
+        i += 1
+    }
+    return out.decodeToString(startIndex = 0, endIndex = outLen)
+}
 
 private fun parseQueryPairs(raw: String): Map<String, String> {
     if (raw.isBlank()) return emptyMap()
@@ -809,50 +875,160 @@ private fun parseQueryPairs(raw: String): Map<String, String> {
     raw.split('&').forEach { part ->
         val eq = part.indexOf('=')
         if (eq > 0) {
-            val key = part.substring(0, eq).trim().lowercase()
-            val value = part.substring(eq + 1).trim()
-                .replace("%20", " ")
-                .replace("+", " ")
-                .replace("%3A", ":")
-                .replace("%2F", "/")
-                .replace("%2B", "+")
-                .replace("%3D", "=")
+            val key = decodeUrlComponent(part.substring(0, eq)).trim().lowercase()
+            val value = decodeUrlComponent(part.substring(eq + 1)).trim()
             if (key.isNotEmpty()) out[key] = value
         }
     }
     return out
 }
 
+fun classifyAuthDeepLinkError(errorCode: String?, errorDescription: String? = null): AuthDeepLinkErrorKind {
+    val code = errorCode?.trim()?.lowercase().orEmpty()
+    val desc = errorDescription?.trim()?.lowercase().orEmpty()
+    return when {
+        code == "otp_expired" || code == "flow_state_expired" || code == "token_expired" ->
+            AuthDeepLinkErrorKind.EXPIRED
+        code == "otp_disabled" ||
+            code == "flow_state_not_found" ||
+            code == "bad_code_verifier" ||
+            code == "pkce_code_verifier_not_found" ||
+            code == "invalid_grant" ->
+            AuthDeepLinkErrorKind.REUSED
+        "already used" in desc ||
+            "already been used" in desc ||
+            "already confirmed" in desc ||
+            "reused" in desc ||
+            "flow state not found" in desc ||
+            "code verifier" in desc ||
+            "invalid grant" in desc ->
+            AuthDeepLinkErrorKind.REUSED
+        "expired" in desc || "jwt expired" in desc ->
+            AuthDeepLinkErrorKind.EXPIRED
+        "different account" in desc || "wrong account" in desc || "different email" in desc ->
+            AuthDeepLinkErrorKind.WRONG_ACCOUNT
+        code == "access_denied" ->
+            AuthDeepLinkErrorKind.EXPIRED
+        else ->
+            AuthDeepLinkErrorKind.INVALID
+    }
+}
+
+fun authDeepLinkErrorMessage(
+    kind: AuthDeepLinkErrorKind,
+    serverDescription: String? = null
+): String {
+    val cleanDesc = serverDescription?.trim()?.takeIf { it.isNotEmpty() }
+    return when (kind) {
+        AuthDeepLinkErrorKind.EXPIRED ->
+            "This link has expired. Please request a new email link."
+        AuthDeepLinkErrorKind.REUSED ->
+            "This link was already used or is no longer valid. Please request a new one."
+        AuthDeepLinkErrorKind.WRONG_ACCOUNT ->
+            "This link belongs to a different account. Sign out first to switch accounts."
+        AuthDeepLinkErrorKind.INVALID ->
+            cleanDesc ?: "Could not complete verification. Please request a new link and try again."
+    }
+}
+
 fun parseAuthDeepLink(rawUri: String): AuthDeepLinkOutcome {
     val uri = rawUri.trim()
-    if (uri.isEmpty()) return AuthDeepLinkOutcome(kind = "unknown")
+    if (!isAuthCallbackDeepLink(uri)) return AuthDeepLinkOutcome(kind = "unknown")
     val queryPart = uri.substringAfter('?', "").substringBefore('#')
     val fragmentPart = uri.substringAfter('#', "")
     val params = parseQueryPairs(queryPart) + parseQueryPairs(fragmentPart)
 
-    val err = params["error"] ?: params["error_code"]
-    if (!err.isNullOrBlank()) {
-        val desc = params["error_description"]?.takeIf { it.isNotBlank() }
-            ?: when (err.lowercase()) {
-                "access_denied", "otp_expired" -> "This link has expired or was already used. Please request a new one."
-                else -> "Could not complete verification. Please try again."
-            }
-        return AuthDeepLinkOutcome(kind = "error", errorCode = err, errorMessage = desc)
+    val err = params["error_code"]?.takeIf { it.isNotBlank() }
+        ?: params["error"]?.takeIf { it.isNotBlank() }
+    if (err != null) {
+        val rawDesc = params["error_description"]?.takeIf { it.isNotBlank() }
+        val errKind = classifyAuthDeepLinkError(err, rawDesc)
+        val message = when (errKind) {
+            AuthDeepLinkErrorKind.EXPIRED,
+            AuthDeepLinkErrorKind.REUSED,
+            AuthDeepLinkErrorKind.WRONG_ACCOUNT -> authDeepLinkErrorMessage(errKind, rawDesc)
+            AuthDeepLinkErrorKind.INVALID -> rawDesc ?: authDeepLinkErrorMessage(errKind)
+        }
+        return AuthDeepLinkOutcome(
+            kind = "error",
+            errorCode = err,
+            errorMessage = message,
+            errorKind = errKind
+        )
     }
 
-    val type = params["type"]?.lowercase().orEmpty()
+    val type = params["type"]?.lowercase()?.takeIf { it.isNotBlank() }
     val accessToken = params["access_token"]?.takeIf { it.isNotBlank() }
     val refreshToken = params["refresh_token"]?.takeIf { it.isNotBlank() }
     val code = params["code"]?.takeIf { it.isNotBlank() }
 
     return when {
-        type == "recovery" -> AuthDeepLinkOutcome("recovery", accessToken, refreshToken, code)
+        type == "recovery" -> AuthDeepLinkOutcome(
+            kind = "recovery",
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            code = code,
+            rawType = type
+        )
         type == "signup" || type == "email_change" || type == "magiclink" ->
-            AuthDeepLinkOutcome("signup", accessToken, refreshToken, code)
+            AuthDeepLinkOutcome(
+                kind = "signup",
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                code = code,
+                rawType = type
+            )
         accessToken != null || code != null ->
-            AuthDeepLinkOutcome("signup", accessToken, refreshToken, code)
-        else -> AuthDeepLinkOutcome("unknown")
+            AuthDeepLinkOutcome(
+                kind = "signup",
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                code = code,
+                rawType = type
+            )
+        else -> AuthDeepLinkOutcome(kind = "unknown")
     }
+}
+
+/**
+ * Ensures a verified deep-link session cannot silently switch accounts or reset/verify
+ * the wrong account when another user is signed in or a different email was requested.
+ * Returns a user-facing error message if rejected, or null if allowed.
+ */
+fun validateAuthDeepLinkAccount(
+    activeUserId: String?,
+    expectedEmail: String?,
+    linkUserId: String?,
+    linkUserEmail: String?
+): String? {
+    val cleanLinkUid = linkUserId?.trim().orEmpty()
+    if (cleanLinkUid.isEmpty()) {
+        return "Could not verify this account link. Please request a new one."
+    }
+    val cleanActiveUid = activeUserId?.trim().orEmpty()
+    if (cleanActiveUid.isNotEmpty() && cleanLinkUid != cleanActiveUid) {
+        return "This link belongs to a different account. Sign out first to switch accounts."
+    }
+    val cleanExpectedEmail = expectedEmail?.trim()?.lowercase().orEmpty()
+    val cleanLinkEmail = linkUserEmail?.trim()?.lowercase().orEmpty()
+    if (cleanActiveUid.isEmpty() && cleanExpectedEmail.isNotEmpty() &&
+        cleanLinkEmail.isNotEmpty() && cleanLinkEmail != cleanExpectedEmail
+    ) {
+        return "This link is for a different email address. Please open the link sent to your account."
+    }
+    return null
+}
+
+/**
+ * Produces a stable in-memory deduplication key for a deep-link credential so
+ * replayed or reused links are rejected clearly without re-importing tokens.
+ */
+fun authDeepLinkFingerprint(parsed: AuthDeepLinkOutcome): String? {
+    val code = parsed.code?.trim().orEmpty()
+    if (code.isNotEmpty()) return "code:$code"
+    val accessToken = parsed.accessToken?.trim().orEmpty()
+    if (accessToken.isNotEmpty()) return "token:$accessToken"
+    return null
 }
 
 // ==================== PERSISTENT NOTIFICATIONS (#34, #70) ====================
@@ -1020,6 +1196,7 @@ fun isUserScopedStorageKey(key: String): Boolean =
         key == "cached_uid" ||
         key == "cached_profile_json" ||
         key == "pending_signup_username" ||
+        key == PENDING_AUTH_EMAIL_STORAGE_KEY ||
         key == "notifications_enabled" ||
         key == "sb_row_seq" ||
         key.startsWith("cached_username_") ||

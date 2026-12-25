@@ -105,8 +105,15 @@ import com.skillcircle.model.DEFAULT_NOTIFICATIONS_ENABLED
 import com.skillcircle.model.DEFAULT_PREFERRED_SWAP_MODE
 import com.skillcircle.model.DEFAULT_REMEMBER_ME_ENABLED
 import com.skillcircle.model.DEFAULT_SELECTED_PLAN_ID
+import com.skillcircle.model.AuthDeepLinkErrorKind
+import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
+import com.skillcircle.model.authDeepLinkErrorMessage
+import com.skillcircle.model.authDeepLinkFingerprint
+import com.skillcircle.model.classifyAuthDeepLinkError
+import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.mapBackendNotificationToUi
 import com.skillcircle.model.parseAuthDeepLink
+import com.skillcircle.model.validateAuthDeepLinkAccount
 import com.skillcircle.model.resetUserScopedCommunities
 import com.skillcircle.model.resetUserScopedWorkshops
 import com.skillcircle.model.resolveRememberedEmailForSave
@@ -412,6 +419,7 @@ class SkillCircleStore {
     var contactVisibility by mutableStateOf(ContactVisibility.ACCEPTED_SWAPS)
     var showPasswordResetModal by mutableStateOf(false)
     var showDeleteAccountConfirm by mutableStateOf(false)
+    private val consumedAuthLinkFingerprints = mutableSetOf<String>()
 
     // Blocked users, reviews, posts, taxonomy, course progress (#60, #61, #63, #65, #67)
     val blockedUserIds = mutableStateListOf<String>()
@@ -2322,7 +2330,10 @@ class SkillCircleStore {
         }
         backendScope.launch {
             supabase.resetPassword(cleaned)
-                .onSuccess { showToast("Password reset email sent to $cleaned") }
+                .onSuccess {
+                    AppStorage.putString(PENDING_AUTH_EMAIL_STORAGE_KEY, cleaned.lowercase())
+                    showToast("Password reset email sent to $cleaned")
+                }
                 .onFailure { reportBackendError("Reset password", it) }
         }
     }
@@ -2427,6 +2438,7 @@ class SkillCircleStore {
                     )
                     rememberedEmail = emailToRemember
                     AppStorage.putString("remembered_email", emailToRemember)
+                    AppStorage.putString(PENDING_AUTH_EMAIL_STORAGE_KEY, outcome.email.trim().lowercase())
                     showToast("Confirmation email sent to ${outcome.email}. Verify your email, then log in.")
                     navigate(AppRoute.Login)
                 }
@@ -5214,56 +5226,112 @@ class SkillCircleStore {
     }
 
     fun handleAuthDeepLink(rawUri: String) {
+        if (!isAuthCallbackDeepLink(rawUri)) return
         val parsed = parseAuthDeepLink(rawUri)
         when (parsed.kind) {
-            "error" -> showToast(parsed.errorMessage ?: "Verification link expired or invalid.")
-            "recovery" -> {
-                val at = parsed.accessToken
-                val rt = parsed.refreshToken
-                if (!at.isNullOrBlank() && !rt.isNullOrBlank()) {
-                    backendScope.launch {
-                        supabase.importAuthSessionFromTokens(at, rt)
-                            .onSuccess { uid ->
-                                if (!uid.isNullOrBlank()) {
-                                    currentUserId = uid
-                                    isLoggedIn = true
-                                }
-                                showPasswordResetModal = true
-                                showToast("Enter your new password.")
-                            }
-                            .onFailure {
-                                showToast("This reset link expired or was already used.")
-                            }
-                    }
-                } else {
-                    showToast("Invalid password reset link.")
-                }
+            "error" -> {
+                showToast(parsed.errorMessage ?: authDeepLinkErrorMessage(AuthDeepLinkErrorKind.EXPIRED))
             }
-            "signup" -> {
+            "recovery", "signup" -> {
+                val fingerprint = authDeepLinkFingerprint(parsed)
+                if (fingerprint != null && fingerprint in consumedAuthLinkFingerprints) {
+                    showToast(authDeepLinkErrorMessage(AuthDeepLinkErrorKind.REUSED))
+                    return
+                }
                 val at = parsed.accessToken
                 val rt = parsed.refreshToken
-                if (!at.isNullOrBlank() && !rt.isNullOrBlank()) {
-                    backendScope.launch {
-                        supabase.importAuthSessionFromTokens(at, rt)
-                            .onSuccess { uid ->
-                                if (!uid.isNullOrBlank()) {
-                                    currentUserId = uid
-                                    isLoggedIn = true
-                                    syncFromSupabase(uid)
+                val code = parsed.code
+                val hasTokenPair = !at.isNullOrBlank() && !rt.isNullOrBlank()
+                val hasCode = !code.isNullOrBlank()
+
+                if (!hasTokenPair && !hasCode) {
+                    if (parsed.kind == "recovery") {
+                        showToast("Invalid password reset link. Please request a new one.")
+                    } else if (!at.isNullOrBlank() || !rt.isNullOrBlank()) {
+                        showToast("Invalid verification link. Please request a new one.")
+                    } else {
+                        showToast("Email verified! Please sign in.")
+                        navigate(AppRoute.Login)
+                    }
+                    return
+                }
+
+                val activeUidSnapshot = currentUserId
+                val expectedEmailSnapshot = AppStorage.getString(PENDING_AUTH_EMAIL_STORAGE_KEY, "")
+                    .trim()
+                    .takeIf { it.isNotEmpty() }
+
+                backendScope.launch {
+                    val verifyResult = if (hasTokenPair) {
+                        supabase.verifyAuthLinkTokens(at!!, rt!!)
+                    } else {
+                        supabase.verifyAuthLinkCode(code!!)
+                    }
+                    verifyResult
+                        .onSuccess { verified ->
+                            val accountMismatchError = validateAuthDeepLinkAccount(
+                                activeUserId = currentUserId ?: activeUidSnapshot,
+                                expectedEmail = expectedEmailSnapshot,
+                                linkUserId = verified.userId,
+                                linkUserEmail = verified.email
+                            )
+                            if (accountMismatchError != null) {
+                                showToast(accountMismatchError)
+                                return@onSuccess
+                            }
+
+                            val commitResult = supabase.commitVerifiedAuthSession(verified)
+                            if (commitResult.isFailure) {
+                                val errKind = classifyAuthDeepLinkError(null, commitResult.exceptionOrNull()?.message)
+                                showToast(authDeepLinkErrorMessage(errKind))
+                                return@onSuccess
+                            }
+
+                            fingerprint?.let { consumedAuthLinkFingerprints.add(it) }
+                            AppStorage.putString(PENDING_AUTH_EMAIL_STORAGE_KEY, "")
+                            AppStorage.putBoolean("logged_in", true)
+                            AppStorage.putString("cached_uid", verified.userId)
+                            currentUserId = verified.userId
+                            isLoggedIn = true
+                            pendingExpiredSessionNotice = false
+                            unauthenticatedSplashRoute = AppRoute.Onboarding
+
+                            when {
+                                parsed.kind == "recovery" -> {
+                                    showPasswordResetModal = true
+                                    showToast("Enter your new password.")
+                                }
+                                parsed.rawType == "email_change" -> {
+                                    if (!verified.email.isNullOrBlank()) {
+                                        userProfile = userProfile.copy(email = verified.email)
+                                    }
+                                    syncFromSupabase(verified.userId)
+                                    showToast("Email address updated!")
+                                }
+                                else -> {
+                                    initWeeklyRolloutState(verified.userId)
+                                    hydrateUsernameFromLocalAndAuth(verified.userId)
+                                    if (!verified.email.isNullOrBlank()) {
+                                        userProfile = userProfile.copy(email = verified.email)
+                                    }
+                                    syncFromSupabase(verified.userId)
                                     replaceRoot(AppRoute.Home)
                                     showToast("Email verified! Welcome to SkillCircle.")
                                 }
                             }
-                            .onFailure {
-                                showToast("This verification link expired or was already used.")
+                        }
+                        .onFailure { err ->
+                            val errKind = classifyAuthDeepLinkError(null, err.message)
+                            if (errKind == AuthDeepLinkErrorKind.EXPIRED || errKind == AuthDeepLinkErrorKind.REUSED) {
+                                fingerprint?.let { consumedAuthLinkFingerprints.add(it) }
                             }
-                    }
-                } else {
-                    showToast("Email verified! Please sign in.")
-                    navigate(AppRoute.Login)
+                            showToast(authDeepLinkErrorMessage(errKind))
+                        }
                 }
             }
-            else -> Unit
+            else -> {
+                showToast("Invalid authentication link. Please request a new one.")
+            }
         }
     }
 

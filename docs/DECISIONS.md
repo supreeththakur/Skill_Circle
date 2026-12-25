@@ -7,9 +7,37 @@
 **Decision:** Keep `profiles.is_premium` and `profiles.selected_plan_id` strictly server-controlled (read-only on clients, enforced via column privileges and triggers). Do not show un-purchasable checkout buttons in production UI until Play Billing / StoreKit server-side receipt verification is wired. One-line benefit definition: *"Priority match placement, unlimited workshops, and verified host tools (server-verified entitlement)."*
 
 ## Supabase Auth Redirect URLs (#44)
-Configure these redirect URLs in **Supabase Dashboard -> Authentication -> URL Configuration**:
-- Android & iOS custom scheme: `skillcircle://auth/callback`
-- Web fallback (if deployed): `https://skillcircle.app/auth/callback`
+Configure these redirect URLs in **Supabase Dashboard -> Authentication -> URL Configuration -> Redirect URLs** (keep Site URL set to your web app URL if deployed, or `skillcircle://auth/callback` for mobile-only testing):
+
+### Android
+- Redirect URL allowlist entry: `skillcircle://auth/callback`
+- Configured in `androidApp/src/main/AndroidManifest.xml` on `MainActivity` (`launchMode="singleTop"`, `ACTION_VIEW` + `CATEGORY_DEFAULT` + `CATEGORY_BROWSABLE`, exact `path="/callback"` and `pathPrefix="/callback/"`).
+- Handled in `MainActivity` (`onCreate` for cold start and `onNewIntent` for warm start) via `AndroidAuthLinkBridge`, clearing `intent.data` after consumption so rotation/recreation does not replay the link.
+- Manual simulator/device test command:
+  ```bash
+  adb shell am start -W -a android.intent.action.VIEW -d "skillcircle://auth/callback?error=access_denied&error_code=otp_expired" com.skillcircle.app
+  ```
+- Automated test: `androidApp/src/androidTest/kotlin/com/skillcircle/app/AuthDeepLinkAndroidTest.kt`.
+
+### iOS
+- Redirect URL allowlist entry: `skillcircle://auth/callback`
+- Configured in `iosApp/iosApp/Info.plist` under `CFBundleURLTypes` (`CFBundleTypeRole = Editor`, `CFBundleURLName = com.supreeththakur.skillcircle.auth`, `CFBundleURLSchemes = ["skillcircle"]`).
+- Handled in `iosApp/iosApp/SkillCircleApp.swift` via `.onOpenURL`, gated by `SkillCircleAuthLinks.isAuthCallback(_:)`, and forwarded to `AppleAuthLinkBridge`.
+- Manual simulator test command:
+  ```bash
+  xcrun simctl openurl booted "skillcircle://auth/callback?error=access_denied&error_code=otp_expired"
+  ```
+- Automated test: `iosApp/SkillCircleTests/SkillCircleTests.swift`.
+
+### Web fallback (if deployed)
+- Redirect URL allowlist entry: `https://skillcircle.app/auth/callback`
+
+### Auth Flow & Link Safety Behaviour
+- `signUpWith(Email)`, `resetPasswordForEmail`, and `updateUser` (email change) all pass `redirectUrl = AppLinks.AUTH_REDIRECT_URL` (`skillcircle://auth/callback`).
+- Both implicit (`#access_token=...&refresh_token=...&type=...`) and PKCE (`?code=...&type=...`) callbacks are handled.
+- Tokens/codes are verified with Supabase Auth **before** calling `importSession` (`retrieveUser` / `exchangeCodeForSession(saveSession = false)`), so invalid, expired, reused, or wrong-account links never overwrite an active session or log in the wrong user.
+- Duplicate/reused links within the same session are tracked and rejected with a clear error message.
+- If a user is already signed in and opens a link belonging to a different `userId`, or when signed out opens a link for a different email than the one requested on this device (`pending_auth_email`), the app shows a clear error and refuses to switch/sign in.
 
 ## Push Notifications Setup (#47, #71)
 - **Android (FCM):** Add your project's `google-services.json` under `androidApp/`, apply the `com.google.gms.google-services` plugin, and forward tokens from `FirebaseMessagingService.onNewToken` to `AndroidPushTokenBridge.handleNewToken(token)`. Local class reminders use `AlarmManager` + `ClassReminderReceiver` out of the box.

@@ -35,6 +35,7 @@ import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
 import com.skillcircle.model.calculateAvatarSampleSize
 import com.skillcircle.model.calculateAvatarTargetDimensions
 import com.skillcircle.model.isAllowedAvatarSourceMimeType
+import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.validateAvatarSourceSize
 import com.skillcircle.model.validateAvatarUploadBytes
 import kotlinx.coroutines.Dispatchers
@@ -690,7 +691,7 @@ object AndroidAuthLinkBridge {
 
     fun handleIncomingUri(rawUri: String?) {
         val cleaned = rawUri?.trim().orEmpty()
-        if (cleaned.isEmpty()) return
+        if (!isAuthCallbackDeepLink(cleaned)) return
         val cb = onDeepLinkCallback
         if (cb != null) {
             cb(cleaned)

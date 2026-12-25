@@ -1,6 +1,8 @@
 package com.skillcircle.backend
 
+import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AvatarImageFormat
+import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
 import com.skillcircle.model.SessionVerificationResult
 import com.skillcircle.model.avatarStoragePath
 import com.skillcircle.model.deduplicateCatalogItems
@@ -73,6 +75,12 @@ data class SignUpOutcome(
     val userId: String?,
     val hasActiveSession: Boolean,
     val email: String
+)
+
+data class VerifiedAuthLinkSession(
+    val userId: String,
+    val email: String?,
+    val session: UserSession
 )
 
 data class RemoteSnapshot(
@@ -155,6 +163,7 @@ internal object AppStorageSessionManager : SessionManager {
         AppStorage.putString("cached_profile_json", "")
         AppStorage.putBoolean("logged_in", false)
         AppStorage.putString("pending_signup_username", "")
+        AppStorage.putString(PENDING_AUTH_EMAIL_STORAGE_KEY, "")
         if (sessionUid.isNotBlank()) {
             AppStorage.putString("cached_username_$sessionUid", "")
         }
@@ -440,7 +449,7 @@ class SupabaseBackend {
         val c = ensureClient()
         val cleanedEmail = emailInput.trim()
         val cleanedUsername = normalizeUsername(username)
-        val createdUser = c.auth.signUpWith(Email) {
+        val createdUser = c.auth.signUpWith(Email, redirectUrl = AppLinks.AUTH_REDIRECT_URL) {
             email = cleanedEmail
             password = passwordInput
             data = buildJsonObject {
@@ -464,7 +473,10 @@ class SupabaseBackend {
 
     suspend fun resetPassword(emailInput: String): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.auth.resetPasswordForEmail(emailInput.trim())
+        c.auth.resetPasswordForEmail(
+            email = emailInput.trim(),
+            redirectUrl = AppLinks.AUTH_REDIRECT_URL
+        )
     }
 
     suspend fun signOut(): Result<Unit> = runCatching {
@@ -1880,7 +1892,7 @@ class SupabaseBackend {
 
     suspend fun updateAccountEmail(newEmail: String): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.auth.updateUser {
+        c.auth.updateUser(redirectUrl = AppLinks.AUTH_REDIRECT_URL) {
             email = newEmail.trim()
         }
     }
@@ -1897,15 +1909,50 @@ class SupabaseBackend {
         c.postgrest.rpc("delete_my_account_data")
     }
 
-    suspend fun importAuthSessionFromTokens(accessToken: String, refreshToken: String): Result<String?> = runCatching {
+    /**
+     * Validates access/refresh tokens against Supabase Auth without mutating the active session.
+     * Call [commitVerifiedAuthSession] only after checking that the account matches expectations.
+     */
+    suspend fun verifyAuthLinkTokens(
+        accessToken: String,
+        refreshToken: String
+    ): Result<VerifiedAuthLinkSession> = runCatching {
         val c = ensureClient()
+        val user = c.auth.retrieveUser(accessToken)
+        require(user.id.isNotBlank()) { "Invalid or expired verification link." }
         val session = UserSession(
             accessToken = accessToken,
             refreshToken = refreshToken,
             expiresIn = 3600L,
-            tokenType = "bearer"
+            tokenType = "bearer",
+            user = user
         )
-        c.auth.importSession(session)
-        c.auth.currentUserOrNull()?.id
+        VerifiedAuthLinkSession(
+            userId = user.id,
+            email = user.email,
+            session = session
+        )
+    }
+
+    /**
+     * Exchanges a PKCE auth code without persisting or overwriting the active session.
+     * Call [commitVerifiedAuthSession] only after checking that the account matches expectations.
+     */
+    suspend fun verifyAuthLinkCode(code: String): Result<VerifiedAuthLinkSession> = runCatching {
+        val c = ensureClient()
+        val session = c.auth.exchangeCodeForSession(code = code, saveSession = false)
+        val user = session.user ?: c.auth.retrieveUser(session.accessToken)
+        require(user.id.isNotBlank()) { "Invalid or expired verification link." }
+        VerifiedAuthLinkSession(
+            userId = user.id,
+            email = user.email,
+            session = session.copy(user = user)
+        )
+    }
+
+    suspend fun commitVerifiedAuthSession(verified: VerifiedAuthLinkSession): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.auth.importSession(verified.session)
+        AppStorage.putString("cached_uid", verified.userId)
     }
 }

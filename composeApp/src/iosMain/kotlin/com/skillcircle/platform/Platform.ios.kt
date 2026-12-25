@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.skillcircle.model.AVATAR_INITIAL_JPEG_QUALITY
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
+import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.validateAvatarUploadBytes
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
@@ -155,7 +156,7 @@ object AppleAuthLinkBridge {
 
     fun handleOpenUrlFromSwift(rawUrl: String) {
         val cleaned = rawUrl.trim()
-        if (cleaned.isEmpty()) return
+        if (!isAuthCallbackDeepLink(cleaned)) return
         val cb = onDeepLinkCallback
         if (cb != null) {
             cb(cleaned)
@@ -194,6 +195,7 @@ private val SKILLCIRCLE_DEFAULT_KEYS = setOf(
     "cached_profile_json",
     "cached_public_catalog_v1",
     "pending_signup_username",
+    "pending_auth_email",
     "remember_pw",
     "remembered_email",
     "notifications_enabled",

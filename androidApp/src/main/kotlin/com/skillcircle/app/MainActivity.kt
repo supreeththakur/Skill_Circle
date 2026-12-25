@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import com.skillcircle.SkillCircleApp
+import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.platform.AndroidAuthLinkBridge
 import com.skillcircle.platform.AndroidNotificationBridge
 
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleNotificationIntent(intent)
+        handleAuthDeepLinkIntent(intent)
         setContent {
             SkillCircleApp()
         }
@@ -40,6 +42,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleNotificationIntent(intent)
+        handleAuthDeepLinkIntent(intent)
     }
 
     override fun onDestroy() {
@@ -60,8 +63,11 @@ class MainActivity : ComponentActivity() {
             AndroidNotificationBridge.handleOpenSwapIntent(swapTab)
             intent.removeExtra(AndroidNotificationBridge.EXTRA_SWAP_TAB)
         }
+    }
+
+    private fun handleAuthDeepLinkIntent(intent: Intent?) {
         val deepLinkData = intent?.data?.toString()
-        if (!deepLinkData.isNullOrBlank() && deepLinkData.startsWith("skillcircle://")) {
+        if (!deepLinkData.isNullOrBlank() && isAuthCallbackDeepLink(deepLinkData)) {
             AndroidAuthLinkBridge.handleIncomingUri(deepLinkData)
             intent.data = null
         }

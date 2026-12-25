@@ -210,6 +210,27 @@ final class SkillCircleAppDelegate: NSObject, UIApplicationDelegate, UNUserNotif
     }
 }
 
+/// Filters incoming iOS URLs to Supabase auth callback return links (#44).
+enum SkillCircleAuthLinks {
+    static let scheme = "skillcircle"
+    static let host = "auth"
+    static let path = "/callback"
+    static let urlName = "com.supreeththakur.skillcircle.auth"
+
+    static func isAuthCallback(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        guard components.scheme?.lowercased() == scheme,
+              components.host?.lowercased() == host,
+              components.user == nil,
+              components.password == nil else {
+            return false
+        }
+        return components.path == path || components.path.hasPrefix("\(path)/")
+    }
+}
+
 @main
 struct SkillCircleApp: App {
     @UIApplicationDelegateAdaptor(SkillCircleAppDelegate.self) var appDelegate
@@ -223,6 +244,7 @@ struct SkillCircleApp: App {
         WindowGroup {
             ContentView()
                 .onOpenURL { url in
+                    guard SkillCircleAuthLinks.isAuthCallback(url) else { return }
                     AppleAuthLinkBridge.shared.handleOpenUrlFromSwift(rawUrl: url.absoluteString)
                 }
                 .onChange(of: scenePhase) { phase in

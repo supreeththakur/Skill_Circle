@@ -64,7 +64,8 @@ Mark each item `[x]` only when verified on **both** a physical phone and an emul
 - [ ] **Login validation:** Empty email/password and malformed email show clear error toast; valid credentials sign in and navigate to **Home**.
 - [ ] **Register validation:** Create Account rejects weak password (<8 chars or missing letter/number), invalid email, invalid phone, and reserved usernames (`admin`, etc.) with inline errors.
 - [ ] **Profile setup (Onboarding):** Step 2/3 enforces DOB age range (13–100), requires at least one teach skill, one learn skill, and availability days before continuing.
-- [ ] **Email confirmation / password reset deep link:** `skillcircle://auth/callback` returns to the app cleanly and opens the password reset dialog for recovery links.
+- [ ] **Email confirmation / password reset deep link (#44):** `skillcircle://auth/callback` returns to the app cleanly on cold and warm start, opens the password reset dialog for valid recovery links, and signs in after valid email confirmation.
+- [ ] **Expired, reused & wrong-account deep links (#44):** Opening an `otp_expired` link, re-opening an already-used link, or opening a link for a different account shows a clear error toast and does **not** log in the wrong user or replace the active session.
 
 ### Explore Search
 - [ ] **Search & literal wildcards:** Search matches `@username`, name, and skills; literal `%`, `_`, and `\` do not act as SQL wildcards.

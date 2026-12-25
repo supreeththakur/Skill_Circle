@@ -5,9 +5,12 @@ import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.SupabaseBackend
+import com.skillcircle.model.AppLinks
+import com.skillcircle.model.AuthDeepLinkErrorKind
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.ContactVisibility
+import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
 import com.skillcircle.model.DEFAULT_DRAFT_GAP_DAYS
 import com.skillcircle.model.DEFAULT_DRAFT_TIMING
 import com.skillcircle.model.DEFAULT_DRAFT_TOTAL_DAYS
@@ -35,7 +38,10 @@ import com.skillcircle.model.UserProfile
 import com.skillcircle.model.UserReview
 import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.WorkshopJoinGuard
+import com.skillcircle.model.authDeepLinkErrorMessage
+import com.skillcircle.model.authDeepLinkFingerprint
 import com.skillcircle.model.calculateProfileCompleteness
+import com.skillcircle.model.classifyAuthDeepLinkError
 import com.skillcircle.model.computeAverageRating
 import com.skillcircle.model.computeReciprocalMatch
 import com.skillcircle.model.defaultFutureSwapDateTime
@@ -48,6 +54,7 @@ import com.skillcircle.model.formatTimeRange12
 import com.skillcircle.model.formatNotificationTimestamp
 import com.skillcircle.model.hasMoreSearchPages
 import com.skillcircle.model.hasScheduleConflict
+import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.isFutureScheduledSlot
 import com.skillcircle.model.isUserScopedStorageKey
 import com.skillcircle.model.mapBackendNotificationToUi
@@ -55,6 +62,7 @@ import com.skillcircle.model.matchesMemberSearchLiterally
 import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.parseAuthDeepLink
 import com.skillcircle.model.parseIsoInstantToEpochMillis
+import com.skillcircle.model.validateAuthDeepLinkAccount
 import com.skillcircle.model.resetUserScopedCommunities
 import com.skillcircle.model.resetUserScopedWorkshops
 import com.skillcircle.model.resolveDisplayedRating
@@ -453,12 +461,99 @@ class SkillCircleFeaturesTest {
     fun authDeepLinkAndContactVisibilityParseCleanly() {
         val recovery = parseAuthDeepLink("skillcircle://auth/callback#type=recovery&access_token=at1&refresh_token=rt1")
         assertEquals("recovery", recovery.kind)
+        assertEquals("recovery", recovery.rawType)
         assertEquals("at1", recovery.accessToken)
         assertEquals("rt1", recovery.refreshToken)
+        assertEquals("token:at1", authDeepLinkFingerprint(recovery))
+
+        val pkceRecovery = parseAuthDeepLink("skillcircle://auth/callback?type=recovery&code=pkce_123")
+        assertEquals("recovery", pkceRecovery.kind)
+        assertEquals("pkce_123", pkceRecovery.code)
+        assertEquals("code:pkce_123", authDeepLinkFingerprint(pkceRecovery))
+
+        val emailChange = parseAuthDeepLink("skillcircle://auth/callback#type=email_change&access_token=at2&refresh_token=rt2")
+        assertEquals("signup", emailChange.kind)
+        assertEquals("email_change", emailChange.rawType)
 
         val expired = parseAuthDeepLink("skillcircle://auth/callback?error=access_denied&error_code=otp_expired")
         assertEquals("error", expired.kind)
+        assertEquals(AuthDeepLinkErrorKind.EXPIRED, expired.errorKind)
         assertNotNull(expired.errorMessage)
+        assertTrue(expired.errorMessage!!.contains("expired", ignoreCase = true))
+
+        val reused = parseAuthDeepLink(
+            "skillcircle://auth/callback?error=access_denied&error_code=flow_state_not_found&error_description=Email+link+was+already+used%21"
+        )
+        assertEquals("error", reused.kind)
+        assertEquals(AuthDeepLinkErrorKind.REUSED, reused.errorKind)
+        assertTrue(reused.errorMessage!!.contains("already used", ignoreCase = true))
+
+        val percentEncoded = parseAuthDeepLink(
+            "skillcircle://auth/callback?error=server_error&error_description=Code+A%2BB%2F1%3D2"
+        )
+        assertEquals("error", percentEncoded.kind)
+        assertEquals("Code A+B/1=2", percentEncoded.errorMessage)
+
+        assertTrue(isAuthCallbackDeepLink(AppLinks.AUTH_REDIRECT_URL))
+        assertTrue(isAuthCallbackDeepLink("SKILLCIRCLE://AUTH/callback?code=abc"))
+        assertTrue(isAuthCallbackDeepLink("skillcircle://auth/callback/"))
+        assertFalse(isAuthCallbackDeepLink("skillcircle://auth/callbackevil"))
+        assertFalse(isAuthCallbackDeepLink("skillcircle://other/callback"))
+        assertFalse(isAuthCallbackDeepLink("skillcircle://auth@evil.com/callback"))
+        assertFalse(isAuthCallbackDeepLink("https://evil.com/auth/callback"))
+        assertEquals("unknown", parseAuthDeepLink("https://evil.com/auth/callback#type=recovery&access_token=x").kind)
+        assertNull(authDeepLinkFingerprint(parseAuthDeepLink("skillcircle://auth/callback")))
+
+        // Account matching guards prevent logging into or resetting the wrong account.
+        assertNull(
+            validateAuthDeepLinkAccount(
+                activeUserId = "user-a",
+                expectedEmail = null,
+                linkUserId = "user-a",
+                linkUserEmail = "alice@example.com"
+            )
+        )
+        assertNull(
+            validateAuthDeepLinkAccount(
+                activeUserId = null,
+                expectedEmail = "alice@example.com",
+                linkUserId = "user-a",
+                linkUserEmail = "ALICE@example.com"
+            )
+        )
+        assertNotNull(
+            validateAuthDeepLinkAccount(
+                activeUserId = "user-a",
+                expectedEmail = null,
+                linkUserId = "user-b",
+                linkUserEmail = "bob@example.com"
+            )
+        )
+        assertNotNull(
+            validateAuthDeepLinkAccount(
+                activeUserId = null,
+                expectedEmail = "alice@example.com",
+                linkUserId = "user-b",
+                linkUserEmail = "bob@example.com"
+            )
+        )
+        assertNotNull(
+            validateAuthDeepLinkAccount(
+                activeUserId = null,
+                expectedEmail = null,
+                linkUserId = "",
+                linkUserEmail = "alice@example.com"
+            )
+        )
+
+        assertEquals(AuthDeepLinkErrorKind.EXPIRED, classifyAuthDeepLinkError(null, "JWT expired"))
+        assertEquals(AuthDeepLinkErrorKind.REUSED, classifyAuthDeepLinkError(null, "bad_code_verifier"))
+        assertEquals(AuthDeepLinkErrorKind.WRONG_ACCOUNT, classifyAuthDeepLinkError(null, "different account"))
+        assertTrue(authDeepLinkErrorMessage(AuthDeepLinkErrorKind.EXPIRED).contains("expired", ignoreCase = true))
+        assertTrue(authDeepLinkErrorMessage(AuthDeepLinkErrorKind.REUSED).contains("already used", ignoreCase = true))
+        assertTrue(authDeepLinkErrorMessage(AuthDeepLinkErrorKind.WRONG_ACCOUNT).contains("different account", ignoreCase = true))
+
+        assertTrue(isUserScopedStorageKey(PENDING_AUTH_EMAIL_STORAGE_KEY))
 
         assertEquals(ContactVisibility.ACCEPTED_SWAPS, ContactVisibility.fromWire("unknown"))
         assertEquals(ContactVisibility.NOBODY, ContactVisibility.fromWire("nobody"))
@@ -765,6 +860,7 @@ class SkillCircleFeaturesTest {
             AppStorage.putString("cached_uid", userA)
             AppStorage.putString("cached_username_$userA", "alice_a")
             AppStorage.putString("pending_signup_username", "alice_pending")
+            AppStorage.putString(PENDING_AUTH_EMAIL_STORAGE_KEY, "alice@example.com")
             AppStorage.putBoolean("notifications_enabled", false)
             AppStorage.putInt("sb_row_seq", 245)
             AppStorage.putBoolean("remember_pw", true)
@@ -788,6 +884,7 @@ class SkillCircleFeaturesTest {
             assertEquals("", AppStorage.getString("cached_profile_json", ""))
             assertEquals("", AppStorage.getString("cached_username_$userA", ""))
             assertEquals("", AppStorage.getString("pending_signup_username", ""))
+            assertEquals("", AppStorage.getString(PENDING_AUTH_EMAIL_STORAGE_KEY, ""))
             assertTrue(AppStorage.getBoolean("notifications_enabled", false))
             assertEquals(100, AppStorage.getInt("sb_row_seq", 0))
             assertEquals("alice@example.com", AppStorage.getString("remembered_email", ""))

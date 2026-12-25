@@ -32,7 +32,11 @@
                 <data
                     android:scheme="skillcircle"
                     android:host="auth"
-                    android:pathPrefix="/callback" />
+                    android:path="/callback" />
+                <data
+                    android:scheme="skillcircle"
+                    android:host="auth"
+                    android:pathPrefix="/callback/" />
             </intent-filter>
         </activity>
 
