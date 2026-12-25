@@ -321,6 +321,7 @@ class SkillCircleStore {
     var allowRememberedEmailPolicy by mutableStateOf(DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY)
     var rememberPassword by mutableStateOf(AppStorage.getBoolean("remember_pw", DEFAULT_REMEMBER_ME_ENABLED))
     var notificationsEnabled by mutableStateOf(AppStorage.getBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED))
+        private set
     var rememberedEmail by mutableStateOf(
         resolveRememberedEmailForSave(
             rememberMeEnabled = AppStorage.getBoolean("remember_pw", DEFAULT_REMEMBER_ME_ENABLED),
