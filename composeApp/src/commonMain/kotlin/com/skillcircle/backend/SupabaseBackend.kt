@@ -22,6 +22,7 @@ import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.Realtime
 import io.github.jan.supabase.realtime.channel
@@ -398,9 +399,42 @@ class SupabaseBackend {
         }
     }
 
+    suspend fun fetchPublicMentors(): List<MentorRow> = fetchPublicMentors(ensureClient())
+
+    private suspend fun fetchPublicMentors(c: SupabaseClient): List<MentorRow> {
+        val safeColumns = Columns.list(*PUBLIC_MENTOR_COLUMNS.toTypedArray())
+        return runCatching {
+            c.postgrest["mentors_public"].select(columns = safeColumns).decodeList<MentorRow>()
+        }.recoverCatching { err ->
+            if (isMissingRelationError(err)) {
+                c.postgrest["mentors"].select(columns = safeColumns).decodeList<MentorRow>()
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+    }
+
+    /**
+     * Fetches private mentor contact details exclusively via the authenticated
+     * `get_mentor_contact` RPC, which enforces an accepted swap or explicit consent.
+     * Unauthenticated callers fail closed without exposing contact columns.
+     */
+    suspend fun fetchAcceptedMentorContact(mentorId: String): Result<MentorContactRow?> = runCatching {
+        val cleaned = mentorId.trim()
+        require(cleaned.isNotEmpty()) { "mentorId must not be blank" }
+        val c = ensureClient()
+        require(c.auth.currentUserOrNull() != null) {
+            "Sign in with an accepted swap to view mentor contact details"
+        }
+        c.postgrest.rpc(
+            "get_mentor_contact",
+            buildJsonObject { put("p_mentor_id", cleaned) }
+        ).decodeList<MentorContactRow>().firstOrNull()
+    }
+
     suspend fun fetchRemoteSnapshot(userId: String?): Result<RemoteSnapshot> = runCatching {
         val c = ensureClient()
-        val mentors = c.postgrest["mentors"].select().decodeList<MentorRow>()
+        val mentors = fetchPublicMentors(c)
         val courses = c.postgrest["courses"].select().decodeList<CourseRow>()
         val communities = c.postgrest["communities"].select().decodeList<CommunityRow>()
         val members = runCatching { searchMembers("") }.getOrDefault(emptyList())
@@ -723,6 +757,15 @@ class SupabaseBackend {
                 }
             }
         }
+
+    private fun isMissingRelationError(err: Throwable): Boolean {
+        val msg = err.message.orEmpty()
+        return msg.contains("PGRST205", ignoreCase = true) ||
+            msg.contains("42P01", ignoreCase = true) ||
+            msg.contains("does not exist", ignoreCase = true) ||
+            (msg.contains("relation", ignoreCase = true) && msg.contains("not found", ignoreCase = true)) ||
+            (msg.contains("table", ignoreCase = true) && msg.contains("schema cache", ignoreCase = true))
+    }
 
     private fun isMissingColumnError(err: Throwable): Boolean {
         val msg = err.message.orEmpty()

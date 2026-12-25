@@ -417,7 +417,7 @@ $$;
 revoke execute on function public.get_current_user_roles() from public, anon;
 grant execute on function public.get_current_user_roles() to authenticated;
 
--- 2. MENTORS CATALOG (Public Read)
+-- 2. MENTORS CATALOG (Public Read — safe columns only; contact details isolated in mentor_contacts)
 create table if not exists public.mentors (
     id text primary key,
     name text not null,
@@ -428,21 +428,136 @@ create table if not exists public.mentors (
     swaps_label text not null default '0',
     reviews_count int not null default 0,
     avatar_key text not null default 'avatar_robbie',
-    phone text not null default '',
-    email text not null default '',
     linkedin_url text not null default '',
     description text not null default '',
     achievements jsonb not null default '[]'::jsonb,
     category_tags jsonb not null default '[]'::jsonb
 );
 
+-- Private mentor contact details (never publicly/anon readable; shared only after accepted swap or explicit consent)
+create table if not exists public.mentor_contacts (
+    mentor_id text primary key references public.mentors(id) on delete cascade,
+    phone text not null default '',
+    email text not null default '',
+    allow_contact_share boolean not null default false,
+    updated_at timestamptz not null default now()
+);
+
+-- Migrate legacy phone/email columns out of public.mentors into public.mentor_contacts idempotently
+do $$
+begin
+    if exists (
+        select 1
+        from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'mentors'
+          and column_name = 'phone'
+    ) and exists (
+        select 1
+        from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'mentors'
+          and column_name = 'email'
+    ) then
+        execute $sql$
+            insert into public.mentor_contacts (mentor_id, phone, email, allow_contact_share)
+            select
+                m.id,
+                coalesce(m.phone, ''),
+                coalesce(m.email, ''),
+                false
+            from public.mentors m
+            on conflict (mentor_id) do update
+            set
+                phone = case
+                    when btrim(public.mentor_contacts.phone) = '' then excluded.phone
+                    else public.mentor_contacts.phone
+                end,
+                email = case
+                    when btrim(public.mentor_contacts.email) = '' then excluded.email
+                    else public.mentor_contacts.email
+                end,
+                updated_at = now()
+        $sql$;
+    elsif exists (
+        select 1
+        from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'mentors'
+          and column_name = 'phone'
+    ) then
+        execute $sql$
+            insert into public.mentor_contacts (mentor_id, phone, allow_contact_share)
+            select m.id, coalesce(m.phone, ''), false
+            from public.mentors m
+            on conflict (mentor_id) do update
+            set
+                phone = case
+                    when btrim(public.mentor_contacts.phone) = '' then excluded.phone
+                    else public.mentor_contacts.phone
+                end,
+                updated_at = now()
+        $sql$;
+    elsif exists (
+        select 1
+        from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'mentors'
+          and column_name = 'email'
+    ) then
+        execute $sql$
+            insert into public.mentor_contacts (mentor_id, email, allow_contact_share)
+            select m.id, coalesce(m.email, ''), false
+            from public.mentors m
+            on conflict (mentor_id) do update
+            set
+                email = case
+                    when btrim(public.mentor_contacts.email) = '' then excluded.email
+                    else public.mentor_contacts.email
+                end,
+                updated_at = now()
+        $sql$;
+    end if;
+end $$;
+
+alter table public.mentors drop column if exists phone;
+alter table public.mentors drop column if exists email;
+
 alter table public.mentors enable row level security;
+revoke insert, update, delete, truncate on table public.mentors from public, anon, authenticated;
+grant select on table public.mentors to anon, authenticated;
 
 drop policy if exists "Mentors readable by everyone" on public.mentors;
 create policy "Mentors readable by everyone"
     on public.mentors for select
     to anon, authenticated
     using (true);
+
+-- Explicit safe public view for catalog mentors (no phone/email columns)
+create or replace view public.mentors_public
+with (security_invoker = true) as
+select
+    id,
+    name,
+    role,
+    rating,
+    experience_years,
+    likes_label,
+    swaps_label,
+    reviews_count,
+    avatar_key,
+    linkedin_url,
+    description,
+    achievements,
+    category_tags
+from public.mentors;
+
+revoke all on table public.mentors_public from public, anon, authenticated;
+grant select on table public.mentors_public to anon, authenticated;
+
+-- Lock down private contact table completely; access only via service role or get_mentor_contact() RPC
+alter table public.mentor_contacts enable row level security;
+revoke all on table public.mentor_contacts from public, anon, authenticated;
 
 -- 3. COURSES CATALOG (Public Read)
 create table if not exists public.courses (
@@ -784,6 +899,63 @@ create policy "Senders can withdraw pending swap requests"
         )
         and status in ('PENDING', 'SEEN')
     );
+
+-- Controlled mentor contact access: requires authenticated caller AND either
+-- explicit consent (allow_contact_share = true) or an accepted swap with the mentor.
+-- Rejects colluding-account spoofing by requiring recipient_id IS NULL for catalog
+-- mentor IDs (which only backend/service role can accept) or recipient_id = mentor_id.
+create or replace function public.get_mentor_contact(p_mentor_id text)
+returns table (
+    mentor_id text,
+    phone text,
+    email text
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_target_id text := btrim(coalesce(p_mentor_id, ''));
+begin
+    if v_uid is null or v_target_id = '' then
+        return;
+    end if;
+
+    return query
+    select
+        mc.mentor_id,
+        mc.phone,
+        mc.email
+    from public.mentor_contacts mc
+    where lower(mc.mentor_id) = lower(v_target_id)
+      and (
+          mc.allow_contact_share = true
+          or exists (
+              select 1
+              from public.swap_requests sr
+              where sr.status = 'ACCEPTED'
+                and (
+                    (
+                        (sr.sender_id = v_uid or sr.user_id = v_uid)
+                        and (
+                            (sr.recipient_id is null and lower(btrim(sr.mentor_id)) = lower(mc.mentor_id))
+                            or (sr.recipient_id is not null and lower(sr.recipient_id::text) = lower(mc.mentor_id))
+                        )
+                    )
+                    or (
+                        sr.recipient_id = v_uid
+                        and lower(coalesce(sr.sender_id, sr.user_id)::text) = lower(mc.mentor_id)
+                    )
+                )
+          )
+      )
+    limit 1;
+end;
+$$;
+
+revoke execute on function public.get_mentor_contact(text) from public, anon;
+grant execute on function public.get_mentor_contact(text) to authenticated;
 
 -- 6. CHAT THREADS & MESSAGES (Bidirectional peer-to-peer realtime chat)
 create table if not exists public.chat_threads (
@@ -2743,18 +2915,31 @@ exception when duplicate_object then null;
 end $$;
 
 -- 12. SEED MENTORS, COURSES & COMMUNITIES
-insert into public.mentors (id, name, role, rating, experience_years, likes_label, swaps_label, reviews_count, avatar_key, phone, email, linkedin_url, description, achievements, category_tags)
+insert into public.mentors (id, name, role, rating, experience_years, likes_label, swaps_label, reviews_count, avatar_key, linkedin_url, description, achievements, category_tags)
 values
-('james_smith', 'James Smith', 'Musician', 4.6, 5, '5K+', '60+', 128, 'avatar_james', '030-29843-74598', 'james.smith@skillcircle.app', 'https://www.linkedin.com/feed/', 'Highly skilled musician with over 5 years in composing and producing across genres.', '["Released two successful albums", "Best Original Soundtrack at XYZ Film Festival", "Collaborated with renowned artists"]'::jsonb, '["Musician","Producer","Guitar","Audio"]'::jsonb),
-('robbie_harrison', 'Robbie Harrison', 'Musician', 4.8, 8, '3K+', '65+', 146, 'avatar_robbie', '030-29843-74598', 'robbie.harrison@skillcircle.app', 'https://www.linkedin.com/feed/', 'Passionate musician with over 8 years of composing and producing experience.', '["Released two successful albums", "Awarded Best Original Soundtrack", "Collaborated with renowned artists"]'::jsonb, '["Musician","Acoustic","Songwriting","Vocals"]'::jsonb),
-('elvin_bond', 'Elvin Bond', 'Musician', 4.5, 4, '4K+', '50+', 151, 'avatar_elvin', '041-88210-19204', 'elvin.bond@skillcircle.app', 'https://www.linkedin.com/feed/', 'Session guitarist and live sound engineer specializing in acoustic arrangements.', '["Performed 120+ live acoustic sets", "Mentored 45+ guitarists", "Published ear-training workbook"]'::jsonb, '["Musician","Guitar","Mixing"]'::jsonb),
-('neha_mayumi', 'Neha Mayumi', 'Musician', 4.9, 6, '7K+', '70+', 228, 'avatar_neha', '022-48120-93411', 'neha.mayumi@skillcircle.app', 'https://www.linkedin.com/feed/', 'Classical pianist and electronic music composer blending orchestral harmony with synth production.', '["Featured composer at Indie Sound Showcase", "Coached 80+ piano students", "Scored 4 short documentaries"]'::jsonb, '["Musician","Piano","Synth","Composition"]'::jsonb),
-('jessamine_mumtaz', 'Jessamine Mumtaz', 'Designer', 4.7, 4, '258', '23', 19, 'avatar_jessamine', '055-31209-44108', 'jessamine.mumtaz@skillcircle.app', 'https://www.linkedin.com/feed/', 'Product and brand graphic designer crafting cohesive design systems and mobile prototypes.', '["Led UI/UX redesign for 3 consumer apps", "Speaker at Community Design Jam", "Published 15+ Figma UI kits"]'::jsonb, '["Graphic Designer","Designer","Figma","UI/UX"]'::jsonb),
-('marcus_vance', 'Marcus Vance', 'Stock Trader', 4.6, 5, '500+', '41', 200, 'avatar_marcus', '031-90412-55821', 'marcus.vance@skillcircle.app', 'https://www.linkedin.com/feed/', 'Quantitative market analyst teaching risk management and financial modeling.', '["Conducted 60+ peer workshops", "Built backtesting workbooks", "Top-rated finance mentor"]'::jsonb, '["Stock Trader","Finance","Coder"]'::jsonb),
-('aria_lin', 'Aria Lin', 'Coder', 4.9, 7, '6K+', '82+', 194, 'avatar_designer_7', '044-77123-88201', 'aria.lin@skillcircle.app', 'https://www.linkedin.com/feed/', 'Mobile software architect teaching clean architecture and modern UI design.', '["Shipped 6 consumer mobile apps", "Mentored 50+ mobile developers", "Author of mobile architecture guides"]'::jsonb, '["Coder","Mobile","Architecture","UI/UX"]'::jsonb),
-('devon_cross', 'Devon Cross', 'Fitness Coach', 4.8, 6, '3.4K', '48+', 112, 'avatar_designer_6', '029-44109-66712', 'devon.cross@skillcircle.app', 'https://www.linkedin.com/feed/', 'Certified strength & mobility coach helping creators build sustainable posture and endurance.', '["NASM Certified Personal Trainer", "Designed desk-recovery programs", "5 marathons completed"]'::jsonb, '["Fitness Coach","Mobility","Strength"]'::jsonb),
-('maya_santos', 'Maya Santos', 'Dancer', 4.8, 5, '4.2K', '54+', 134, 'avatar_designer_8', '019-55201-77102', 'maya.santos@skillcircle.app', 'https://www.linkedin.com/feed/', 'Contemporary choreographer and hip-hop instructor teaching rhythm and movement.', '["Lead choreographer at Urban Fusion", "Taught 200+ dance swaps", "National showcase finalist"]'::jsonb, '["Dancer","Choreography","Rhythm"]'::jsonb)
+('james_smith', 'James Smith', 'Musician', 4.6, 5, '5K+', '60+', 128, 'avatar_james', 'https://www.linkedin.com/feed/', 'Highly skilled musician with over 5 years in composing and producing across genres.', '["Released two successful albums", "Best Original Soundtrack at XYZ Film Festival", "Collaborated with renowned artists"]'::jsonb, '["Musician","Producer","Guitar","Audio"]'::jsonb),
+('robbie_harrison', 'Robbie Harrison', 'Musician', 4.8, 8, '3K+', '65+', 146, 'avatar_robbie', 'https://www.linkedin.com/feed/', 'Passionate musician with over 8 years of composing and producing experience.', '["Released two successful albums", "Awarded Best Original Soundtrack", "Collaborated with renowned artists"]'::jsonb, '["Musician","Acoustic","Songwriting","Vocals"]'::jsonb),
+('elvin_bond', 'Elvin Bond', 'Musician', 4.5, 4, '4K+', '50+', 151, 'avatar_elvin', 'https://www.linkedin.com/feed/', 'Session guitarist and live sound engineer specializing in acoustic arrangements.', '["Performed 120+ live acoustic sets", "Mentored 45+ guitarists", "Published ear-training workbook"]'::jsonb, '["Musician","Guitar","Mixing"]'::jsonb),
+('neha_mayumi', 'Neha Mayumi', 'Musician', 4.9, 6, '7K+', '70+', 228, 'avatar_neha', 'https://www.linkedin.com/feed/', 'Classical pianist and electronic music composer blending orchestral harmony with synth production.', '["Featured composer at Indie Sound Showcase", "Coached 80+ piano students", "Scored 4 short documentaries"]'::jsonb, '["Musician","Piano","Synth","Composition"]'::jsonb),
+('jessamine_mumtaz', 'Jessamine Mumtaz', 'Designer', 4.7, 4, '258', '23', 19, 'avatar_jessamine', 'https://www.linkedin.com/feed/', 'Product and brand graphic designer crafting cohesive design systems and mobile prototypes.', '["Led UI/UX redesign for 3 consumer apps", "Speaker at Community Design Jam", "Published 15+ Figma UI kits"]'::jsonb, '["Graphic Designer","Designer","Figma","UI/UX"]'::jsonb),
+('marcus_vance', 'Marcus Vance', 'Stock Trader', 4.6, 5, '500+', '41', 200, 'avatar_marcus', 'https://www.linkedin.com/feed/', 'Quantitative market analyst teaching risk management and financial modeling.', '["Conducted 60+ peer workshops", "Built backtesting workbooks", "Top-rated finance mentor"]'::jsonb, '["Stock Trader","Finance","Coder"]'::jsonb),
+('aria_lin', 'Aria Lin', 'Coder', 4.9, 7, '6K+', '82+', 194, 'avatar_designer_7', 'https://www.linkedin.com/feed/', 'Mobile software architect teaching clean architecture and modern UI design.', '["Shipped 6 consumer mobile apps", "Mentored 50+ mobile developers", "Author of mobile architecture guides"]'::jsonb, '["Coder","Mobile","Architecture","UI/UX"]'::jsonb),
+('devon_cross', 'Devon Cross', 'Fitness Coach', 4.8, 6, '3.4K', '48+', 112, 'avatar_designer_6', 'https://www.linkedin.com/feed/', 'Certified strength & mobility coach helping creators build sustainable posture and endurance.', '["NASM Certified Personal Trainer", "Designed desk-recovery programs", "5 marathons completed"]'::jsonb, '["Fitness Coach","Mobility","Strength"]'::jsonb),
+('maya_santos', 'Maya Santos', 'Dancer', 4.8, 5, '4.2K', '54+', 134, 'avatar_designer_8', 'https://www.linkedin.com/feed/', 'Contemporary choreographer and hip-hop instructor teaching rhythm and movement.', '["Lead choreographer at Urban Fusion", "Taught 200+ dance swaps", "National showcase finalist"]'::jsonb, '["Dancer","Choreography","Rhythm"]'::jsonb)
 on conflict (id) do nothing;
+
+insert into public.mentor_contacts (mentor_id, phone, email, allow_contact_share)
+values
+('james_smith', '030-29843-74598', 'james.smith@skillcircle.app', false),
+('robbie_harrison', '030-29843-74598', 'robbie.harrison@skillcircle.app', false),
+('elvin_bond', '041-88210-19204', 'elvin.bond@skillcircle.app', false),
+('neha_mayumi', '022-48120-93411', 'neha.mayumi@skillcircle.app', false),
+('jessamine_mumtaz', '055-31209-44108', 'jessamine.mumtaz@skillcircle.app', false),
+('marcus_vance', '031-90412-55821', 'marcus.vance@skillcircle.app', false),
+('aria_lin', '044-77123-88201', 'aria.lin@skillcircle.app', false),
+('devon_cross', '029-44109-66712', 'devon.cross@skillcircle.app', false),
+('maya_santos', '019-55201-77102', 'maya.santos@skillcircle.app', false)
+on conflict (mentor_id) do nothing;
 
 insert into public.courses (id, title, instructor, students_label, duration_label, thumbnail_key, category, summary, lessons)
 values

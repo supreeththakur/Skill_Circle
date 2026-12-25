@@ -121,6 +121,29 @@ data class MemberDirectoryRow(
     @SerialName("likes_count") val likesCount: Int = 0
 )
 
+val PUBLIC_MENTOR_COLUMNS: List<String> = listOf(
+    "id",
+    "name",
+    "role",
+    "rating",
+    "experience_years",
+    "likes_label",
+    "swaps_label",
+    "reviews_count",
+    "avatar_key",
+    "linkedin_url",
+    "description",
+    "achievements",
+    "category_tags"
+)
+
+val PRIVATE_MENTOR_CONTACT_COLUMNS: Set<String> = setOf("phone", "email")
+
+/**
+ * Public catalog mentor DTO backed by `public.mentors_public`.
+ * Private contact details (`phone`, `email`) are intentionally excluded so
+ * anonymous/public reads can never expose or deserialize them.
+ */
 @Serializable
 data class MentorRow(
     val id: String,
@@ -132,13 +155,22 @@ data class MentorRow(
     @SerialName("swaps_label") val swapsLabel: String = "0",
     @SerialName("reviews_count") val reviewsCount: Int = 0,
     @SerialName("avatar_key") val avatarKey: String = "avatar_robbie",
-    val phone: String = "",
-    val email: String = "",
     @SerialName("linkedin_url") val linkedinUrl: String = "",
     val description: String = "",
     val achievements: List<String> = emptyList(),
     @SerialName("category_tags") val categoryTags: List<String> = emptyList(),
     val username: String = ""
+)
+
+/**
+ * Private contact details returned exclusively by `get_mentor_contact(p_mentor_id)`
+ * for authenticated users with an accepted swap or explicit consent.
+ */
+@Serializable
+data class MentorContactRow(
+    @SerialName("mentor_id") val mentorId: String,
+    val phone: String = "",
+    val email: String = ""
 )
 
 @Serializable

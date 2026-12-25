@@ -11,7 +11,11 @@ import com.skillcircle.backend.CreditLedgerRow
 import com.skillcircle.backend.CreditRpcResult
 import com.skillcircle.backend.HistoryLogRow
 import com.skillcircle.backend.MemberDirectoryRow
+import com.skillcircle.backend.MentorContactRow
+import com.skillcircle.backend.MentorRow
+import com.skillcircle.backend.PRIVATE_MENTOR_CONTACT_COLUMNS
 import com.skillcircle.backend.PROTECTED_PROFILE_COLUMNS
+import com.skillcircle.backend.PUBLIC_MENTOR_COLUMNS
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.ProfileUpdatePayload
 import com.skillcircle.backend.ScheduledClassRow
@@ -1667,5 +1671,75 @@ class SkillCircleTest {
         assertEquals(alice, decodedRpc.scheduledClass?.userId)
         assertEquals(bob, decodedRpc.scheduledClass?.partnerId)
         assertEquals("invite_alice_1", decodedRpc.scheduledClass?.sourceInviteMessageId)
+    }
+
+    @Test
+    fun publicMentorDataExcludesContactDetailsAndContactDtoRoundTrips() {
+        // Public mentor query column list must never request private contact columns
+        val lowerColumns = PUBLIC_MENTOR_COLUMNS.map { it.lowercase() }.toSet()
+        PRIVATE_MENTOR_CONTACT_COLUMNS.forEach { contactCol ->
+            assertFalse(
+                contactCol.lowercase() in lowerColumns,
+                "PUBLIC_MENTOR_COLUMNS must not include $contactCol"
+            )
+        }
+        assertTrue("id" in lowerColumns)
+        assertTrue("name" in lowerColumns)
+        assertTrue("role" in lowerColumns)
+        assertTrue("description" in lowerColumns)
+
+        // MentorRow must ignore legacy phone/email fields on decode and never emit them on encode
+        val legacyMentorJson = """
+            {
+              "id": "james_smith",
+              "name": "James Smith",
+              "role": "Musician",
+              "rating": 4.6,
+              "experience_years": 5,
+              "likes_label": "5K+",
+              "swaps_label": "60+",
+              "reviews_count": 128,
+              "avatar_key": "avatar_james",
+              "phone": "030-29843-74598",
+              "email": "james.smith@skillcircle.app",
+              "linkedin_url": "https://www.linkedin.com/feed/",
+              "description": "Musician bio",
+              "achievements": ["Album 1"],
+              "category_tags": ["Musician"]
+            }
+        """.trimIndent()
+        val decodedMentor = tolerantJson.decodeFromString<MentorRow>(legacyMentorJson)
+        assertEquals("james_smith", decodedMentor.id)
+        assertEquals("James Smith", decodedMentor.name)
+
+        val reencodedMentor = tolerantJson.encodeToString(MentorRow.serializer(), decodedMentor)
+        assertFalse(reencodedMentor.contains("030-29843-74598"))
+        assertFalse(reencodedMentor.contains("james.smith@skillcircle.app"))
+        assertFalse(reencodedMentor.contains("\"phone\""))
+        assertFalse(reencodedMentor.contains("\"email\""))
+
+        // Seeded public mentor catalog must not contain phone numbers or emails
+        SeedData.mentors.forEach { mentor ->
+            assertTrue(mentor.phone.isEmpty(), "Seed mentor ${mentor.id} must not expose phone")
+            assertTrue(mentor.email.isEmpty(), "Seed mentor ${mentor.id} must not expose email")
+        }
+
+        // Accepted-swap contact DTO serializes cleanly
+        val contact = MentorContactRow(
+            mentorId = "james_smith",
+            phone = "030-29843-74598",
+            email = "james.smith@skillcircle.app"
+        )
+        val encodedContact = tolerantJson.encodeToString(MentorContactRow.serializer(), contact)
+        val decodedContact = tolerantJson.decodeFromString<MentorContactRow>(encodedContact)
+        assertEquals(contact, decodedContact)
+
+        // Blank mentorId must fail closed before network access
+        val backend = SupabaseBackend()
+        runBlocking {
+            val blankResult = backend.fetchAcceptedMentorContact("   ")
+            assertTrue(blankResult.isFailure)
+            assertTrue(blankResult.exceptionOrNull() is IllegalArgumentException)
+        }
     }
 }
