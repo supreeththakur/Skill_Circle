@@ -142,6 +142,11 @@ data class SwapEntry(
     val recipientId: String? = null,
     val senderName: String = "",
     val recipientName: String = "",
+    val teachSkill: String = "",
+    val learnSkill: String = "",
+    val proposedTime: String = "",
+    val mode: String = "",
+    val message: String = "",
     val createdAt: String? = null,
     val updatedAt: String? = null
 ) {
@@ -468,6 +473,43 @@ fun shouldNotifySwapStatusUpdate(
         swapRecipientId != currentUserId
     return isSender && (newStatus == SwapStatus.ACCEPTED || newStatus == SwapStatus.DECLINED)
 }
+
+fun formatSwapNote(
+    teachSkill: String,
+    learnSkill: String,
+    proposedTime: String,
+    mode: String,
+    message: String = ""
+): String {
+    val pairPart = listOf(teachSkill.trim(), learnSkill.trim())
+        .filter { it.isNotEmpty() }
+        .joinToString(" ↔ ")
+    val head = listOf(pairPart, proposedTime.trim(), mode.trim())
+        .filter { it.isNotEmpty() }
+        .joinToString(" • ")
+        .ifBlank { "Skill swap request" }
+    val cleanMsg = message.trim()
+    return if (cleanMsg.isNotEmpty()) "$head | $cleanMsg" else head
+}
+
+fun canAcceptOrDeclineSwap(
+    currentUserId: String,
+    swapSenderId: String,
+    swapRecipientId: String?,
+    status: SwapStatus
+): Boolean =
+    !swapRecipientId.isNullOrBlank() &&
+        swapRecipientId == currentUserId &&
+        swapSenderId != currentUserId &&
+        (status == SwapStatus.PENDING || status == SwapStatus.SEEN)
+
+fun canWithdrawPendingSwap(
+    currentUserId: String,
+    swapSenderId: String,
+    status: SwapStatus
+): Boolean =
+    swapSenderId == currentUserId &&
+        (status == SwapStatus.PENDING || status == SwapStatus.SEEN)
 
 fun parseSwapSummary(note: String): String {
     val clean = note.substringBefore(" |").trim()

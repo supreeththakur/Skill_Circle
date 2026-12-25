@@ -539,15 +539,28 @@ private fun parseSwapDetails(
     fallbackTeach: String,
     fallbackLearn: String
 ): Triple<String, String, String> {
+    if (entry.teachSkill.isNotBlank() || entry.learnSkill.isNotBlank() || entry.proposedTime.isNotBlank() || entry.mode.isNotBlank()) {
+        val rawTeach = entry.teachSkill.ifBlank { fallbackTeach }
+        val rawLearn = entry.learnSkill.ifBlank { fallbackLearn }
+        val youTeach = if (entry.isSentByMe) rawTeach else rawLearn
+        val youLearn = if (entry.isSentByMe) rawLearn else rawTeach
+        val timeText = listOf(entry.proposedTime.trim(), entry.mode.trim())
+            .filter { it.isNotEmpty() }
+            .joinToString(" • ")
+            .ifBlank { "Proposed time pending" }
+        return Triple(youTeach, youLearn, timeText)
+    }
     val cleanNote = entry.note.substringBefore(" |").trim()
     return if (cleanNote.contains("↔")) {
         val mainPart = cleanNote.substringBefore(" •").trim()
-        val teach = mainPart.substringBefore("↔").trim().ifBlank { fallbackTeach }
-        val learn = mainPart.substringAfter("↔").trim().ifBlank { fallbackLearn }
-        val time = cleanNote.substringAfter("•", "Wed, 25 Nov · 6 pm").trim()
-        Triple(teach, learn, time)
+        val rawTeach = mainPart.substringBefore("↔").trim().ifBlank { fallbackTeach }
+        val rawLearn = mainPart.substringAfter("↔").trim().ifBlank { fallbackLearn }
+        val youTeach = if (entry.isSentByMe) rawTeach else rawLearn
+        val youLearn = if (entry.isSentByMe) rawLearn else rawTeach
+        val time = cleanNote.substringAfter("•", "Proposed time pending").trim()
+        Triple(youTeach, youLearn, time)
     } else {
-        Triple(fallbackTeach, fallbackLearn, "Wed, 25 Nov · 6 pm")
+        Triple(fallbackTeach, fallbackLearn, "Proposed time pending")
     }
 }
 
@@ -676,11 +689,11 @@ private fun SwapRequestGlassCard(
                     )
                 } else if (entry.status == SwapStatus.ACCEPTED) {
                     SecondaryButton(
-                        text = "Unswap",
+                        text = "View profile",
                         height = 44.dp,
                         fontSize = 14,
-                        onClick = onUnswap,
-                        modifier = Modifier.weight(0.85f)
+                        onClick = onOpenProfile,
+                        modifier = Modifier.weight(0.95f)
                     )
                     PrimaryButton(
                         text = "Message",
@@ -688,9 +701,9 @@ private fun SwapRequestGlassCard(
                         fontSize = 14,
                         leading = { ChatBubbleOutlineIcon(tint = Color.White, size = 16.dp) },
                         onClick = onMessage,
-                        modifier = Modifier.weight(1.3f)
+                        modifier = Modifier.weight(1.25f)
                     )
-                } else {
+                } else if (entry.isSentByMe && (entry.status == SwapStatus.PENDING || entry.status == SwapStatus.SEEN)) {
                     SecondaryButton(
                         text = "Withdraw",
                         height = 44.dp,
@@ -704,6 +717,14 @@ private fun SwapRequestGlassCard(
                         fontSize = 14,
                         onClick = onOpenProfile,
                         modifier = Modifier.weight(1.2f)
+                    )
+                } else {
+                    PrimaryButton(
+                        text = "View profile",
+                        height = 44.dp,
+                        fontSize = 14,
+                        onClick = onOpenProfile,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

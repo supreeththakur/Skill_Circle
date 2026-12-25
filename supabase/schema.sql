@@ -269,10 +269,16 @@ create policy "Users manage own community memberships"
 create table if not exists public.swap_requests (
     id text primary key,
     user_id uuid not null references auth.users(id) on delete cascade,
+    sender_id uuid references auth.users(id) on delete cascade,
     recipient_id uuid references auth.users(id) on delete cascade,
     mentor_id text not null,
     sender_name text not null default '',
     recipient_name text not null default '',
+    teach_skill text not null default '',
+    learn_skill text not null default '',
+    proposed_time text not null default '',
+    mode text not null default '',
+    message text not null default '',
     is_sent_by_me boolean not null default true,
     status text not null default 'PENDING',
     note text not null default 'Skill swap request',
@@ -280,14 +286,24 @@ create table if not exists public.swap_requests (
     updated_at timestamptz not null default now()
 );
 
+alter table public.swap_requests add column if not exists sender_id uuid references auth.users(id) on delete cascade;
 alter table public.swap_requests add column if not exists recipient_id uuid references auth.users(id) on delete cascade;
 alter table public.swap_requests add column if not exists sender_name text not null default '';
 alter table public.swap_requests add column if not exists recipient_name text not null default '';
+alter table public.swap_requests add column if not exists teach_skill text not null default '';
+alter table public.swap_requests add column if not exists learn_skill text not null default '';
+alter table public.swap_requests add column if not exists proposed_time text not null default '';
+alter table public.swap_requests add column if not exists mode text not null default '';
+alter table public.swap_requests add column if not exists message text not null default '';
 alter table public.swap_requests add column if not exists updated_at timestamptz not null default now();
 
--- Backfill recipient_id for existing swap requests whose mentor_id is a valid auth.users UUID
+-- Backfill sender_id, recipient_id, and structured proposal fields for existing rows
 do $$
 begin
+    update public.swap_requests
+    set sender_id = user_id
+    where sender_id is null;
+
     update public.swap_requests s
     set recipient_id = u.id
     from auth.users u
@@ -295,10 +311,107 @@ begin
       and s.mentor_id is not null
       and s.mentor_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       and u.id = s.mentor_id::uuid
-      and u.id <> s.user_id;
+      and u.id <> coalesce(s.sender_id, s.user_id);
+
+    update public.swap_requests
+    set
+        teach_skill = case
+            when btrim(teach_skill) = '' then btrim(split_part(split_part(split_part(note, '|', 1), '•', 1), '↔', 1))
+            else teach_skill
+        end,
+        learn_skill = case
+            when btrim(learn_skill) = '' then btrim(split_part(split_part(split_part(note, '|', 1), '•', 1), '↔', 2))
+            else learn_skill
+        end,
+        proposed_time = case
+            when btrim(proposed_time) = '' then btrim(split_part(split_part(note, '|', 1), '•', 2))
+            else proposed_time
+        end,
+        mode = case
+            when btrim(mode) = '' then btrim(split_part(split_part(note, '|', 1), '•', 3))
+            else mode
+        end,
+        message = case
+            when btrim(message) = '' and position('|' in note) > 0 then btrim(substr(note, position('|' in note) + 1))
+            else message
+        end
+    where note like '%↔%'
+      and (
+          btrim(teach_skill) = ''
+          or btrim(learn_skill) = ''
+          or btrim(proposed_time) = ''
+          or btrim(mode) = ''
+          or (btrim(message) = '' and position('|' in note) > 0)
+      );
 end $$;
 
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'swap_requests_status_check'
+          and conrelid = 'public.swap_requests'::regclass
+    ) then
+        alter table public.swap_requests
+            add constraint swap_requests_status_check
+            check (status in ('PENDING', 'SEEN', 'ACCEPTED', 'DECLINED'));
+    end if;
+end $$;
+
+create or replace function public.enforce_swap_request_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' then
+        if new.sender_id is null then
+            new.sender_id := new.user_id;
+        end if;
+        if new.user_id is null then
+            new.user_id := new.sender_id;
+        end if;
+        if new.sender_id is distinct from new.user_id then
+            raise exception 'sender_id must match user_id';
+        end if;
+        new.updated_at := now();
+        return new;
+    end if;
+
+    -- On UPDATE, authenticated callers may only transition status (and updated_at)
+    if (select auth.uid()) is not null then
+        if new.id is distinct from old.id
+           or new.user_id is distinct from old.user_id
+           or new.sender_id is distinct from old.sender_id
+           or new.recipient_id is distinct from old.recipient_id
+           or new.mentor_id is distinct from old.mentor_id
+           or new.sender_name is distinct from old.sender_name
+           or new.recipient_name is distinct from old.recipient_name
+           or new.teach_skill is distinct from old.teach_skill
+           or new.learn_skill is distinct from old.learn_skill
+           or new.proposed_time is distinct from old.proposed_time
+           or new.mode is distinct from old.mode
+           or new.message is distinct from old.message
+           or new.is_sent_by_me is distinct from old.is_sent_by_me
+           or new.note is distinct from old.note
+           or new.created_at is distinct from old.created_at then
+            raise exception 'Only swap status can be updated';
+        end if;
+    end if;
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_swap_request_invariants() from public, anon, authenticated;
+
+drop trigger if exists trg_swap_requests_invariants on public.swap_requests;
+create trigger trg_swap_requests_invariants
+    before insert or update on public.swap_requests
+    for each row execute procedure public.enforce_swap_request_invariants();
+
 create index if not exists idx_swap_requests_user_id on public.swap_requests (user_id);
+create index if not exists idx_swap_requests_sender_id on public.swap_requests (sender_id);
 create index if not exists idx_swap_requests_recipient_id on public.swap_requests (recipient_id);
 create index if not exists idx_swap_requests_updated_at on public.swap_requests (updated_at desc);
 
@@ -309,26 +422,49 @@ drop policy if exists "Participants can view swap requests" on public.swap_reque
 create policy "Participants can view swap requests"
     on public.swap_requests for select
     to authenticated
-    using ((select auth.uid()) = user_id or (select auth.uid()) = recipient_id);
+    using (
+        (select auth.uid()) = sender_id
+        or (select auth.uid()) = user_id
+        or (select auth.uid()) = recipient_id
+    );
 
 drop policy if exists "Senders can create swap requests" on public.swap_requests;
 create policy "Senders can create swap requests"
     on public.swap_requests for insert
     to authenticated
-    with check ((select auth.uid()) = user_id);
+    with check (
+        (select auth.uid()) = user_id
+        and (sender_id is null or (select auth.uid()) = sender_id)
+        and (recipient_id is null or recipient_id <> (select auth.uid()))
+        and status in ('PENDING', 'SEEN')
+    );
 
 drop policy if exists "Participants can update swap requests" on public.swap_requests;
-create policy "Participants can update swap requests"
+drop policy if exists "Recipients can respond to swap requests" on public.swap_requests;
+create policy "Recipients can respond to swap requests"
     on public.swap_requests for update
     to authenticated
-    using ((select auth.uid()) = user_id or (select auth.uid()) = recipient_id)
-    with check ((select auth.uid()) = user_id or (select auth.uid()) = recipient_id);
+    using (
+        (select auth.uid()) = recipient_id
+        and status in ('PENDING', 'SEEN')
+    )
+    with check (
+        (select auth.uid()) = recipient_id
+        and status in ('ACCEPTED', 'DECLINED', 'SEEN')
+    );
 
 drop policy if exists "Participants can delete swap requests" on public.swap_requests;
-create policy "Participants can delete swap requests"
+drop policy if exists "Senders can withdraw pending swap requests" on public.swap_requests;
+create policy "Senders can withdraw pending swap requests"
     on public.swap_requests for delete
     to authenticated
-    using ((select auth.uid()) = user_id or (select auth.uid()) = recipient_id);
+    using (
+        (
+            (select auth.uid()) = sender_id
+            or (select auth.uid()) = user_id
+        )
+        and status in ('PENDING', 'SEEN')
+    );
 
 -- 6. CHAT THREADS & MESSAGES (Bidirectional peer-to-peer realtime chat)
 create table if not exists public.chat_threads (

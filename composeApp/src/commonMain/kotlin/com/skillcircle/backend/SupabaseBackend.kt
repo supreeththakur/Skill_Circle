@@ -386,6 +386,7 @@ class SupabaseBackend {
             c.postgrest["swap_requests"].select {
                 filter {
                     or {
+                        eq("sender_id", userId)
                         eq("user_id", userId)
                         eq("recipient_id", userId)
                     }
@@ -393,9 +394,24 @@ class SupabaseBackend {
             }.decodeList<SwapRequestRow>()
         }.recoverCatching { err ->
             if (isMissingColumnError(err)) {
-                c.postgrest["swap_requests"].select {
-                    filter { eq("user_id", userId) }
-                }.decodeList<SwapRequestRow>()
+                runCatching {
+                    c.postgrest["swap_requests"].select {
+                        filter {
+                            or {
+                                eq("user_id", userId)
+                                eq("recipient_id", userId)
+                            }
+                        }
+                    }.decodeList<SwapRequestRow>()
+                }.recoverCatching { legacyErr ->
+                    if (isMissingColumnError(legacyErr)) {
+                        c.postgrest["swap_requests"].select {
+                            filter { eq("user_id", userId) }
+                        }.decodeList<SwapRequestRow>()
+                    } else {
+                        throw legacyErr
+                    }
+                }.getOrThrow()
             } else {
                 throw err
             }
@@ -408,17 +424,42 @@ class SupabaseBackend {
 
     suspend fun upsertSwap(row: SwapRequestRow): Result<Unit> = runCatching {
         val c = ensureClient()
-        val fullJson = backendJson.encodeToJsonElement(SwapRequestRow.serializer(), row).jsonObject
+        val normalized = row.copy(senderId = row.effectiveSenderId)
+        val fullJson = backendJson.encodeToJsonElement(SwapRequestRow.serializer(), normalized).jsonObject
         val payload = encodeWithoutNulls(fullJson)
         runCatching {
             c.postgrest["swap_requests"].upsert(payload)
         }.recoverCatching { err ->
             if (isMissingColumnError(err)) {
-                val legacyPayload = encodeWithoutNulls(
+                val intermediatePayload = encodeWithoutNulls(
                     fullJson,
-                    dropKeys = setOf("recipient_id", "sender_name", "recipient_name", "created_at", "updated_at")
+                    dropKeys = setOf("sender_id", "teach_skill", "learn_skill", "proposed_time", "mode", "message")
                 )
-                c.postgrest["swap_requests"].upsert(legacyPayload)
+                runCatching {
+                    c.postgrest["swap_requests"].upsert(intermediatePayload)
+                }.recoverCatching { legacyErr ->
+                    if (isMissingColumnError(legacyErr)) {
+                        val legacyPayload = encodeWithoutNulls(
+                            fullJson,
+                            dropKeys = setOf(
+                                "sender_id",
+                                "recipient_id",
+                                "sender_name",
+                                "recipient_name",
+                                "teach_skill",
+                                "learn_skill",
+                                "proposed_time",
+                                "mode",
+                                "message",
+                                "created_at",
+                                "updated_at"
+                            )
+                        )
+                        c.postgrest["swap_requests"].upsert(legacyPayload)
+                    } else {
+                        throw legacyErr
+                    }
+                }.getOrThrow()
             } else {
                 throw err
             }

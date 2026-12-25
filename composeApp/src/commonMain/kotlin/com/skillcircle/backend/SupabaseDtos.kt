@@ -103,16 +103,25 @@ data class CommunityMemberRow(
 data class SwapRequestRow(
     val id: String,
     @SerialName("user_id") val userId: String,
+    @SerialName("sender_id") val senderId: String? = null,
     @SerialName("recipient_id") val recipientId: String? = null,
     @SerialName("mentor_id") val mentorId: String,
     @SerialName("sender_name") val senderName: String = "",
     @SerialName("recipient_name") val recipientName: String = "",
+    @SerialName("teach_skill") val teachSkill: String = "",
+    @SerialName("learn_skill") val learnSkill: String = "",
+    @SerialName("proposed_time") val proposedTime: String = "",
+    val mode: String = "",
+    val message: String = "",
     @SerialName("is_sent_by_me") val isSentByMe: Boolean = true,
     val status: String = "PENDING",
     val note: String = "Skill swap request",
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null
-)
+) {
+    val effectiveSenderId: String
+        get() = senderId?.takeIf { it.isNotBlank() } ?: userId
+}
 
 @Serializable
 data class ChatThreadRow(

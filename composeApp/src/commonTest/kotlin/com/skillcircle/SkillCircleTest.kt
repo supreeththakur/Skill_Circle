@@ -18,7 +18,10 @@ import com.skillcircle.model.UserProfile
 import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
+import com.skillcircle.model.canAcceptOrDeclineSwap
+import com.skillcircle.model.canWithdrawPendingSwap
 import com.skillcircle.model.canonicalDirectThreadId
+import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
@@ -429,19 +432,73 @@ class SkillCircleTest {
         val peerSwap = SwapRequestRow(
             id = "s2",
             userId = "11111111-1111-1111-1111-111111111111",
+            senderId = "11111111-1111-1111-1111-111111111111",
             recipientId = "22222222-2222-2222-2222-222222222222",
             mentorId = "22222222-2222-2222-2222-222222222222",
             senderName = "Alice",
             recipientName = "Bob",
+            teachSkill = "Python",
+            learnSkill = "Piano",
+            proposedTime = "Sat 5 pm",
+            mode = "Online",
+            message = "Excited to swap!",
             isSentByMe = true,
             status = "PENDING",
-            note = "Python ↔ Piano • Sat 5 pm • Online"
+            note = formatSwapNote("Python", "Piano", "Sat 5 pm", "Online", "Excited to swap!")
         )
         val encoded = Json.encodeToString(peerSwap)
+        assertTrue(encoded.contains("\"sender_id\":\"11111111-1111-1111-1111-111111111111\""))
         assertTrue(encoded.contains("\"recipient_id\":\"22222222-2222-2222-2222-222222222222\""))
+        assertTrue(encoded.contains("\"teach_skill\":\"Python\""))
+        assertTrue(encoded.contains("\"learn_skill\":\"Piano\""))
+        assertTrue(encoded.contains("\"proposed_time\":\"Sat 5 pm\""))
+        assertTrue(encoded.contains("\"mode\":\"Online\""))
+        assertTrue(encoded.contains("\"message\":\"Excited to swap!\""))
         assertTrue(encoded.contains("\"sender_name\":\"Alice\""))
         assertTrue(encoded.contains("\"recipient_name\":\"Bob\""))
         val decodedPeer = tolerantJson.decodeFromString<SwapRequestRow>(encoded)
         assertEquals(peerSwap, decodedPeer)
+        assertEquals("11111111-1111-1111-1111-111111111111", decodedLegacy.effectiveSenderId)
+        assertEquals("", decodedLegacy.teachSkill)
+    }
+
+    @Test
+    fun swapLifecyclePermissionsAndTwoAccountFlowMatchRls() {
+        val alice = "11111111-1111-1111-1111-111111111111"
+        val bob = "22222222-2222-2222-2222-222222222222"
+        val charlie = "33333333-3333-3333-3333-333333333333"
+
+        // Pending request: only recipient (Bob) can accept or decline
+        assertFalse(canAcceptOrDeclineSwap(alice, alice, bob, SwapStatus.PENDING))
+        assertTrue(canAcceptOrDeclineSwap(bob, alice, bob, SwapStatus.PENDING))
+        assertTrue(canAcceptOrDeclineSwap(bob, alice, bob, SwapStatus.SEEN))
+        assertFalse(canAcceptOrDeclineSwap(charlie, alice, bob, SwapStatus.PENDING))
+        // Once accepted or declined, even recipient cannot re-transition
+        assertFalse(canAcceptOrDeclineSwap(bob, alice, bob, SwapStatus.ACCEPTED))
+        assertFalse(canAcceptOrDeclineSwap(bob, alice, bob, SwapStatus.DECLINED))
+
+        // Pending request: only sender (Alice) can withdraw
+        assertTrue(canWithdrawPendingSwap(alice, alice, SwapStatus.PENDING))
+        assertTrue(canWithdrawPendingSwap(alice, alice, SwapStatus.SEEN))
+        assertFalse(canWithdrawPendingSwap(bob, alice, SwapStatus.PENDING))
+        assertFalse(canWithdrawPendingSwap(charlie, alice, SwapStatus.PENDING))
+        assertFalse(canWithdrawPendingSwap(alice, alice, SwapStatus.ACCEPTED))
+        assertFalse(canWithdrawPendingSwap(alice, alice, SwapStatus.DECLINED))
+
+        // Two-account accept & decline status notification flow
+        assertTrue(shouldNotifyIncomingSwap(bob, alice, bob, SwapStatus.PENDING, isBrandNew = true))
+        assertTrue(shouldNotifySwapStatusUpdate(alice, alice, bob, SwapStatus.PENDING, SwapStatus.ACCEPTED))
+        assertTrue(shouldNotifySwapStatusUpdate(alice, alice, bob, SwapStatus.PENDING, SwapStatus.DECLINED))
+
+        // Structured note formatting round-trip
+        assertEquals(
+            "Python ↔ Guitar • Fri 6 pm • Online | See you then",
+            formatSwapNote("Python", "Guitar", "Fri 6 pm", "Online", "See you then")
+        )
+        assertEquals(
+            "Python ↔ Guitar • Fri 6 pm • Online",
+            formatSwapNote("Python", "Guitar", "Fri 6 pm", "Online", "   ")
+        )
+        assertEquals("Skill swap request", formatSwapNote("", "", "", "", ""))
     }
 }
