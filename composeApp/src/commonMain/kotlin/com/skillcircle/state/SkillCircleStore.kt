@@ -40,6 +40,7 @@ import com.skillcircle.model.Mentor
 import com.skillcircle.model.ScheduleInviteState
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
+import com.skillcircle.model.SessionVerificationResult
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
@@ -71,7 +72,9 @@ import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.parseSwapSummary
 import com.skillcircle.model.resolveHasAdminRole
+import com.skillcircle.model.resolvePostSplashRoute
 import com.skillcircle.model.resolveScheduledClassStatus
+import com.skillcircle.model.resolveSessionRestoreDecision
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveBottomTabRoute
@@ -172,14 +175,13 @@ class SkillCircleStore {
     fun scrollStateFor(key: String): ScrollState =
         scrollStates.getOrPut(key) { ScrollState(0) }
 
-    private val initialLoginFlag = AppStorage.getBoolean("logged_in", false)
-    private val initialCachedUid = if (initialLoginFlag) supabase.persistedUserId() else null
-
     var backendStatus by mutableStateOf(BackendStatus.CONNECTING)
     var lastBackendError by mutableStateOf<String?>(null)
     var isAuthBusy by mutableStateOf(false)
-    var currentUserId by mutableStateOf<String?>(initialCachedUid)
+    var currentUserId by mutableStateOf<String?>(null)
     var isSessionRestorePending by mutableStateOf(true)
+    private var unauthenticatedSplashRoute by mutableStateOf<AppRoute>(AppRoute.Onboarding)
+    private var pendingExpiredSessionNotice = false
     private var splashMinDelayElapsed = false
     var primaryPhotoBytes by mutableStateOf<ByteArray?>(null)
     var secondaryPhotoBytes by mutableStateOf<ByteArray?>(null)
@@ -207,7 +209,7 @@ class SkillCircleStore {
     var isDrawerOpen by mutableStateOf(false)
     var toastMessage by mutableStateOf<String?>(null)
 
-    var isLoggedIn by mutableStateOf(initialLoginFlag && initialCachedUid != null)
+    var isLoggedIn by mutableStateOf(false)
     var rememberPassword by mutableStateOf(AppStorage.getBoolean("remember_pw", true))
     var notificationsEnabled by mutableStateOf(AppStorage.getBoolean("notifications_enabled", true))
     var rememberedEmail by mutableStateOf(AppStorage.getString("remembered_email", ""))
@@ -329,14 +331,7 @@ class SkillCircleStore {
         get() = scheduledClasses.isNotEmpty()
 
     init {
-        initialCachedUid?.let { uid ->
-            supabase.loadCachedProfile(uid)?.let { applyCachedProfile(it) }
-            val cachedHandle = AppStorage.getString("cached_username_$uid", "")
-            if (userProfile.username.isBlank() && cachedHandle.isNotBlank()) {
-                userProfile = userProfile.copy(username = normalizeUsername(cachedHandle))
-            }
-        }
-        initWeeklyRolloutState(initialCachedUid)
+        initWeeklyRolloutState(null)
         restoreSupabaseSession()
     }
 
@@ -590,15 +585,28 @@ class SkillCircleStore {
     fun onAppForegroundChanged(inForeground: Boolean) {
         val uid = currentUserId ?: return
         if (inForeground && isLoggedIn) {
-            refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
-            refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
-            refreshScheduledClasses(uid)
-            startRealtimeSync(uid)
-            val activeRoute = currentRoute
-            if (activeRoute is AppRoute.ChatThread) {
-                markThreadRead(activeRoute.threadId)
-            } else if (activeRoute == AppRoute.Swap(SwapTab.RECEIVED)) {
-                onSwapTabViewed(SwapTab.RECEIVED)
+            backendScope.launch {
+                val verification = runCatching { supabase.verifySession() }
+                    .getOrDefault(SessionVerificationResult.RefreshFailed)
+                if (currentUserId != uid || !isLoggedIn) return@launch
+                if (verification !is SessionVerificationResult.Active) {
+                    handleInvalidatedSession(
+                        prevUid = uid,
+                        destinationRoute = AppRoute.Login,
+                        showExpiredNotice = true
+                    )
+                    return@launch
+                }
+                refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
+                refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
+                refreshScheduledClasses(uid)
+                startRealtimeSync(uid)
+                val activeRoute = currentRoute
+                if (activeRoute is AppRoute.ChatThread) {
+                    markThreadRead(activeRoute.threadId)
+                } else if (activeRoute == AppRoute.Swap(SwapTab.RECEIVED)) {
+                    onSwapTabViewed(SwapTab.RECEIVED)
+                }
             }
         }
     }
@@ -686,30 +694,68 @@ class SkillCircleStore {
         updateAppBadgeCount(0)
     }
 
+    private fun handleInvalidatedSession(
+        prevUid: String?,
+        destinationRoute: AppRoute,
+        showExpiredNotice: Boolean
+    ) {
+        supabase.clearAuthCache()
+        prevUid?.let { AppStorage.putString("cached_username_$it", "") }
+        clearUserSessionData()
+        unauthenticatedSplashRoute = destinationRoute
+        backendStatus = BackendStatus.DISCONNECTED
+        if (showExpiredNotice) {
+            lastBackendError = "Your session expired. Please sign in again."
+        }
+        val activeRoute = currentRoute
+        if (activeRoute != AppRoute.Splash &&
+            activeRoute != AppRoute.Onboarding &&
+            activeRoute != AppRoute.Login &&
+            activeRoute != AppRoute.CreateAccount
+        ) {
+            pendingExpiredSessionNotice = false
+            replaceRoot(AppRoute.Login)
+            if (showExpiredNotice) {
+                showToast("Session expired. Please sign in again.")
+            }
+        } else if (activeRoute == AppRoute.Splash && showExpiredNotice) {
+            unauthenticatedSplashRoute = AppRoute.Login
+            pendingExpiredSessionNotice = true
+        }
+    }
+
     private fun restoreSupabaseSession() {
         backendScope.launch {
             backendStatus = BackendStatus.CONNECTING
             lastBackendError = null
-            val uid = runCatching { supabase.currentUserId() }.getOrNull()
-            val savedUid = supabase.persistedUserId()
-            if (uid != null) {
+            val hadPersistedState = supabase.hasPersistedSession() || supabase.hasStaleAuthFlag()
+            val prevUid = currentUserId
+                ?: supabase.persistedUserId()
+                ?: AppStorage.getString("cached_uid", "").ifBlank { null }
+            val verification = runCatching { supabase.verifySession() }
+                .getOrDefault(SessionVerificationResult.RefreshFailed)
+            val decision = resolveSessionRestoreDecision(
+                result = verification,
+                hadPriorPersistedState = hadPersistedState
+            )
+            if (decision.isAuthenticated && decision.userId != null) {
+                val uid = decision.userId
                 currentUserId = uid
                 isLoggedIn = true
+                unauthenticatedSplashRoute = AppRoute.Onboarding
+                pendingExpiredSessionNotice = false
                 AppStorage.putBoolean("logged_in", true)
                 AppStorage.putString("cached_uid", uid)
+                supabase.loadCachedProfile(uid)?.let { applyCachedProfile(it) }
                 initWeeklyRolloutState(uid)
                 hydrateUsernameFromLocalAndAuth(uid)
                 syncFromSupabase(uid, quietOnFailure = true)
-            } else if (AppStorage.getBoolean("logged_in", false) && savedUid != null) {
-                // Keep offline/returning session alive instead of dropping to Onboarding
-                currentUserId = savedUid
-                isLoggedIn = true
-                initWeeklyRolloutState(savedUid)
-                hydrateUsernameFromLocalAndAuth(savedUid)
-                syncFromSupabase(savedUid, quietOnFailure = true)
             } else {
-                clearUserSessionData()
-                AppStorage.putBoolean("logged_in", false)
+                handleInvalidatedSession(
+                    prevUid = prevUid,
+                    destinationRoute = decision.destinationRoute,
+                    showExpiredNotice = decision.showExpiredNotice
+                )
                 initWeeklyRolloutState(null)
                 syncFromSupabase(null, quietOnFailure = true)
             }
@@ -749,6 +795,7 @@ class SkillCircleStore {
         backendScope.launch {
             val res = supabase.fetchRemoteSnapshot(userId)
             res.onSuccess { snapshot ->
+                if (userId != null && currentUserId != userId) return@onSuccess
                 applySnapshot(snapshot, hasAuthenticatedUser = userId != null)
                 checkWeeklyRolloutRefill(userId)
                 lastBackendError = null
@@ -757,6 +804,18 @@ class SkillCircleStore {
                     startRealtimeSync(userId)
                 }
             }.onFailure { err ->
+                if (userId != null && currentUserId == userId && supabase.isAuthRejectionError(err)) {
+                    val recheck = runCatching { supabase.verifySession() }
+                        .getOrDefault(SessionVerificationResult.ExpiredOrRevoked)
+                    if (recheck !is SessionVerificationResult.Active) {
+                        handleInvalidatedSession(
+                            prevUid = userId,
+                            destinationRoute = AppRoute.Login,
+                            showExpiredNotice = true
+                        )
+                        return@onFailure
+                    }
+                }
                 if (quietOnFailure) {
                     lastBackendError = friendlyBackendError(err)
                     backendStatus = BackendStatus.ERROR
@@ -1689,18 +1748,24 @@ class SkillCircleStore {
     }
 
     private fun maybeAdvanceFromSplash() {
-        if (currentRoute == AppRoute.Splash && splashMinDelayElapsed && !isSessionRestorePending) {
-            replaceRoot(if (isLoggedIn && currentUserId != null) AppRoute.Home else AppRoute.Onboarding)
+        if (currentRoute == AppRoute.Splash && splashMinDelayElapsed) {
+            val target = resolvePostSplashRoute(
+                isSessionRestorePending = isSessionRestorePending,
+                isLoggedIn = isLoggedIn,
+                currentUserId = currentUserId,
+                unauthenticatedRoute = unauthenticatedSplashRoute
+            ) ?: return
+            replaceRoot(target)
+            if (target == AppRoute.Login && pendingExpiredSessionNotice) {
+                pendingExpiredSessionNotice = false
+                showToast("Session expired. Please sign in again.")
+            }
         }
     }
 
     fun finishSplash(fromTap: Boolean = false) {
         splashMinDelayElapsed = true
-        if (!isSessionRestorePending || (fromTap && isLoggedIn && currentUserId != null)) {
-            if (currentRoute == AppRoute.Splash) {
-                replaceRoot(if (isLoggedIn && currentUserId != null) AppRoute.Home else AppRoute.Onboarding)
-            }
-        }
+        maybeAdvanceFromSplash()
     }
 
     fun completeLogin(identifier: String, password: String) {
@@ -1718,6 +1783,8 @@ class SkillCircleStore {
             res.onSuccess { uid ->
                 currentUserId = uid
                 isLoggedIn = true
+                unauthenticatedSplashRoute = AppRoute.Onboarding
+                pendingExpiredSessionNotice = false
                 backendRoles = emptySet()
                 backendIsAdmin = false
                 adminSelectedTab = 0
@@ -1993,10 +2060,10 @@ class SkillCircleStore {
         val prevUid = currentUserId
         isDrawerOpen = false
         clearUserSessionData()
-        AppStorage.putBoolean("logged_in", false)
-        AppStorage.putString("cached_uid", "")
-        AppStorage.putString("pending_signup_username", "")
+        supabase.clearAuthCache()
         prevUid?.let { AppStorage.putString("cached_username_$it", "") }
+        unauthenticatedSplashRoute = AppRoute.Onboarding
+        pendingExpiredSessionNotice = false
         backendStatus = BackendStatus.DISCONNECTED
         backendScope.launch {
             supabase.disconnectRealtime()

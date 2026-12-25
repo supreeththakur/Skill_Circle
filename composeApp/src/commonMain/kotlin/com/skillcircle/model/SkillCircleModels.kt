@@ -62,7 +62,7 @@ fun resolveBottomTabRoute(tab: BottomTab): AppRoute = when (tab) {
 }
 
 /**
- * Computes the navigation back stack for a bottom tab selection.
+ * Resolves the navigation back stack for a bottom tab selection.
  * Selecting Home always resets the stack to [AppRoute.Home] regardless of the current route
  * or stack depth. Returns null when the stack is already at the exact target state.
  */
@@ -74,6 +74,98 @@ fun resolveBottomTabBackStack(tab: BottomTab, currentBackStack: List<AppRoute>):
         listOf(AppRoute.Home, target)
     }
     return if (currentBackStack == desired) null else desired
+}
+
+sealed interface SessionVerificationResult {
+    data class Active(val userId: String) : SessionVerificationResult
+    data object NoSession : SessionVerificationResult
+    data object ExpiredOrRevoked : SessionVerificationResult
+    data object RefreshFailed : SessionVerificationResult
+}
+
+data class SessionRestoreDecision(
+    val isAuthenticated: Boolean,
+    val userId: String?,
+    val shouldClearCache: Boolean,
+    val destinationRoute: AppRoute,
+    val showExpiredNotice: Boolean
+)
+
+/**
+ * Resolves startup/resume auth routing strictly from a fresh auth verification result.
+ * Saved `logged_in` flags or cached user IDs never bypass verification or allow entering Home.
+ */
+fun resolveSessionRestoreDecision(
+    result: SessionVerificationResult,
+    hadPriorPersistedState: Boolean
+): SessionRestoreDecision = when (result) {
+    is SessionVerificationResult.Active -> {
+        val verifiedUid = result.userId.trim()
+        if (verifiedUid.isNotEmpty()) {
+            SessionRestoreDecision(
+                isAuthenticated = true,
+                userId = verifiedUid,
+                shouldClearCache = false,
+                destinationRoute = AppRoute.Home,
+                showExpiredNotice = false
+            )
+        } else {
+            SessionRestoreDecision(
+                isAuthenticated = false,
+                userId = null,
+                shouldClearCache = true,
+                destinationRoute = if (hadPriorPersistedState) AppRoute.Login else AppRoute.Onboarding,
+                showExpiredNotice = hadPriorPersistedState
+            )
+        }
+    }
+
+    SessionVerificationResult.NoSession -> SessionRestoreDecision(
+        isAuthenticated = false,
+        userId = null,
+        shouldClearCache = true,
+        destinationRoute = if (hadPriorPersistedState) AppRoute.Login else AppRoute.Onboarding,
+        showExpiredNotice = hadPriorPersistedState
+    )
+
+    SessionVerificationResult.ExpiredOrRevoked,
+    SessionVerificationResult.RefreshFailed -> SessionRestoreDecision(
+        isAuthenticated = false,
+        userId = null,
+        shouldClearCache = true,
+        destinationRoute = AppRoute.Login,
+        showExpiredNotice = true
+    )
+}
+
+fun isAuthRejectionStatusCode(statusCode: Int): Boolean =
+    statusCode == 401
+
+fun isAuthRejectionMessage(message: String?): Boolean {
+    if (message.isNullOrBlank()) return false
+    return message.contains("JWT expired", ignoreCase = true) ||
+        message.contains("invalid JWT", ignoreCase = true) ||
+        message.contains("invalid_jwt", ignoreCase = true) ||
+        message.contains("PGRST301", ignoreCase = true) ||
+        message.contains("invalid_grant", ignoreCase = true) ||
+        message.contains("refresh_token_not_found", ignoreCase = true) ||
+        message.contains("Invalid Refresh Token", ignoreCase = true) ||
+        message.contains("session_not_found", ignoreCase = true) ||
+        message.contains("User from sub claim in JWT does not exist", ignoreCase = true)
+}
+
+/**
+ * Resolves the splash destination strictly after fresh session verification has completed.
+ * Returns null while verification is still pending so tapping Splash cannot bypass auth.
+ */
+fun resolvePostSplashRoute(
+    isSessionRestorePending: Boolean,
+    isLoggedIn: Boolean,
+    currentUserId: String?,
+    unauthenticatedRoute: AppRoute = AppRoute.Onboarding
+): AppRoute? {
+    if (isSessionRestorePending) return null
+    return if (isLoggedIn && !currentUserId.isNullOrBlank()) AppRoute.Home else unauthenticatedRoute
 }
 
 data class Mentor(

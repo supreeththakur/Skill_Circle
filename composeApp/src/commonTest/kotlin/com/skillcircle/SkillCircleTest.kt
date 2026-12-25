@@ -28,6 +28,7 @@ import com.skillcircle.model.CreditEntryType
 import com.skillcircle.model.CreditLedgerEntry
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
+import com.skillcircle.model.SessionVerificationResult
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
@@ -46,6 +47,8 @@ import com.skillcircle.model.extractRolesForUser
 import com.skillcircle.model.filterActiveScheduledClasses
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
+import com.skillcircle.model.isAuthRejectionMessage
+import com.skillcircle.model.isAuthRejectionStatusCode
 import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.isExactUsernameQuery
@@ -59,7 +62,9 @@ import com.skillcircle.model.resolveBottomTabBackStack
 import com.skillcircle.model.resolveChatRecipientId
 import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.model.resolveMessageSenderIsMe
+import com.skillcircle.model.resolvePostSplashRoute
 import com.skillcircle.model.resolveScheduledClassStatus
+import com.skillcircle.model.resolveSessionRestoreDecision
 import com.skillcircle.model.resolveSwapIsSentByMe
 import com.skillcircle.model.resolveSwapPartnerId
 import com.skillcircle.model.resolveSwapPartnerName
@@ -72,6 +77,7 @@ import com.skillcircle.model.shouldNotifyIncomingSwap
 import com.skillcircle.model.shouldNotifySwapStatusUpdate
 import com.skillcircle.model.shouldTriggerSundayRefill
 import com.skillcircle.model.weeklyRefillIdempotencyKey
+import com.skillcircle.platform.AppStorage
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
 import kotlinx.coroutines.runBlocking
@@ -1058,5 +1064,206 @@ class SkillCircleTest {
         }
         assertEquals("Alice", sanitized["first_name"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
         assertEquals("Berlin", sanitized["location"]?.let { (it as kotlinx.serialization.json.JsonPrimitive).content })
+    }
+
+    @Test
+    fun savedLoginFlagAndCachedUidCannotBypassFreshAuthCheckOrExposeCachedProfile() {
+        val backend = SupabaseBackend()
+        val staleUid = "11111111-1111-1111-1111-111111111111"
+
+        runBlocking {
+            AppStorageSessionManager.clearAllAuthCache()
+            AppStorage.putBoolean("logged_in", true)
+            AppStorage.putString("cached_uid", staleUid)
+            AppStorage.putString("cached_username_$staleUid", "alice_stale")
+            AppStorage.putString("pending_signup_username", "alice_pending")
+            backend.cacheProfile(
+                ProfileRow(
+                    id = staleUid,
+                    username = "alice_stale",
+                    firstName = "Alice",
+                    lastName = "Private",
+                    email = "alice@example.com"
+                )
+            )
+
+            // Saved flags/cached UID without a real stored session do not count as a persisted session
+            assertFalse(backend.hasPersistedSession())
+            assertNull(backend.persistedUserId())
+            assertNull(backend.loadCachedProfile(staleUid))
+            assertTrue(backend.hasStaleAuthFlag())
+
+            // Verification rejects stale flags, clears all private cached data, and returns no active user
+            val result = backend.verifySession()
+            assertEquals(SessionVerificationResult.ExpiredOrRevoked, result)
+            assertNull(backend.currentUserId())
+            assertFalse(AppStorage.getBoolean("logged_in", false))
+            assertEquals("", AppStorage.getString("cached_uid", ""))
+            assertEquals("", AppStorage.getString("cached_profile_json", ""))
+            assertEquals("", AppStorage.getString("cached_username_$staleUid", ""))
+            assertEquals("", AppStorage.getString("pending_signup_username", ""))
+            assertNull(backend.loadCachedProfile(staleUid))
+
+            // deleteSession also clears private cached data & logged_in flag
+            val storedSession = UserSession(
+                accessToken = "expired-access-token",
+                refreshToken = "revoked-refresh-token",
+                expiresIn = 3600L,
+                tokenType = "bearer",
+                user = UserInfo(aud = "authenticated", id = staleUid)
+            )
+            AppStorageSessionManager.saveSession(storedSession)
+            AppStorage.putBoolean("logged_in", true)
+            backend.cacheProfile(ProfileRow(id = staleUid, firstName = "Alice"))
+            assertTrue(backend.hasPersistedSession())
+            assertEquals(staleUid, backend.persistedUserId())
+            assertEquals("Alice", backend.loadCachedProfile(staleUid)?.firstName)
+
+            AppStorageSessionManager.deleteSession()
+            assertFalse(backend.hasPersistedSession())
+            assertNull(backend.persistedUserId())
+            assertNull(backend.loadCachedProfile(staleUid))
+            assertFalse(AppStorage.getBoolean("logged_in", false))
+            assertEquals("", AppStorage.getString("cached_uid", ""))
+            assertEquals("", AppStorage.getString("cached_profile_json", ""))
+
+            // Blank-token session payload is not treated as a persisted session
+            AppStorageSessionManager.saveSession(
+                UserSession(
+                    accessToken = "",
+                    refreshToken = "",
+                    expiresIn = 0L,
+                    tokenType = "bearer",
+                    user = UserInfo(aud = "authenticated", id = staleUid)
+                )
+            )
+            assertFalse(backend.hasPersistedSession())
+            AppStorageSessionManager.clearAllAuthCache()
+        }
+    }
+
+    @Test
+    fun expiredOrFailedSessionRestoreRoutesToLoginAndBlocksSplashBypass() {
+        val verifiedUid = "22222222-2222-2222-2222-222222222222"
+
+        // Pending restore never routes to Home even if caller tries to advance from Splash
+        assertNull(
+            resolvePostSplashRoute(
+                isSessionRestorePending = true,
+                isLoggedIn = true,
+                currentUserId = verifiedUid
+            )
+        )
+        assertNull(
+            resolvePostSplashRoute(
+                isSessionRestorePending = true,
+                isLoggedIn = false,
+                currentUserId = null
+            )
+        )
+
+        // Fresh install with no prior session goes to Onboarding
+        val freshDecision = resolveSessionRestoreDecision(
+            result = SessionVerificationResult.NoSession,
+            hadPriorPersistedState = false
+        )
+        assertFalse(freshDecision.isAuthenticated)
+        assertNull(freshDecision.userId)
+        assertTrue(freshDecision.shouldClearCache)
+        assertEquals(AppRoute.Onboarding, freshDecision.destinationRoute)
+        assertFalse(freshDecision.showExpiredNotice)
+        assertEquals(
+            AppRoute.Onboarding,
+            resolvePostSplashRoute(
+                isSessionRestorePending = false,
+                isLoggedIn = freshDecision.isAuthenticated,
+                currentUserId = freshDecision.userId,
+                unauthenticatedRoute = freshDecision.destinationRoute
+            )
+        )
+
+        // Expired/revoked session clears cache and returns to Login
+        val expiredDecision = resolveSessionRestoreDecision(
+            result = SessionVerificationResult.ExpiredOrRevoked,
+            hadPriorPersistedState = true
+        )
+        assertFalse(expiredDecision.isAuthenticated)
+        assertNull(expiredDecision.userId)
+        assertTrue(expiredDecision.shouldClearCache)
+        assertEquals(AppRoute.Login, expiredDecision.destinationRoute)
+        assertTrue(expiredDecision.showExpiredNotice)
+        assertEquals(
+            AppRoute.Login,
+            resolvePostSplashRoute(
+                isSessionRestorePending = false,
+                isLoggedIn = expiredDecision.isAuthenticated,
+                currentUserId = expiredDecision.userId,
+                unauthenticatedRoute = expiredDecision.destinationRoute
+            )
+        )
+
+        // Auth refresh failure clears cache and returns to Login
+        val refreshFailedDecision = resolveSessionRestoreDecision(
+            result = SessionVerificationResult.RefreshFailed,
+            hadPriorPersistedState = true
+        )
+        assertFalse(refreshFailedDecision.isAuthenticated)
+        assertNull(refreshFailedDecision.userId)
+        assertTrue(refreshFailedDecision.shouldClearCache)
+        assertEquals(AppRoute.Login, refreshFailedDecision.destinationRoute)
+        assertTrue(refreshFailedDecision.showExpiredNotice)
+
+        // Stale logged_in flag with NoSession clears cache and returns to Login
+        val staleFlagDecision = resolveSessionRestoreDecision(
+            result = SessionVerificationResult.NoSession,
+            hadPriorPersistedState = true
+        )
+        assertFalse(staleFlagDecision.isAuthenticated)
+        assertNull(staleFlagDecision.userId)
+        assertTrue(staleFlagDecision.shouldClearCache)
+        assertEquals(AppRoute.Login, staleFlagDecision.destinationRoute)
+        assertTrue(staleFlagDecision.showExpiredNotice)
+
+        // Verified active session with non-blank user ID enters Home
+        val activeDecision = resolveSessionRestoreDecision(
+            result = SessionVerificationResult.Active(verifiedUid),
+            hadPriorPersistedState = true
+        )
+        assertTrue(activeDecision.isAuthenticated)
+        assertEquals(verifiedUid, activeDecision.userId)
+        assertFalse(activeDecision.shouldClearCache)
+        assertEquals(AppRoute.Home, activeDecision.destinationRoute)
+        assertFalse(activeDecision.showExpiredNotice)
+        assertEquals(
+            AppRoute.Home,
+            resolvePostSplashRoute(
+                isSessionRestorePending = false,
+                isLoggedIn = activeDecision.isAuthenticated,
+                currentUserId = activeDecision.userId,
+                unauthenticatedRoute = activeDecision.destinationRoute
+            )
+        )
+
+        // Active result with blank user ID fails closed
+        val blankActiveDecision = resolveSessionRestoreDecision(
+            result = SessionVerificationResult.Active("   "),
+            hadPriorPersistedState = true
+        )
+        assertFalse(blankActiveDecision.isAuthenticated)
+        assertNull(blankActiveDecision.userId)
+        assertTrue(blankActiveDecision.shouldClearCache)
+        assertEquals(AppRoute.Login, blankActiveDecision.destinationRoute)
+
+        // Auth rejection helpers identify 401 and expired/revoked JWT messages without flagging unrelated errors
+        assertTrue(isAuthRejectionStatusCode(401))
+        assertFalse(isAuthRejectionStatusCode(403))
+        assertFalse(isAuthRejectionStatusCode(500))
+        assertTrue(isAuthRejectionMessage("JWT expired"))
+        assertTrue(isAuthRejectionMessage("Invalid Refresh Token: Refresh Token Not Found"))
+        assertTrue(isAuthRejectionMessage("PGRST301"))
+        assertFalse(isAuthRejectionMessage("Network timeout"))
+        val backend = SupabaseBackend()
+        assertTrue(backend.isAuthRejectionError(IllegalStateException("JWT expired")))
+        assertFalse(backend.isAuthRejectionError(IllegalStateException("Temporary DNS failure")))
     }
 }

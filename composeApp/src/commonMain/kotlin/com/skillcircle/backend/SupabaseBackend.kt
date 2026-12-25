@@ -1,6 +1,9 @@
 package com.skillcircle.backend
 
+import com.skillcircle.model.SessionVerificationResult
 import com.skillcircle.model.extractRolesForUser
+import com.skillcircle.model.isAuthRejectionMessage
+import com.skillcircle.model.isAuthRejectionStatusCode
 import com.skillcircle.model.isClientAllowedHistoryStatus
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
@@ -12,8 +15,10 @@ import io.github.jan.supabase.auth.SessionManager
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.exception.NoSessionFoundException
 import io.github.jan.supabase.auth.providers.builtin.Email
+import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.auth.user.UserSession
 import io.github.jan.supabase.createSupabaseClient
+import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.realtime.PostgresAction
@@ -104,7 +109,7 @@ internal object AppStorageSessionManager : SessionManager {
     override suspend fun loadSessionOrNull(): UserSession? = loadStoredSessionSync()
 
     override suspend fun deleteSession() {
-        AppStorage.putString(SESSION_STORAGE_KEY, "")
+        clearAllAuthCache()
     }
 
     fun loadStoredSessionSync(): UserSession? {
@@ -115,18 +120,33 @@ internal object AppStorageSessionManager : SessionManager {
         }.getOrNull()
     }
 
-    fun persistedUserId(): String? {
-        val fromSession = loadStoredSessionSync()?.user?.id
-        if (!fromSession.isNullOrBlank()) return fromSession
-        return AppStorage.getString("cached_uid", "").ifBlank { null }
+    fun hasStoredSession(): Boolean {
+        val session = loadStoredSessionSync() ?: return false
+        return (session.accessToken.isNotBlank() || session.refreshToken.isNotBlank()) &&
+            !session.user?.id.isNullOrBlank()
     }
 
+    fun persistedUserId(): String? =
+        loadStoredSessionSync()?.user?.id?.takeIf { it.isNotBlank() }
+
     fun clearAllAuthCache() {
+        val sessionUid = loadStoredSessionSync()?.user?.id.orEmpty()
+        val cachedUid = AppStorage.getString("cached_uid", "")
         AppStorage.putString(SESSION_STORAGE_KEY, "")
         AppStorage.putString("cached_uid", "")
         AppStorage.putString("cached_profile_json", "")
+        AppStorage.putBoolean("logged_in", false)
+        AppStorage.putString("pending_signup_username", "")
+        if (sessionUid.isNotBlank()) {
+            AppStorage.putString("cached_username_$sessionUid", "")
+        }
+        if (cachedUid.isNotBlank() && cachedUid != sessionUid) {
+            AppStorage.putString("cached_username_$cachedUid", "")
+        }
     }
 }
+
+private const val AUTH_VERIFY_TIMEOUT_MS = 4500L
 
 class SupabaseBackend {
     private var client: SupabaseClient? = null
@@ -169,8 +189,20 @@ class SupabaseBackend {
         activeKey = ""
     }
 
-    fun hasPersistedSession(): Boolean =
-        AppStorage.getBoolean("logged_in", false) || AppStorageSessionManager.persistedUserId() != null
+    fun hasPersistedSession(): Boolean = AppStorageSessionManager.hasStoredSession()
+
+    fun hasStaleAuthFlag(): Boolean =
+        AppStorage.getBoolean("logged_in", false) ||
+            AppStorage.getString("cached_uid", "").isNotBlank() ||
+            AppStorage.getString("cached_profile_json", "").isNotBlank()
+
+    fun clearAuthCache() {
+        AppStorageSessionManager.clearAllAuthCache()
+    }
+
+    fun isAuthRejectionError(err: Throwable): Boolean =
+        (err is RestException && isAuthRejectionStatusCode(err.statusCode)) ||
+            isAuthRejectionMessage(err.message)
 
     fun persistedUserId(): String? = AppStorageSessionManager.persistedUserId()
 
@@ -181,28 +213,108 @@ class SupabaseBackend {
     }
 
     fun loadCachedProfile(expectedUid: String? = null): ProfileRow? {
+        if (!hasPersistedSession()) return null
         val raw = AppStorage.getString("cached_profile_json", "")
         if (raw.isBlank()) return null
         val row = runCatching { backendJson.decodeFromString(ProfileRow.serializer(), raw) }.getOrNull()
         return if (row != null && (expectedUid == null || row.id == expectedUid)) row else null
     }
 
-    suspend fun currentUserId(): String? {
-        val c = ensureClient()
-        // Never block app launch forever waiting on an expired token network refresh
-        withTimeoutOrNull(4500L) {
-            runCatching { c.auth.awaitInitialization() }
+    suspend fun verifySession(): SessionVerificationResult {
+        if (!AppStorageSessionManager.hasStoredSession()) {
+            val hadStaleState = hasStaleAuthFlag()
+            if (hadStaleState) {
+                clearAuthCache()
+            }
+            return if (hadStaleState) {
+                SessionVerificationResult.ExpiredOrRevoked
+            } else {
+                SessionVerificationResult.NoSession
+            }
         }
-        val activeId = c.auth.currentUserOrNull()?.id ?: c.auth.currentSessionOrNull()?.user?.id
-        if (!activeId.isNullOrBlank()) {
-            AppStorage.putString("cached_uid", activeId)
-            return activeId
+
+        val c = runCatching { ensureClient() }.getOrNull() ?: run {
+            clearAuthCache()
+            return SessionVerificationResult.RefreshFailed
         }
-        return if (AppStorage.getBoolean("logged_in", false)) {
-            AppStorageSessionManager.persistedUserId()
-        } else {
-            AppStorageSessionManager.loadStoredSessionSync()?.user?.id
+
+        val initialized = withTimeoutOrNull(AUTH_VERIFY_TIMEOUT_MS) {
+            runCatching { c.auth.awaitInitialization() }.isSuccess
+        } ?: false
+
+        if (!initialized) {
+            invalidateLocalSession()
+            return SessionVerificationResult.RefreshFailed
         }
+
+        return when (c.auth.sessionStatus.value) {
+            is SessionStatus.NotAuthenticated -> {
+                invalidateLocalSession()
+                SessionVerificationResult.ExpiredOrRevoked
+            }
+
+            is SessionStatus.RefreshFailure -> {
+                invalidateLocalSession()
+                SessionVerificationResult.RefreshFailed
+            }
+
+            is SessionStatus.Authenticated -> {
+                // Confirm token validity directly with Supabase Auth so revoked or expired tokens
+                // cannot keep the user logged in from cached storage.
+                val validatedUserResult = withTimeoutOrNull(AUTH_VERIFY_TIMEOUT_MS) {
+                    runCatching { c.auth.retrieveUserForCurrentSession(updateSession = true) }
+                }
+                val validatedUid = validatedUserResult?.getOrNull()?.id
+                if (!validatedUid.isNullOrBlank()) {
+                    AppStorage.putString("cached_uid", validatedUid)
+                    return SessionVerificationResult.Active(validatedUid)
+                }
+
+                val validationError = validatedUserResult?.exceptionOrNull()
+                val shouldAttemptRefresh = validationError is RestException &&
+                    (validationError.statusCode == 400 ||
+                        validationError.statusCode == 401 ||
+                        validationError.statusCode == 403 ||
+                        isAuthRejectionMessage(validationError.message))
+                if (shouldAttemptRefresh) {
+                    val refreshResult = withTimeoutOrNull(AUTH_VERIFY_TIMEOUT_MS) {
+                        runCatching { c.auth.refreshCurrentSession() }
+                    }
+                    if (refreshResult?.isSuccess == true) {
+                        val refreshedUid = c.auth.currentUserOrNull()?.id
+                            ?: c.auth.currentSessionOrNull()?.user?.id
+                        if (!refreshedUid.isNullOrBlank()) {
+                            AppStorage.putString("cached_uid", refreshedUid)
+                            return SessionVerificationResult.Active(refreshedUid)
+                        }
+                    }
+                    invalidateLocalSession()
+                    return SessionVerificationResult.ExpiredOrRevoked
+                }
+
+                invalidateLocalSession()
+                SessionVerificationResult.RefreshFailed
+            }
+
+            else -> {
+                invalidateLocalSession()
+                SessionVerificationResult.RefreshFailed
+            }
+        }
+    }
+
+    private suspend fun invalidateLocalSession() {
+        val existing = client
+        clearAuthCache()
+        if (existing != null) {
+            runCatching { existing.realtime.removeAllChannels() }
+        }
+        resetClient()
+    }
+
+    suspend fun currentUserId(): String? = when (val result = verifySession()) {
+        is SessionVerificationResult.Active -> result.userId
+        else -> null
     }
 
     fun currentAuthMetadataUsername(): String {
@@ -277,8 +389,12 @@ class SupabaseBackend {
 
     suspend fun signOut(): Result<Unit> = runCatching {
         AppStorageSessionManager.clearAllAuthCache()
-        val c = ensureClient()
-        c.auth.signOut()
+        try {
+            val c = ensureClient()
+            c.auth.signOut()
+        } finally {
+            resetClient()
+        }
     }
 
     suspend fun fetchRemoteSnapshot(userId: String?): Result<RemoteSnapshot> = runCatching {
