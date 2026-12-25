@@ -122,6 +122,13 @@ as $$
         or lower(p.skill_owned) like '%' || lower(btrim(search_query)) || '%'
     )
     and (btrim(p.username) <> '' or btrim(p.first_name) <> '')
+    and (
+        p.id is distinct from (select auth.uid())
+        or (
+            btrim(p.username) <> ''
+            and lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@'))
+        )
+    )
     order by
         case when lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@')) then 0 else 1 end,
         p.updated_at desc

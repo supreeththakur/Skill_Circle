@@ -54,6 +54,8 @@ import com.skillcircle.model.Course
 import com.skillcircle.model.ExploreArticle
 import com.skillcircle.model.Mentor
 import com.skillcircle.model.ScheduledClass
+import com.skillcircle.model.isExactUsernameQuery
+import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.backend.BackendStatus
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
@@ -686,13 +688,27 @@ fun SearchExploreScreen(
         store.mentors.toList(),
         store.directoryUsers.toList(),
         store.minExperienceFilter,
-        store.minRatingFilter
+        store.minRatingFilter,
+        store.currentUserId,
+        store.userProfile.username
     ) {
         val qRaw = query.trim()
         val qClean = qRaw.removePrefix("@")
         val combined = (store.directoryUsers.toList() + store.mentors.toList()).distinctBy { it.id }
         combined.filter { m ->
-            val explicitHandleSearch = qRaw.startsWith("@")
+            if (!shouldDisplayMemberInExplore(
+                    memberId = m.id,
+                    memberUsername = m.effectiveUsername,
+                    rawQuery = qRaw,
+                    currentUserId = store.currentUserId
+                )
+            ) {
+                return@filter false
+            }
+            val isExactSelfMatch = !store.currentUserId.isNullOrBlank() &&
+                m.id == store.currentUserId &&
+                isExactUsernameQuery(qRaw, m.effectiveUsername)
+            val explicitHandleSearch = qRaw.startsWith("@") || isExactSelfMatch
             val catOk = explicitHandleSearch || selectedCategory == "All" ||
                 m.role.contains(selectedCategory, ignoreCase = true) ||
                 m.description.contains(selectedCategory, ignoreCase = true) ||

@@ -13,6 +13,7 @@ import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
 import com.skillcircle.model.canonicalDirectThreadId
+import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
@@ -21,6 +22,7 @@ import com.skillcircle.model.resolveThreadDisplayTitle
 import com.skillcircle.model.resolveThreadPartnerId
 import com.skillcircle.model.resolveThreadUnreadForUser
 import com.skillcircle.model.sanitizePublicCopy
+import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.shouldTriggerSundayRefill
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
@@ -69,6 +71,44 @@ class SkillCircleTest {
         assertFalse(isValidUsername("ab"))
         assertFalse(isValidUsername("bad user name"))
         assertFalse(isValidUsername("bad@handle"))
+    }
+
+    @Test
+    fun exploreHidesCurrentUserUnlessCompleteUsernameIsSearched() {
+        val currentUid = "11111111-1111-1111-1111-111111111111"
+        val otherUid = "22222222-2222-2222-2222-222222222222"
+
+        assertTrue(isExactUsernameQuery("supreeth_t", "supreeth_t"))
+        assertTrue(isExactUsernameQuery("  @Supreeth_T  ", "supreeth_t"))
+        assertFalse(isExactUsernameQuery("supreeth", "supreeth_t"))
+        assertFalse(isExactUsernameQuery("", "supreeth_t"))
+        assertFalse(isExactUsernameQuery("@", "supreeth_t"))
+        assertFalse(isExactUsernameQuery("supreeth_t", ""))
+
+        // Current user hidden on empty feed, partial username, full name, or skill queries
+        assertFalse(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "", currentUid))
+        assertFalse(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "   ", currentUid))
+        assertFalse(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "@", currentUid))
+        assertFalse(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "sup", currentUid))
+        assertFalse(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "@supreeth", currentUid))
+        assertFalse(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "Supreeth Thakur", currentUid))
+        assertFalse(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "Coder", currentUid))
+        assertFalse(shouldDisplayMemberInExplore(currentUid, "", "", currentUid))
+        assertFalse(shouldDisplayMemberInExplore(currentUid, "", "Supreeth", currentUid))
+
+        // Current user shown only on exact complete username match
+        assertTrue(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "supreeth_t", currentUid))
+        assertTrue(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "@supreeth_t", currentUid))
+        assertTrue(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "  @SUPREETH_T ", currentUid))
+
+        // Other users remain discoverable for any query
+        assertTrue(shouldDisplayMemberInExplore(otherUid, "aarav_dev", "", currentUid))
+        assertTrue(shouldDisplayMemberInExplore(otherUid, "aarav_dev", "aar", currentUid))
+        assertTrue(shouldDisplayMemberInExplore(otherUid, "aarav_dev", "Aarav", currentUid))
+        assertTrue(shouldDisplayMemberInExplore(otherUid, "aarav_dev", "aarav_dev", currentUid))
+
+        // Logged-out viewers have no hidden current user
+        assertTrue(shouldDisplayMemberInExplore(currentUid, "supreeth_t", "", null))
     }
 
     @Test

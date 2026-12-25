@@ -50,9 +50,11 @@ import com.skillcircle.model.calculateWeeklyRolloutStatus
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
+import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.isUuid
 import com.skillcircle.model.isValidUsername
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.resolveMessageSenderIsMe
 import com.skillcircle.model.resolveThreadDisplayTitle
 import com.skillcircle.model.resolveThreadPartnerId
@@ -893,11 +895,21 @@ class SkillCircleStore {
         )
 
         val mentorIds = mentors.map { it.id }.toSet()
+        val authUid = if (hasAuthenticatedUser) (currentUserId ?: snapshot.profile?.id) else null
         if (snapshot.members.isNotEmpty()) {
             directoryUsers.clear()
             directoryUsers.addAll(
                 snapshot.members
-                    .filter { it.id !in mentorIds && (it.username.isNotBlank() || it.firstName.isNotBlank()) }
+                    .filter {
+                        it.id !in mentorIds &&
+                            (it.username.isNotBlank() || it.firstName.isNotBlank()) &&
+                            shouldDisplayMemberInExplore(
+                                memberId = it.id,
+                                memberUsername = it.username,
+                                rawQuery = "",
+                                currentUserId = authUid
+                            )
+                    }
                     .map { memberRowToMentor(it) }
             )
         }
@@ -1307,18 +1319,24 @@ class SkillCircleStore {
             isSearchingDirectory = true
             val found = supabase.searchMembers(clean)
             val mentorIds = mentors.map { it.id }.toSet()
+            val uid = currentUserId
+            val ownHandle = normalizeUsername(userProfile.username)
             val mapped = found
                 .filter { it.id !in mentorIds }
                 .filter { it.username.isNotBlank() || it.firstName.isNotBlank() }
+                .filter { member ->
+                    shouldDisplayMemberInExplore(
+                        memberId = member.id,
+                        memberUsername = member.username,
+                        rawQuery = rawQuery,
+                        currentUserId = uid
+                    )
+                }
                 .map { memberRowToMentor(it) }
                 .toMutableList()
-            // Include the signed-in user's own handle if it matches an explicit query and wasn't returned by RPC yet
-            val uid = currentUserId
-            val ownHandle = normalizeUsername(userProfile.username)
+            // Include the signed-in user's own account only when searching their exact complete username
             if (uid != null &&
-                ownHandle.isNotBlank() &&
-                clean.isNotEmpty() &&
-                (ownHandle.contains(clean, ignoreCase = true) || userProfile.fullName.contains(clean, ignoreCase = true)) &&
+                isExactUsernameQuery(rawQuery, ownHandle) &&
                 mapped.none { it.id == uid } &&
                 uid !in mentorIds
             ) {

@@ -271,6 +271,23 @@ fun isValidUsername(raw: String): Boolean {
     return clean.all { it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '.' }
 }
 
+fun isExactUsernameQuery(rawQuery: String, username: String): Boolean {
+    val cleanQuery = normalizeUsername(rawQuery)
+    val cleanUsername = normalizeUsername(username)
+    return cleanQuery.isNotEmpty() && cleanUsername.isNotEmpty() && cleanQuery == cleanUsername
+}
+
+fun shouldDisplayMemberInExplore(
+    memberId: String,
+    memberUsername: String,
+    rawQuery: String,
+    currentUserId: String?
+): Boolean {
+    val isCurrentUser = !currentUserId.isNullOrBlank() && memberId == currentUserId
+    if (!isCurrentUser) return true
+    return isExactUsernameQuery(rawQuery, memberUsername)
+}
+
 fun isUuid(raw: String): Boolean {
     val clean = raw.trim()
     if (clean.length != 36) return false
