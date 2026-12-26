@@ -1,8 +1,14 @@
 # ProGuard / R8 keep rules for SkillCircle release builds (#45).
-# Safe to enable when setting isMinifyEnabled = true after running release smoke tests.
+# Used when testing shrinking via:
+#   ./gradlew :androidApp:assembleRelease -PenableReleaseShrinking=true
+# Resource shrinker keep rules live in androidApp/src/main/res/raw/keep.xml.
+
+# Preserve attributes needed by kotlinx.serialization, reflection, and R8 mapping deobfuscation
+-keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
+-keepattributes SourceFile, LineNumberTable
+-renamesourcefileattribute SourceFile
 
 # Kotlinx Serialization
--keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -18,12 +24,18 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Keep DTOs and models referenced by Supabase/Postgrest
+# Keep DTOs and models referenced by Supabase Auth / Postgrest / Realtime / Storage
 -keep class com.skillcircle.backend.** { *; }
 -keep class com.skillcircle.model.** { *; }
 
-# Ktor / OkHttp
+# Keep Supabase SDK internals and UserSession serializer used by AppStorageSessionManager
+-keep class io.github.jan.supabase.** { *; }
+
+# Ktor / OkHttp optional platform dependencies
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn io.ktor.**
--keep class io.github.jan.supabase.** { *; }
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**

@@ -6,31 +6,120 @@ Update all three places together before tagging a release:
 - `androidApp/build.gradle.kts`: `versionCode` (increment) and `versionName` (`"2.0.0"`)
 - `iosApp/SkillCircle.xcodeproj/project.pbxproj`: `CURRENT_PROJECT_VERSION` (increment) and `MARKETING_VERSION` (`2.0.0`) — `iosApp/iosApp/Info.plist` reads both via build variables.
 
+Tag format: `v<versionName>-<short-label>` (e.g. `v2.0.0-liquid-glass`).
+
 ## 2. Android Release Signing (Never Commit Secrets)
-Set via environment variables (CI) or `local.properties` (local, gitignored):
-- `SKILLCIRCLE_KEYSTORE_PATH` / `signing.storeFile`
-- `SKILLCIRCLE_KEYSTORE_PASSWORD` / `signing.storePassword`
-- `SKILLCIRCLE_KEY_ALIAS` / `signing.keyAlias`
-- `SKILLCIRCLE_KEY_PASSWORD` / `signing.keyPassword`
 
-Build release APK:
+### Generate a release keystore (one-time, outside the repository)
+Store the keystore outside git (e.g. `~/.android-keystores/skillcircle-release.jks`) and keep a secure offline backup of both the file and passwords:
 ```bash
-./gradlew :androidApp:assembleRelease
+mkdir -p ~/.android-keystores
+keytool -genkeypair -v \
+  -keystore ~/.android-keystores/skillcircle-release.jks \
+  -alias skillcircle \
+  -keyalg RSA \
+  -keysize 2048 \
+  -validity 10000
 ```
-Note: `isMinifyEnabled` is kept `false` until a signed release APK passes the full smoke test below with `androidApp/proguard-rules.pro`.
+`.gitignore` ignores `*.jks`, `*.keystore`, `*.p12`, `*.pfx`, `*.pepk`, `local.properties`, and `keystore.properties` so secrets cannot be committed accidentally.
 
-## 3. iOS Signing & Archive
+### Configure signing credentials
+`androidApp/build.gradle.kts` reads signing credentials from **environment variables first** (CI secrets), then falls back to **`local.properties`** (local, gitignored). Blank values are ignored so an empty env var does not mask `local.properties`.
+
+| Environment Variable (CI) | `local.properties` Key | Notes |
+| --- | --- | --- |
+| `SKILLCIRCLE_KEYSTORE_PATH` | `signing.storeFile` | Absolute path or path relative to repo root |
+| `SKILLCIRCLE_KEYSTORE_PASSWORD` | `signing.storePassword` | Keystore password |
+| `SKILLCIRCLE_KEY_ALIAS` | `signing.keyAlias` | Key alias inside keystore |
+| `SKILLCIRCLE_KEY_PASSWORD` | `signing.keyPassword` | Key password |
+
+Local `local.properties` example (do not commit):
+```properties
+signing.storeFile=/Users/you/.android-keystores/skillcircle-release.jks
+signing.storePassword=REPLACE_WITH_STORE_PASSWORD
+signing.keyAlias=skillcircle
+signing.keyPassword=REPLACE_WITH_KEY_PASSWORD
+```
+
+In CI (e.g. GitHub Actions):
+1. Store the base64-encoded keystore and passwords as encrypted repository secrets.
+2. Decode the keystore to `$RUNNER_TEMP/skillcircle-release.jks` at runtime.
+3. Export the four `SKILLCIRCLE_*` environment variables and pass `-PrequireReleaseSigning=true` (or `SKILLCIRCLE_REQUIRE_SIGNING=true`).
+4. Remove the temporary keystore file after the job finishes (or rely on ephemeral runners).
+
+Fail-fast guards in `androidApp/build.gradle.kts`:
+- **Partial config rejected:** setting 1–3 of the 4 signing keys fails the Gradle build with the list of missing keys.
+- **Missing keystore file rejected:** pointing `storeFile` at a nonexistent path fails immediately.
+- **Strict release mode:** `-PrequireReleaseSigning=true` (or `SKILLCIRCLE_REQUIRE_SIGNING=true`) fails if signing credentials are missing, preventing an accidentally unsigned release APK.
+
+### Build and verify the release APK
+```bash
+# Strict signed release build (fails if signing secrets are missing)
+./gradlew :androidApp:assembleRelease -PrequireReleaseSigning=true
+
+# Unsigned compile check (no secrets needed)
+./gradlew :androidApp:assembleRelease
+
+# Verify APK signature (using Android SDK build-tools apksigner)
+apksigner verify --print-certs androidApp/build/outputs/apk/release/androidApp-release.apk
+```
+Check that the APK is signed (not `androidApp-release-unsigned.apk`), `isDebuggable` is `false`, and the signing certificate matches the expected SHA-256 fingerprint before uploading or distributing.
+
+## 3. Code Shrinking & Resource Shrinking Policy (#45)
+
+**Current default:** `isMinifyEnabled = false` and `isShrinkResources = false`.
+
+**Reason:** Shrinking is intentionally kept **off by default** until a signed, shrunk release APK passes the full device smoke test matrix below against live Supabase (`Auth`, `Postgrest`, `Realtime`, `Storage`), `Ktor`, `kotlinx.serialization`, `Compose`, and `Haze` blur rendering. Flipping R8 on without a live release-APK smoke test risks runtime crashes from stripped serializers, reflection metadata, or dynamically referenced resources.
+
+**Opt-in shrinking test build:**
+```bash
+./gradlew :androidApp:assembleRelease -PenableReleaseShrinking=true
+# Combined strict signing + shrinking verification:
+./gradlew :androidApp:assembleRelease -PrequireReleaseSigning=true -PenableReleaseShrinking=true
+```
+(Environment variable equivalent: `SKILLCIRCLE_ENABLE_SHRINKING=true`.)
+
+Files supporting R8 shrinking:
+- `androidApp/proguard-rules.pro` — keeps `kotlinx.serialization` serializers/companions, `com.skillcircle.backend.**`, `com.skillcircle.model.**`, `io.github.jan.supabase.**`, stack-trace mapping attributes (`SourceFile, LineNumberTable`), and suppresses optional Ktor/OkHttp platform warnings.
+- `androidApp/src/main/res/raw/keep.xml` — preserves `@drawable/ic_stat_skillcircle`, which is resolved dynamically via `Resources.getIdentifier(...)` in `Platform.android.kt`.
+
+When testing a shrunk build:
+1. Archive `androidApp/build/outputs/mapping/release/mapping.txt` with the release so crash stack traces can be deobfuscated.
+2. Verify there are no unexpected R8 missing-class warnings in the build output.
+3. Run the entire **Release APK Smoke Test Matrix** below on a real device/emulator.
+4. Only after a shrunk build passes every check should the default in `androidApp/build.gradle.kts` be switched to `true`.
+
+## 4. iOS Signing & Archive
 1. Copy `iosApp/Config.xcconfig.template` to `iosApp/Config.xcconfig` (gitignored) and fill in your `DEVELOPMENT_TEAM`.
 2. Open `iosApp/SkillCircle.xcodeproj`, verify Push Notifications capability matches `iosApp/iosApp/SkillCircle.entitlements`.
 3. Verify `PrivacyInfo.xcprivacy` is included in **Copy Bundle Resources**.
 4. Note: Simulator builds target **Apple Silicon (`arm64`)** only (`iosX64` is excluded).
 
-## 4. Pre-Release Smoke Test
-- [ ] Login / Logout / Account switch
-- [ ] Onboarding with teach skill, learn skill, and availability
-- [ ] Explore search & reciprocal matching
-- [ ] Send, accept, decline, counter-propose swap
-- [ ] Realtime chat send/receive & schedule invite
-- [ ] Timetable reschedule/cancel/complete & wallet balance
-- [ ] Account settings: change email/password, contact visibility, privacy/terms links, delete account
-- [ ] Push notification & deep link return
+## 5. Release APK Smoke Test Matrix
+
+Install the signed release APK cleanly (uninstall any debug build first, since signatures differ):
+```bash
+adb uninstall com.skillcircle.app || true
+adb install androidApp/build/outputs/apk/release/androidApp-release.apk
+```
+
+Also run automated checks before distributing:
+```bash
+./gradlew :composeApp:testAndroidHostTest
+./gradlew :androidApp:lintDebug
+# Device/emulator UI tests (debug instrumentation):
+./gradlew :androidApp:connectedDebugAndroidTest
+```
+
+Mark each release APK flow `[x]` on a physical device or emulator before publishing (record device model, Android API, versionName/versionCode, and whether shrinking was enabled):
+
+| Flow | Required Checks | Status |
+| --- | --- | --- |
+| **Login** | Empty/invalid validation errors, real email sign-in, session persists after force-stop & reopen, `skillcircle://auth/callback` deep link (confirmation/reset), logout clears user state, User A → User B account switch leaks no data | [ ] |
+| **Profile** | Onboarding (teach skill, learn skill, availability, DOB), edit profile & photo picker/avatar upload, contact visibility, privacy/terms links, change email/password, delete account confirmation dialog | [ ] |
+| **Explore** | Live catalog loads (no serialization error), search matches `@username`/name/skills, literal `%`/`_`/`\` do not act as wildcards, category/sort filters, reciprocal match %, unknown mentor ID shows Not Found | [ ] |
+| **Swap** | Request swap with future date/time slot & credit cost check, `0` credits disables send, receive/accept/decline/counter-propose on second account, duplicate/self-swap blocked | [ ] |
+| **Chat** | Realtime send & receive across two accounts, in-thread schedule invite acceptance (recipient only), keyboard (`adjustResize`) keeps composer visible, notification small icon (`ic_stat_skillcircle`) renders & tap opens thread, unknown thread ID shows Not Found | [ ] |
+| **Wallet** | Trusted credit ledger loads balance/earned/spent totals without serialization loss, All/Earned/Spent filters work, workshop join blocks full workshops & zero-balance users | [ ] |
+| **Schedule & Timetable** | Day filter, schedule future class, reschedule, cancel, and both-side completion update state cleanly and survive restart | [ ] |
+| **Offline & Shrinking Checks** | Airplane mode cold start shows read-only offline banner & Retry recovers; if built with `-PenableReleaseShrinking=true`, confirm zero `NoClassDefFoundError` / `SerializationException` / missing drawable crashes in `adb logcat` and verify Haze blur renders cleanly | [ ] |

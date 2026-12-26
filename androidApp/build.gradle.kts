@@ -10,19 +10,57 @@ val localProps = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
+fun releaseSecret(envName: String, localKey: String): String? =
+    providers.environmentVariable(envName).orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProps.getProperty(localKey)?.trim()?.takeIf { it.isNotEmpty() }
+
+fun releaseFlag(propName: String, envName: String): Boolean =
+    (providers.gradleProperty(propName).orNull ?: providers.environmentVariable(envName).orNull)
+        ?.trim()
+        ?.equals("true", ignoreCase = true) == true
+
 val releaseKeystorePath: String? =
-    System.getenv("SKILLCIRCLE_KEYSTORE_PATH") ?: localProps.getProperty("signing.storeFile")
+    releaseSecret("SKILLCIRCLE_KEYSTORE_PATH", "signing.storeFile")
 val releaseKeystorePassword: String? =
-    System.getenv("SKILLCIRCLE_KEYSTORE_PASSWORD") ?: localProps.getProperty("signing.storePassword")
+    releaseSecret("SKILLCIRCLE_KEYSTORE_PASSWORD", "signing.storePassword")
 val releaseKeyAlias: String? =
-    System.getenv("SKILLCIRCLE_KEY_ALIAS") ?: localProps.getProperty("signing.keyAlias")
+    releaseSecret("SKILLCIRCLE_KEY_ALIAS", "signing.keyAlias")
 val releaseKeyPassword: String? =
-    System.getenv("SKILLCIRCLE_KEY_PASSWORD") ?: localProps.getProperty("signing.keyPassword")
-val hasReleaseSigning =
-    !releaseKeystorePath.isNullOrBlank() &&
-        !releaseKeystorePassword.isNullOrBlank() &&
-        !releaseKeyAlias.isNullOrBlank() &&
-        !releaseKeyPassword.isNullOrBlank()
+    releaseSecret("SKILLCIRCLE_KEY_PASSWORD", "signing.keyPassword")
+
+val signingEntries = mapOf(
+    "SKILLCIRCLE_KEYSTORE_PATH / signing.storeFile" to releaseKeystorePath,
+    "SKILLCIRCLE_KEYSTORE_PASSWORD / signing.storePassword" to releaseKeystorePassword,
+    "SKILLCIRCLE_KEY_ALIAS / signing.keyAlias" to releaseKeyAlias,
+    "SKILLCIRCLE_KEY_PASSWORD / signing.keyPassword" to releaseKeyPassword
+)
+val missingSigningKeys = signingEntries.filterValues { it == null }.keys
+val hasAnyReleaseSigning = missingSigningKeys.size < signingEntries.size
+val hasReleaseSigning = missingSigningKeys.isEmpty()
+val requireReleaseSigning = releaseFlag("requireReleaseSigning", "SKILLCIRCLE_REQUIRE_SIGNING")
+val enableReleaseShrinking = releaseFlag("enableReleaseShrinking", "SKILLCIRCLE_ENABLE_SHRINKING")
+
+if (hasAnyReleaseSigning && !hasReleaseSigning) {
+    throw GradleException(
+        "Incomplete Android release signing configuration. Missing: ${missingSigningKeys.joinToString(", ")}. " +
+            "Provide all four values via CI environment variables or local.properties (never commit secrets)."
+    )
+}
+
+if (requireReleaseSigning && !hasReleaseSigning) {
+    throw GradleException(
+        "Android release signing is required (-PrequireReleaseSigning=true or SKILLCIRCLE_REQUIRE_SIGNING=true), " +
+            "but no signing configuration was found. See docs/RELEASE_CHECKLIST.md."
+    )
+}
+
+val releaseKeystoreFile = releaseKeystorePath?.let { rootProject.file(it) }
+if (hasReleaseSigning && releaseKeystoreFile != null && !releaseKeystoreFile.isFile) {
+    throw GradleException(
+        "Configured Android release keystore file does not exist: ${releaseKeystoreFile.path}. " +
+            "Check SKILLCIRCLE_KEYSTORE_PATH or signing.storeFile in local.properties."
+    )
+}
 
 android {
     namespace = "com.skillcircle.app"
@@ -39,9 +77,9 @@ android {
     }
 
     signingConfigs {
-        if (hasReleaseSigning) {
+        if (hasReleaseSigning && releaseKeystoreFile != null) {
             create("release") {
-                storeFile = file(releaseKeystorePath!!)
+                storeFile = releaseKeystoreFile
                 storePassword = releaseKeystorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
@@ -57,8 +95,12 @@ android {
 
     buildTypes {
         release {
-            // Keep shrinking opt-in until verified on device with full Supabase/Ktor reflection smoke test (#45).
-            isMinifyEnabled = false
+            isDebuggable = false
+            // Kept false by default until a signed shrunk APK passes the full Supabase, Ktor,
+            // Compose, and Haze reflection/serialization smoke test on device (#45).
+            // Test opt-in with: ./gradlew :androidApp:assembleRelease -PenableReleaseShrinking=true
+            isMinifyEnabled = enableReleaseShrinking
+            isShrinkResources = enableReleaseShrinking
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -16,3 +16,11 @@ iosApp/SkillCircle.xcworkspace/xcuserdata/
 iosApp/DerivedData/
 iosApp/Config.xcconfig
 composeApp/src/commonMain/kotlin/com/skillcircle/generated/
+
+# Android release signing secrets (#45)
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pepk
+keystore.properties
