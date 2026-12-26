@@ -6,43 +6,98 @@ import ComposeApp
 
 /// Stores sensitive auth session tokens in iOS Keychain instead of NSUserDefaults (#46).
 enum SkillCircleKeychain {
-    private static let service = "com.supreeththakur.skillcircle.auth"
+    static let sessionKey = "sb_auth_session_v1"
+    static let service = "com.supreeththakur.skillcircle.auth"
 
-    static func save(key: String, value: String) {
-        guard let data = value.data(using: .utf8) else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key
-        ]
-        SecItemDelete(query as CFDictionary)
-        var attributes = query
-        attributes[kSecValueData as String] = data
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(attributes as CFDictionary, nil)
-    }
-
-    static func load(key: String) -> String? {
-        let query: [String: Any] = [
+    private static func baseQuery(key: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
+            kSecAttrSynchronizable as String: false
         ]
+    }
+
+    @discardableResult
+    static func save(key: String, value: String) -> Bool {
+        guard let data = value.data(using: .utf8) else { return false }
+        let query = baseQuery(key: key)
+        var attributes = query
+        attributes[kSecValueData as String] = data
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
+        let addStatus = SecItemAdd(attributes as CFDictionary, nil)
+        if addStatus == errSecSuccess {
+            return true
+        }
+        if addStatus == errSecDuplicateItem {
+            let updates: [String: Any] = [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            ]
+            let updateStatus = SecItemUpdate(query as CFDictionary, updates as CFDictionary)
+            if updateStatus == errSecSuccess {
+                return true
+            }
+            if updateStatus == errSecItemNotFound {
+                return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+            }
+            return false
+        }
+        return false
+    }
+
+    static func load(key: String) -> String? {
+        var query = baseQuery(key: key)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess, let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    static func delete(key: String) {
+    @discardableResult
+    static func delete(key: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key
+            kSecAttrAccount as String: key,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    /// Migrates a legacy plaintext session value from UserDefaults into Keychain once
+    /// and removes the UserDefaults copy only after confirming Keychain storage succeeded (#46).
+    @discardableResult
+    static func migrateLegacyValueIfNeeded(
+        key: String = sessionKey,
+        defaults: UserDefaults = .standard
+    ) -> String? {
+        if let existing = load(key: key),
+           !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if defaults.object(forKey: key) != nil {
+                defaults.removeObject(forKey: key)
+                defaults.synchronize()
+            }
+            return existing
+        }
+        guard defaults.object(forKey: key) != nil else { return nil }
+        guard let legacy = defaults.string(forKey: key),
+              !legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            defaults.removeObject(forKey: key)
+            defaults.synchronize()
+            return nil
+        }
+        if save(key: key, value: legacy) {
+            defaults.removeObject(forKey: key)
+            defaults.synchronize()
+            return legacy
+        }
+        return nil
     }
 
     static func bindBridge() {
@@ -64,6 +119,7 @@ final class SkillCircleAppDelegate: NSObject, UIApplicationDelegate, UNUserNotif
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         SkillCircleKeychain.bindBridge()
+        SkillCircleKeychain.migrateLegacyValueIfNeeded()
 
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -238,6 +294,7 @@ struct SkillCircleApp: App {
 
     init() {
         SkillCircleKeychain.bindBridge()
+        SkillCircleKeychain.migrateLegacyValueIfNeeded()
     }
 
     var body: some Scene {

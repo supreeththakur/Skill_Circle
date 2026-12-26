@@ -8,6 +8,7 @@ import com.skillcircle.model.AVATAR_INITIAL_JPEG_QUALITY
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
 import com.skillcircle.model.isAuthCallbackDeepLink
+import com.skillcircle.model.isUserScopedStorageKey
 import com.skillcircle.model.validateAvatarUploadBytes
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
@@ -203,6 +204,14 @@ private val SKILLCIRCLE_DEFAULT_KEYS = setOf(
     "supabase_anon_key"
 )
 
+private fun isSkillCircleDefaultsKey(key: String): Boolean =
+    key in SKILLCIRCLE_DEFAULT_KEYS ||
+        isUserScopedStorageKey(key) ||
+        key.startsWith("sb_") ||
+        key.startsWith("skillcircle_") ||
+        key.startsWith("cached_username_") ||
+        key.startsWith("weekly_")
+
 actual object AppStorage {
     private val defaults: NSUserDefaults
         get() = NSUserDefaults.standardUserDefaults
@@ -235,11 +244,7 @@ actual object AppStorage {
         // Remove only SkillCircle-owned keys instead of wiping the entire NSUserDefaults domain (#46).
         val allKeys = defaults.dictionaryRepresentation().keys.mapNotNull { it as? String }
         allKeys.filter { key ->
-            key in SKILLCIRCLE_DEFAULT_KEYS ||
-                key.startsWith("sb_") ||
-                key.startsWith("skillcircle_") ||
-                key.startsWith("cached_username_") ||
-                key.startsWith("weekly_")
+            isSkillCircleDefaultsKey(key)
         }.forEach { key ->
             defaults.removeObjectForKey(key)
         }
@@ -516,33 +521,49 @@ actual fun openExternalUrl(url: String): Boolean {
 }
 
 actual fun saveSecureToken(key: String, value: String) {
+    if (value.isBlank()) {
+        removeSecureToken(key)
+        return
+    }
     val saver = AppleKeychainBridge.onSave
     if (saver != null) {
         saver(key, value)
-        // Ensure legacy plaintext copy in NSUserDefaults is removed after Keychain save (#46).
-        NSUserDefaults.standardUserDefaults.removeObjectForKey(key)
-        NSUserDefaults.standardUserDefaults.synchronize()
-    } else {
-        AppStorage.putString(key, value)
     }
+    // Never fall back to plaintext NSUserDefaults for session tokens; clear any legacy copy (#46).
+    NSUserDefaults.standardUserDefaults.removeObjectForKey(key)
+    NSUserDefaults.standardUserDefaults.synchronize()
 }
 
 actual fun loadSecureToken(key: String): String? {
-    val loader = AppleKeychainBridge.onLoad
-    if (loader != null) {
-        val fromKeychain = loader(key)
-        if (!fromKeychain.isNullOrBlank()) return fromKeychain
-        // One-time migration from NSUserDefaults to Keychain (#46).
-        val legacy = NSUserDefaults.standardUserDefaults.stringForKey(key)
-        if (!legacy.isNullOrBlank()) {
-            AppleKeychainBridge.onSave?.invoke(key, legacy)
-            NSUserDefaults.standardUserDefaults.removeObjectForKey(key)
-            NSUserDefaults.standardUserDefaults.synchronize()
-            return legacy
+    val loader = AppleKeychainBridge.onLoad ?: return null
+    val defaults = NSUserDefaults.standardUserDefaults
+    val fromKeychain = loader(key)
+    if (!fromKeychain.isNullOrBlank()) {
+        // Remove any stale plaintext copy remaining in NSUserDefaults once Keychain holds the token (#46).
+        if (defaults.objectForKey(key) != null) {
+            defaults.removeObjectForKey(key)
+            defaults.synchronize()
         }
+        return fromKeychain
+    }
+    if (defaults.objectForKey(key) == null) return null
+    // One-time migration from NSUserDefaults to Keychain (#46).
+    val legacy = defaults.stringForKey(key)
+    if (legacy.isNullOrBlank()) {
+        defaults.removeObjectForKey(key)
+        defaults.synchronize()
         return null
     }
-    return AppStorage.getString(key, "").takeIf { it.isNotBlank() }
+    val saver = AppleKeychainBridge.onSave ?: return null
+    saver(key, legacy)
+    // Only delete the legacy defaults entry after confirming Keychain persisted the migrated value.
+    return if (loader(key) == legacy) {
+        defaults.removeObjectForKey(key)
+        defaults.synchronize()
+        legacy
+    } else {
+        null
+    }
 }
 
 actual fun removeSecureToken(key: String) {

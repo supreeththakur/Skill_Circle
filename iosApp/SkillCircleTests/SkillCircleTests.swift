@@ -1,4 +1,5 @@
 import XCTest
+import Security
 @testable import SkillCircle
 import ComposeApp
 
@@ -94,9 +95,82 @@ final class SkillCircleTests: XCTestCase {
         let key = "unit_test_session_key"
         SkillCircleKeychain.delete(key: key)
         XCTAssertNil(SkillCircleKeychain.load(key: key))
-        SkillCircleKeychain.save(key: key, value: "sample-token-value")
+        XCTAssertTrue(SkillCircleKeychain.save(key: key, value: "sample-token-value"))
         XCTAssertEqual(SkillCircleKeychain.load(key: key), "sample-token-value")
-        SkillCircleKeychain.delete(key: key)
+        XCTAssertTrue(SkillCircleKeychain.save(key: key, value: "updated-token-value"))
+        XCTAssertEqual(SkillCircleKeychain.load(key: key), "updated-token-value")
+        XCTAssertTrue(SkillCircleKeychain.delete(key: key))
         XCTAssertNil(SkillCircleKeychain.load(key: key))
+    }
+
+    func testKeychainUsesDeviceOnlyAccessibilityAndDisablesSync() {
+        let key = "unit_test_keychain_attributes"
+        defer { SkillCircleKeychain.delete(key: key) }
+
+        XCTAssertTrue(SkillCircleKeychain.save(key: key, value: "secret-session-json"))
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: SkillCircleKeychain.service,
+            kSecAttrAccount as String: key,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        XCTAssertEqual(status, errSecSuccess)
+        let attrs = item as? [String: Any]
+        XCTAssertEqual(
+            attrs?[kSecAttrAccessible as String] as? String,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+        )
+        let syncFlag = (attrs?[kSecAttrSynchronizable as String] as? Bool) ?? false
+        XCTAssertFalse(syncFlag)
+    }
+
+    func testKeychainMigratesLegacyUserDefaultsOnceAndRemovesPlaintext() throws {
+        let key = "unit_test_migration_session_key"
+        let suiteName = "com.supreeththakur.skillcircle.test.migration"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            SkillCircleKeychain.delete(key: key)
+        }
+
+        SkillCircleKeychain.delete(key: key)
+        defaults.set("legacy-session-json", forKey: key)
+
+        let migrated = SkillCircleKeychain.migrateLegacyValueIfNeeded(key: key, defaults: defaults)
+        XCTAssertEqual(migrated, "legacy-session-json")
+        XCTAssertEqual(SkillCircleKeychain.load(key: key), "legacy-session-json")
+        XCTAssertNil(defaults.object(forKey: key))
+
+        // If a stale legacy copy reappears while Keychain holds a newer session, prefer Keychain and delete legacy copy.
+        defaults.set("stale-backup-session", forKey: key)
+        let resolved = SkillCircleKeychain.migrateLegacyValueIfNeeded(key: key, defaults: defaults)
+        XCTAssertEqual(resolved, "legacy-session-json")
+        XCTAssertEqual(SkillCircleKeychain.load(key: key), "legacy-session-json")
+        XCTAssertNil(defaults.object(forKey: key))
+    }
+
+    func testAppStorageClearAllRemovesOnlySkillCircleKeys() {
+        let defaults = UserDefaults.standard
+        let thirdPartyKey = "unrelated_host_preference_test_key"
+        let skillCircleKey = "sb_test_clear_all_key"
+        let cachedUsernameKey = "cached_username_test_user"
+        defer {
+            defaults.removeObject(forKey: thirdPartyKey)
+            defaults.removeObject(forKey: skillCircleKey)
+            defaults.removeObject(forKey: cachedUsernameKey)
+        }
+
+        defaults.set("keep-me", forKey: thirdPartyKey)
+        defaults.set("remove-me", forKey: skillCircleKey)
+        defaults.set("remove-me-too", forKey: cachedUsernameKey)
+
+        AppStorage.shared.clearAll()
+
+        XCTAssertEqual(defaults.string(forKey: thirdPartyKey), "keep-me")
+        XCTAssertNil(defaults.object(forKey: skillCircleKey))
+        XCTAssertNil(defaults.object(forKey: cachedUsernameKey))
     }
 }
