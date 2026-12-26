@@ -525,7 +525,7 @@ fun SkillCircleApp() {
                             Text("Chat & swap notifications", fontSize = 14.sp, color = SkillCircleColors.Ink)
                             Switch(
                                 checked = store.notificationsEnabled,
-                                onCheckedChange = { store.setNotificationsEnabled(it) },
+                                onCheckedChange = { store.updateNotificationsEnabled(it) },
                                 colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
                             )
                         }

@@ -2614,6 +2614,7 @@ declare
     v_uid uuid := (select auth.uid());
     v_clean_id text := btrim(coalesce(p_workshop_id, ''));
     v_reg public.workshop_registrations%rowtype;
+    v_has_reg boolean := false;
     v_balance int;
     v_seq int;
 begin
@@ -2633,8 +2634,9 @@ begin
     where workshop_id = v_clean_id
       and user_id = v_uid
     for update;
+    v_has_reg := found;
 
-    if found and v_reg.status = 'JOINED' then
+    if v_has_reg and v_reg.status = 'JOINED' then
         return public.wallet_summary_json_internal(v_uid, false, true, 0, false);
     end if;
 
@@ -2647,7 +2649,7 @@ begin
         raise exception 'Insufficient time credits';
     end if;
 
-    if found then
+    if v_has_reg then
         v_seq := v_reg.join_count + 1;
         update public.workshop_registrations
         set status = 'JOINED', join_count = v_seq, updated_at = now()
@@ -4177,6 +4179,7 @@ declare
     v_ws public.workshops%rowtype;
     v_has_ws boolean := false;
     v_reg public.workshop_registrations%rowtype;
+    v_has_reg boolean := false;
     v_balance int;
     v_cost int := 1;
     v_seq int;
@@ -4209,8 +4212,9 @@ begin
     where workshop_id = v_clean_id
       and user_id = v_uid
     for update;
+    v_has_reg := found;
 
-    if found and v_reg.status = 'JOINED' then
+    if v_has_reg and v_reg.status = 'JOINED' then
         v_summary := public.wallet_summary_json_internal(v_uid, false, true, 0, false);
         if v_has_ws then
             v_summary := v_summary || jsonb_build_object(
@@ -4236,7 +4240,7 @@ begin
         raise exception 'Insufficient time credits';
     end if;
 
-    if found then
+    if v_has_reg then
         v_seq := v_reg.join_count + 1;
         update public.workshop_registrations
         set status = 'JOINED', join_count = v_seq, updated_at = now()

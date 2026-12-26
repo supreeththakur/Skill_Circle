@@ -2320,7 +2320,7 @@ fun PersonaliseCoachingScreen(
                         }
                         Switch(
                             checked = store.notificationsEnabled,
-                            onCheckedChange = { store.setNotificationsEnabled(it) },
+                            onCheckedChange = { store.updateNotificationsEnabled(it) },
                             colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
                         )
                     }

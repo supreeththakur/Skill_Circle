@@ -704,7 +704,7 @@ class SkillCircleStore {
         return "${prefix}_${uid.take(8)}_${currentEpochMillis()}_$seq"
     }
 
-    fun setNotificationsEnabled(enabled: Boolean) {
+    fun updateNotificationsEnabled(enabled: Boolean) {
         notificationsEnabled = enabled
         AppStorage.putBoolean("notifications_enabled", enabled)
         if (enabled) {
