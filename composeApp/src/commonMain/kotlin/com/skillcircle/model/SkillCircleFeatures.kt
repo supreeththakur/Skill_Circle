@@ -1196,6 +1196,52 @@ fun isUserScopedStorageKey(key: String): Boolean =
         key == "pending_signup_username" ||
         key == PENDING_AUTH_EMAIL_STORAGE_KEY ||
         key == "notifications_enabled" ||
+        key == PUSH_TOKEN_STORAGE_KEY ||
+        key == PUSH_TOKEN_USER_STORAGE_KEY ||
         key == "sb_row_seq" ||
         key.startsWith("cached_username_") ||
         key.startsWith("weekly_")
+
+// ==================== PUSH TOKEN SYNC & ROTATION (#47) ====================
+
+const val PUSH_TOKEN_STORAGE_KEY = "push_token_last_value"
+const val PUSH_TOKEN_USER_STORAGE_KEY = "push_token_last_user_id"
+
+data class PushTokenSyncPlan(
+    val shouldUpsert: Boolean,
+    val tokenToDeleteForRotation: String? = null
+)
+
+/**
+ * Decides whether a push device token should be uploaded for the signed-in user and
+ * whether a previously uploaded token for the same user should be deleted due to rotation (#47).
+ */
+fun resolvePushTokenSyncPlan(
+    currentUserId: String?,
+    newToken: String,
+    platform: String,
+    notificationsEnabled: Boolean,
+    lastUploadedUserId: String?,
+    lastUploadedToken: String?
+): PushTokenSyncPlan {
+    val uid = currentUserId?.trim().orEmpty()
+    val cleanedToken = newToken.trim()
+    val cleanedPlatform = platform.trim().lowercase()
+    if (uid.isEmpty() || cleanedToken.isEmpty() || cleanedPlatform.isEmpty() || !notificationsEnabled) {
+        return PushTokenSyncPlan(shouldUpsert = false, tokenToDeleteForRotation = null)
+    }
+    val prevUid = lastUploadedUserId?.trim().orEmpty()
+    val prevToken = lastUploadedToken?.trim().orEmpty()
+    if (prevUid == uid && prevToken == cleanedToken) {
+        return PushTokenSyncPlan(shouldUpsert = false, tokenToDeleteForRotation = null)
+    }
+    val rotatedOldToken = if (prevUid == uid && prevToken.isNotEmpty() && prevToken != cleanedToken) {
+        prevToken
+    } else {
+        null
+    }
+    return PushTokenSyncPlan(
+        shouldUpsert = true,
+        tokenToDeleteForRotation = rotatedOldToken
+    )
+}

@@ -1,5 +1,6 @@
 import XCTest
 import Security
+import UserNotifications
 @testable import SkillCircle
 import ComposeApp
 
@@ -172,5 +173,82 @@ final class SkillCircleTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: thirdPartyKey), "keep-me")
         XCTAssertNil(defaults.object(forKey: skillCircleKey))
         XCTAssertNil(defaults.object(forKey: cachedUsernameKey))
+    }
+
+    func testInfoPlistIncludesRemoteNotificationBackgroundMode() {
+        let modes = Bundle.main.infoDictionary?["UIBackgroundModes"] as? [String] ?? []
+        XCTAssertTrue(modes.contains("remote-notification"))
+    }
+
+    func testPushTokenFormattingAndBridgeForwarding() {
+        XCTAssertEqual(SkillCirclePushPayload.formatDeviceToken(Data()), "")
+        let sampleData = Data([0x0a, 0x1b, 0xff, 0x00, 0x7c])
+        XCTAssertEqual(SkillCirclePushPayload.formatDeviceToken(sampleData), "0a1bff007c")
+
+        var received: [String] = []
+        let previousCallback = AppleNotificationBridge.shared.onDeviceTokenReceived
+        AppleNotificationBridge.shared.onDeviceTokenReceived = { token in
+            received.append(token)
+        }
+        defer {
+            AppleNotificationBridge.shared.onDeviceTokenReceived = previousCallback
+        }
+
+        AppleNotificationBridge.shared.handleDeviceTokenFromSwift(hexToken: "   ")
+        XCTAssertTrue(received.isEmpty)
+
+        AppleNotificationBridge.shared.handleDeviceTokenFromSwift(hexToken: " 0a1bff007c ")
+        XCTAssertEqual(received, ["0a1bff007c"])
+        XCTAssertEqual(AppleNotificationBridge.shared.currentDeviceToken(), "0a1bff007c")
+    }
+
+    func testPushPermissionPolicyNeverRepromptsWhenDenied() {
+        XCTAssertTrue(SkillCirclePushPayload.shouldPromptForPermission(status: .notDetermined))
+        XCTAssertFalse(SkillCirclePushPayload.shouldPromptForPermission(status: .denied))
+        XCTAssertFalse(SkillCirclePushPayload.shouldPromptForPermission(status: .authorized))
+        XCTAssertFalse(SkillCirclePushPayload.shouldPromptForPermission(status: .provisional))
+
+        XCTAssertFalse(SkillCirclePushPayload.shouldRegisterForRemoteNotifications(status: .notDetermined))
+        XCTAssertFalse(SkillCirclePushPayload.shouldRegisterForRemoteNotifications(status: .denied))
+        XCTAssertTrue(SkillCirclePushPayload.shouldRegisterForRemoteNotifications(status: .authorized))
+        XCTAssertTrue(SkillCirclePushPayload.shouldRegisterForRemoteNotifications(status: .provisional))
+        if #available(iOS 14.0, *) {
+            XCTAssertFalse(SkillCirclePushPayload.shouldPromptForPermission(status: .ephemeral))
+            XCTAssertTrue(SkillCirclePushPayload.shouldRegisterForRemoteNotifications(status: .ephemeral))
+        }
+    }
+
+    func testPushPayloadExtractionSupportsChatAndSwapNotifications() {
+        XCTAssertEqual(
+            SkillCirclePushPayload.extractTarget(from: ["thread_id": "thr_123"]),
+            .thread("thr_123")
+        )
+        XCTAssertEqual(
+            SkillCirclePushPayload.extractTarget(from: ["data": ["threadId": " thr_456 "]]),
+            .thread("thr_456")
+        )
+        XCTAssertEqual(
+            SkillCirclePushPayload.extractTarget(from: ["swap_tab": "received"]),
+            .swap("RECEIVED")
+        )
+        XCTAssertEqual(
+            SkillCirclePushPayload.extractTarget(from: ["data": ["swapTab": "send"]]),
+            .swap("SEND")
+        )
+        XCTAssertEqual(
+            SkillCirclePushPayload.extractTarget(from: ["type": "message", "related_id": "thr_789"]),
+            .thread("thr_789")
+        )
+        XCTAssertEqual(
+            SkillCirclePushPayload.extractTarget(from: ["kind": "swap"]),
+            .swap("RECEIVED")
+        )
+        XCTAssertEqual(
+            SkillCirclePushPayload.extractTarget(from: ["type": "accept"]),
+            .swap("SEND")
+        )
+        XCTAssertNil(SkillCirclePushPayload.extractTarget(from: ["thread_id": "   "]))
+        XCTAssertNil(SkillCirclePushPayload.extractTarget(from: ["type": "announcement"]))
+        XCTAssertNil(SkillCirclePushPayload.extractTarget(from: [:]))
     }
 }

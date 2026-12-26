@@ -11,6 +11,8 @@ import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
+import com.skillcircle.model.PUSH_TOKEN_STORAGE_KEY
+import com.skillcircle.model.PUSH_TOKEN_USER_STORAGE_KEY
 import com.skillcircle.model.DEFAULT_DRAFT_GAP_DAYS
 import com.skillcircle.model.DEFAULT_DRAFT_TIMING
 import com.skillcircle.model.DEFAULT_DRAFT_TOTAL_DAYS
@@ -67,6 +69,7 @@ import com.skillcircle.model.resetUserScopedCommunities
 import com.skillcircle.model.resetUserScopedWorkshops
 import com.skillcircle.model.resolveDisplayedRating
 import com.skillcircle.model.resolveNotificationSwapTab
+import com.skillcircle.model.resolvePushTokenSyncPlan
 import com.skillcircle.model.resolveRememberedEmailForSave
 import com.skillcircle.model.resolveRememberedEmailOnLogout
 import com.skillcircle.model.resolveSwapDisplayTime
@@ -914,6 +917,97 @@ class SkillCircleFeaturesTest {
 
             // Cleanup
             backend.clearAuthCache(clearRememberedEmail = true, clearLocalPreferences = true)
+        }
+    }
+
+    @Test
+    fun pushTokenSyncPlanHandlesUploadRotationReinstallLogoutAndOptOut() {
+        assertTrue(isUserScopedStorageKey(PUSH_TOKEN_STORAGE_KEY))
+        assertTrue(isUserScopedStorageKey(PUSH_TOKEN_USER_STORAGE_KEY))
+
+        // Signed out or disabled -> never upload
+        val signedOut = resolvePushTokenSyncPlan(
+            currentUserId = null,
+            newToken = "apns-token-1",
+            platform = "ios",
+            notificationsEnabled = true,
+            lastUploadedUserId = "",
+            lastUploadedToken = ""
+        )
+        assertFalse(signedOut.shouldUpsert)
+        assertNull(signedOut.tokenToDeleteForRotation)
+
+        val disabled = resolvePushTokenSyncPlan(
+            currentUserId = "user-a",
+            newToken = "apns-token-1",
+            platform = "ios",
+            notificationsEnabled = false,
+            lastUploadedUserId = "",
+            lastUploadedToken = ""
+        )
+        assertFalse(disabled.shouldUpsert)
+
+        // First upload / reinstall (empty tracking keys) -> upsert without deleting old token
+        val firstUpload = resolvePushTokenSyncPlan(
+            currentUserId = "user-a",
+            newToken = "  apns-token-1  ",
+            platform = "iOS",
+            notificationsEnabled = true,
+            lastUploadedUserId = "",
+            lastUploadedToken = ""
+        )
+        assertTrue(firstUpload.shouldUpsert)
+        assertNull(firstUpload.tokenToDeleteForRotation)
+
+        // Same user and same token -> skip duplicate upload
+        val unchanged = resolvePushTokenSyncPlan(
+            currentUserId = "user-a",
+            newToken = "apns-token-1",
+            platform = "ios",
+            notificationsEnabled = true,
+            lastUploadedUserId = "user-a",
+            lastUploadedToken = "apns-token-1"
+        )
+        assertFalse(unchanged.shouldUpsert)
+        assertNull(unchanged.tokenToDeleteForRotation)
+
+        // Token rotated for same user -> delete old token and upload new token
+        val rotated = resolvePushTokenSyncPlan(
+            currentUserId = "user-a",
+            newToken = "apns-token-2",
+            platform = "ios",
+            notificationsEnabled = true,
+            lastUploadedUserId = "user-a",
+            lastUploadedToken = "apns-token-1"
+        )
+        assertTrue(rotated.shouldUpsert)
+        assertEquals("apns-token-1", rotated.tokenToDeleteForRotation)
+
+        // Account switch on same device -> upload for user B without deleting user A's row via rotation path
+        val switchedAccount = resolvePushTokenSyncPlan(
+            currentUserId = "user-b",
+            newToken = "apns-token-2",
+            platform = "ios",
+            notificationsEnabled = true,
+            lastUploadedUserId = "user-a",
+            lastUploadedToken = "apns-token-2"
+        )
+        assertTrue(switchedAccount.shouldUpsert)
+        assertNull(switchedAccount.tokenToDeleteForRotation)
+    }
+
+    @Test
+    fun clearAuthCacheClearsPushTokenTrackingKeys() {
+        val backend = SupabaseBackend()
+        AppStorage.putString(PUSH_TOKEN_STORAGE_KEY, "apns-token-logout")
+        AppStorage.putString(PUSH_TOKEN_USER_STORAGE_KEY, "user-a")
+        try {
+            backend.clearAuthCache(clearLocalPreferences = true)
+            assertEquals("", AppStorage.getString(PUSH_TOKEN_STORAGE_KEY, ""))
+            assertEquals("", AppStorage.getString(PUSH_TOKEN_USER_STORAGE_KEY, ""))
+        } finally {
+            AppStorage.putString(PUSH_TOKEN_STORAGE_KEY, "")
+            AppStorage.putString(PUSH_TOKEN_USER_STORAGE_KEY, "")
         }
     }
 }

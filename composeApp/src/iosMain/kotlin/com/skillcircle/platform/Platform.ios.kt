@@ -512,6 +512,14 @@ actual fun bindNotificationCallbacks(
     AppleNotificationBridge.onOpenSwapCallback = onOpenSwap
 }
 
+actual fun pushTokenPlatformName(): String = "ios"
+
+actual fun bindPushTokenCallback(onToken: (String) -> Unit) {
+    AppleNotificationBridge.onDeviceTokenReceived = onToken
+}
+
+actual fun currentPushToken(): String? = AppleNotificationBridge.currentDeviceToken()
+
 actual fun openExternalUrl(url: String): Boolean {
     val nsUrl = NSURL.URLWithString(url) ?: return false
     return runCatching {

@@ -262,6 +262,12 @@ actual fun bindNotificationCallbacks(
     onOpenSwap: (String) -> Unit
 ) = Unit
 
+actual fun pushTokenPlatformName(): String = "web"
+
+actual fun bindPushTokenCallback(onToken: (String) -> Unit) = Unit
+
+actual fun currentPushToken(): String? = null
+
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun jsOpenUrl(url: String): Unit = js("window.open(url, '_blank', 'noopener,noreferrer')")
 

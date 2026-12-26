@@ -77,6 +77,12 @@ expect fun bindNotificationCallbacks(
     onOpenSwap: (String) -> Unit = {}
 )
 
+expect fun pushTokenPlatformName(): String
+
+expect fun bindPushTokenCallback(onToken: (String) -> Unit)
+
+expect fun currentPushToken(): String?
+
 expect fun openExternalUrl(url: String): Boolean
 
 expect fun saveSecureToken(key: String, value: String)

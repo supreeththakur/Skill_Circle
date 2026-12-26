@@ -107,6 +107,8 @@ import com.skillcircle.model.DEFAULT_REMEMBER_ME_ENABLED
 import com.skillcircle.model.DEFAULT_SELECTED_PLAN_ID
 import com.skillcircle.model.AuthDeepLinkErrorKind
 import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
+import com.skillcircle.model.PUSH_TOKEN_STORAGE_KEY
+import com.skillcircle.model.PUSH_TOKEN_USER_STORAGE_KEY
 import com.skillcircle.model.authDeepLinkErrorMessage
 import com.skillcircle.model.authDeepLinkFingerprint
 import com.skillcircle.model.classifyAuthDeepLinkError
@@ -118,6 +120,7 @@ import com.skillcircle.model.resetUserScopedCommunities
 import com.skillcircle.model.resetUserScopedWorkshops
 import com.skillcircle.model.resolveRememberedEmailForSave
 import com.skillcircle.model.resolveRememberedEmailOnLogout
+import com.skillcircle.model.resolvePushTokenSyncPlan
 import com.skillcircle.model.resolveWorkshopAfterToggle
 import com.skillcircle.model.rollbackNotificationReadState
 import com.skillcircle.model.validateCommunityName
@@ -202,10 +205,12 @@ import com.skillcircle.platform.cancelSystemNotificationForSwaps
 import com.skillcircle.platform.cancelSystemNotificationForThread
 import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentLocalDate
+import com.skillcircle.platform.currentPushToken
 import com.skillcircle.platform.epochMillisToLocalDateTime
 import com.skillcircle.platform.currentSundayWindowBoundsMs
 import com.skillcircle.platform.currentTimestampLabel
 import com.skillcircle.platform.isAppInForeground
+import com.skillcircle.platform.pushTokenPlatformName
 import com.skillcircle.platform.requestNotificationPermission
 import com.skillcircle.platform.showSystemNotification
 import com.skillcircle.platform.triggerSelectionHaptic
@@ -285,6 +290,7 @@ class SkillCircleStore {
     private var notificationsMutationSeq = 0L
     private var pendingOpenThreadId: String? = null
     private var pendingOpenSwapTab: SwapTab? = null
+    private var inFlightPushTokenKey: String? = null
     private var directorySearchJob: Job? = null
     private var directorySearchSeq = 0L
     private val listStates = mutableMapOf<String, LazyListState>()
@@ -709,7 +715,24 @@ class SkillCircleStore {
         AppStorage.putBoolean("notifications_enabled", enabled)
         if (enabled) {
             requestNotificationPermission()
+            syncCurrentPushToken(currentUserId)
+        } else {
+            val uid = currentUserId
+            val tokenToRemove = resolveActivePushTokenForRemoval()
+            clearPushTokenTracking()
+            if (!uid.isNullOrBlank() && tokenToRemove.isNotBlank()) {
+                backendScope.launch {
+                    runCatching { supabase.deleteDeviceToken(uid, tokenToRemove) }
+                }
+            }
         }
+    }
+
+    private fun openNotificationRoute(route: AppRoute) {
+        if (currentRoute == AppRoute.Splash) {
+            replaceRoot(AppRoute.Home)
+        }
+        navigate(route)
     }
 
     fun handleNotificationThreadOpen(threadId: String) {
@@ -723,7 +746,7 @@ class SkillCircleStore {
         if (exists) {
             pendingOpenThreadId = null
             markThreadRead(cleaned)
-            navigate(AppRoute.ChatThread(cleaned))
+            openNotificationRoute(AppRoute.ChatThread(cleaned))
         } else {
             pendingOpenThreadId = cleaned
             currentUserId?.let { refreshChatMessages(it, notifyNewMessages = false) }
@@ -739,7 +762,7 @@ class SkillCircleStore {
         }
         pendingOpenSwapTab = null
         markSwapNotificationsRead()
-        navigate(AppRoute.Swap(targetTab))
+        openNotificationRoute(AppRoute.Swap(targetTab))
     }
 
     fun onSwapTabViewed(tab: SwapTab) {
@@ -780,6 +803,9 @@ class SkillCircleStore {
                 refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
                 refreshScheduledClasses(uid)
                 startRealtimeSync(uid)
+                if (notificationsEnabled) {
+                    syncCurrentPushToken(uid)
+                }
                 val activeRoute = currentRoute
                 if (activeRoute is AppRoute.ChatThread) {
                     markThreadRead(activeRoute.threadId)
@@ -926,6 +952,7 @@ class SkillCircleStore {
         hasHydratedInitialSwaps = false
         pendingOpenThreadId = null
         pendingOpenSwapTab = null
+        clearPushTokenTracking()
         directorySearchSeq += 1
         directorySearchJob?.cancel()
         directorySearchJob = null
@@ -1169,6 +1196,7 @@ class SkillCircleStore {
         activeRealtimeUid = uid
         if (notificationsEnabled) {
             requestNotificationPermission()
+            syncCurrentPushToken(uid)
         }
         realtimeJob?.cancel()
         realtimeJob = backendScope.launch {
@@ -1373,7 +1401,7 @@ class SkillCircleStore {
         pendingOpenSwapTab?.let { pendingTab ->
             pendingOpenSwapTab = null
             markSwapNotificationsRead()
-            navigate(AppRoute.Swap(pendingTab))
+            openNotificationRoute(AppRoute.Swap(pendingTab))
         }
     }
 
@@ -1698,7 +1726,7 @@ class SkillCircleStore {
             if (threads.any { it.id == pendingId }) {
                 pendingOpenThreadId = null
                 markThreadRead(pendingId)
-                navigate(AppRoute.ChatThread(pendingId))
+                openNotificationRoute(AppRoute.ChatThread(pendingId))
             }
         }
     }
@@ -2728,6 +2756,7 @@ class SkillCircleStore {
 
     fun logout() {
         val prevUid = currentUserId
+        val tokenToRemove = resolveActivePushTokenForRemoval()
         clearUserSessionData(resetRememberedEmail = true, forceClearRememberedEmail = false)
         supabase.clearAuthCache(clearLocalPreferences = true)
         prevUid?.let { AppStorage.putString("cached_username_$it", "") }
@@ -2737,6 +2766,9 @@ class SkillCircleStore {
         val priorSignOut = pendingSignOutJob
         pendingSignOutJob = backendScope.launch {
             priorSignOut?.join()
+            if (!prevUid.isNullOrBlank() && tokenToRemove.isNotBlank()) {
+                runCatching { supabase.deleteDeviceToken(prevUid, tokenToRemove) }
+            }
             supabase.disconnectRealtime()
             supabase.signOut()
         }
@@ -5335,11 +5367,59 @@ class SkillCircleStore {
         }
     }
 
-    fun registerPushToken(token: String, platform: String) {
+    private fun resolveActivePushTokenForRemoval(): String =
+        currentPushToken()?.trim().orEmpty()
+            .ifBlank { AppStorage.getString(PUSH_TOKEN_STORAGE_KEY, "").trim() }
+
+    private fun clearPushTokenTracking() {
+        inFlightPushTokenKey = null
+        AppStorage.putString(PUSH_TOKEN_STORAGE_KEY, "")
+        AppStorage.putString(PUSH_TOKEN_USER_STORAGE_KEY, "")
+    }
+
+    fun syncCurrentPushToken(uid: String? = currentUserId) {
+        if (uid.isNullOrBlank() || currentUserId != uid || !isLoggedIn || !notificationsEnabled) return
+        val token = currentPushToken()?.trim().orEmpty()
+        if (token.isNotEmpty()) {
+            registerPushToken(token, pushTokenPlatformName())
+        }
+    }
+
+    fun registerPushToken(token: String, platform: String = pushTokenPlatformName()) {
         val uid = currentUserId ?: return
-        if (token.isBlank()) return
+        if (!isLoggedIn) return
+        val cleanedToken = token.trim()
+        val cleanedPlatform = platform.trim().lowercase()
+        val plan = resolvePushTokenSyncPlan(
+            currentUserId = uid,
+            newToken = cleanedToken,
+            platform = cleanedPlatform,
+            notificationsEnabled = notificationsEnabled,
+            lastUploadedUserId = AppStorage.getString(PUSH_TOKEN_USER_STORAGE_KEY, ""),
+            lastUploadedToken = AppStorage.getString(PUSH_TOKEN_STORAGE_KEY, "")
+        )
+        if (!plan.shouldUpsert) return
+        val syncKey = "$uid|$cleanedToken"
+        if (inFlightPushTokenKey == syncKey) return
+        inFlightPushTokenKey = syncKey
         backendScope.launch {
-            supabase.upsertDeviceToken(uid, token, platform)
+            try {
+                if (currentUserId != uid || !isLoggedIn || !notificationsEnabled) return@launch
+                plan.tokenToDeleteForRotation?.let { oldToken ->
+                    runCatching { supabase.deleteDeviceToken(uid, oldToken) }
+                }
+                supabase.upsertDeviceToken(uid, cleanedToken, cleanedPlatform)
+                    .onSuccess {
+                        if (currentUserId == uid && isLoggedIn && notificationsEnabled) {
+                            AppStorage.putString(PUSH_TOKEN_USER_STORAGE_KEY, uid)
+                            AppStorage.putString(PUSH_TOKEN_STORAGE_KEY, cleanedToken)
+                        }
+                    }
+            } finally {
+                if (inFlightPushTokenKey == syncKey) {
+                    inFlightPushTokenKey = null
+                }
+            }
         }
     }
 }

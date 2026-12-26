@@ -685,6 +685,14 @@ actual fun bindNotificationCallbacks(
     AndroidNotificationBridge.onOpenSwapCallback = onOpenSwap
 }
 
+actual fun pushTokenPlatformName(): String = "android"
+
+actual fun bindPushTokenCallback(onToken: (String) -> Unit) {
+    AndroidPushTokenBridge.onTokenReceived = onToken
+}
+
+actual fun currentPushToken(): String? = AndroidPushTokenBridge.currentToken()
+
 object AndroidAuthLinkBridge {
     private var pendingUri: String? = null
     var onDeepLinkCallback: ((String) -> Unit)? = null

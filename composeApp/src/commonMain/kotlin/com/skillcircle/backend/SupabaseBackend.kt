@@ -3,6 +3,8 @@ package com.skillcircle.backend
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AvatarImageFormat
 import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
+import com.skillcircle.model.PUSH_TOKEN_STORAGE_KEY
+import com.skillcircle.model.PUSH_TOKEN_USER_STORAGE_KEY
 import com.skillcircle.model.SessionVerificationResult
 import com.skillcircle.model.avatarStoragePath
 import com.skillcircle.model.deduplicateCatalogItems
@@ -173,6 +175,8 @@ internal object AppStorageSessionManager : SessionManager {
         if (clearLocalPreferences) {
             AppStorage.putBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED)
             AppStorage.putInt("sb_row_seq", 100)
+            AppStorage.putString(PUSH_TOKEN_STORAGE_KEY, "")
+            AppStorage.putString(PUSH_TOKEN_USER_STORAGE_KEY, "")
         }
         if (clearRememberedEmail) {
             AppStorage.putBoolean("remember_pw", false)
@@ -1655,7 +1659,9 @@ class SupabaseBackend {
                 put("token", token.trim())
                 put("platform", platform.trim().lowercase())
             }
-        )
+        ) {
+            onConflict = "user_id,token"
+        }
     }
 
     suspend fun deleteDeviceToken(userId: String, token: String): Result<Unit> = runCatching {

@@ -82,9 +82,11 @@ import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.bindAuthDeepLinkCallback
 import com.skillcircle.platform.bindNativeAppleTabCallbacks
 import com.skillcircle.platform.bindNotificationCallbacks
+import com.skillcircle.platform.bindPushTokenCallback
 import com.skillcircle.platform.consumePendingAuthDeepLink
 import com.skillcircle.platform.consumePendingNotificationSwapTab
 import com.skillcircle.platform.consumePendingNotificationThreadId
+import com.skillcircle.platform.pushTokenPlatformName
 import com.skillcircle.platform.syncAppleChrome
 import com.skillcircle.platform.triggerSelectionHaptic
 import com.skillcircle.platform.usesNativeAppleChrome
@@ -241,6 +243,10 @@ fun SkillCircleApp() {
         consumePendingNotificationSwapTab()?.let { swapTab ->
             store.handleNotificationSwapOpen(swapTab)
         }
+        bindPushTokenCallback { token ->
+            store.registerPushToken(token, pushTokenPlatformName())
+        }
+        store.syncCurrentPushToken()
         bindAuthDeepLinkCallback { uri ->
             store.handleAuthDeepLink(uri)
         }
