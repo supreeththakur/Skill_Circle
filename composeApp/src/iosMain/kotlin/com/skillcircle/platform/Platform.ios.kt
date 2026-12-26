@@ -1,7 +1,9 @@
 package com.skillcircle.platform
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.skillcircle.model.AVATAR_INITIAL_JPEG_QUALITY
@@ -32,22 +34,23 @@ import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.Foundation.getBytes
 import platform.Foundation.localTimeZone
 import platform.Foundation.timeIntervalSince1970
-import platform.Photos.PHAccessLevelReadWrite
-import platform.Photos.PHAuthorizationStatusDenied
-import platform.Photos.PHAuthorizationStatusRestricted
-import platform.Photos.PHPhotoLibrary
 import platform.PhotosUI.PHPickerConfiguration
 import platform.PhotosUI.PHPickerFilter
 import platform.PhotosUI.PHPickerResult
 import platform.PhotosUI.PHPickerViewController
 import platform.PhotosUI.PHPickerViewControllerDelegateProtocol
+import platform.UIKit.UIAdaptivePresentationControllerDelegateProtocol
 import platform.UIKit.UIApplication
 import platform.UIKit.UIImage
 import platform.UIKit.UIImageJPEGRepresentation
 import platform.UIKit.UIImpactFeedbackGenerator
 import platform.UIKit.UIImpactFeedbackStyle
+import platform.UIKit.UIPresentationController
+import platform.UIKit.UISceneActivationStateForegroundActive
+import platform.UIKit.UISceneActivationStateForegroundInactive
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
+import platform.UIKit.UIWindowScene
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
@@ -266,31 +269,61 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
     }
 }
 
+private var activePickerDelegate: IosPHPickerDelegate? = null
+private var currentPickRequestId: Long = 0L
+
 private class IosPHPickerDelegate(
+    private val requestId: Long,
     private val onResult: (ImageBitmap?, ByteArray?, String) -> Unit,
     private val onError: (String) -> Unit,
-    private val onFinished: () -> Unit
-) : NSObject(), PHPickerViewControllerDelegateProtocol {
+    private val onFinished: (IosPHPickerDelegate) -> Unit
+) : NSObject(), PHPickerViewControllerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
+    private var finished = false
+
+    private fun finish() {
+        if (finished) return
+        finished = true
+        onFinished(this)
+    }
+
+    private fun dismissAndFinish(picker: PHPickerViewController, afterDismiss: (() -> Unit)? = null) {
+        if (picker.presentingViewController == null) {
+            finish()
+            afterDismiss?.invoke()
+            return
+        }
+        picker.dismissViewControllerAnimated(true) {
+            finish()
+            afterDismiss?.invoke()
+        }
+    }
+
     override fun picker(picker: PHPickerViewController, didFinishPicking: List<*>) {
+        if (finished) return
         val result = didFinishPicking.firstOrNull() as? PHPickerResult
         if (result == null) {
-            // User cancelled picker: clear delegate cleanly without error (#49).
-            picker.dismissViewControllerAnimated(true) {
-                onFinished()
-            }
+            // User cancelled picker: clear delegate cleanly and leave previous photo unchanged (#49).
+            dismissAndFinish(picker)
             return
         }
         val provider = result.itemProvider
         val typeId = "public.image"
         if (!provider.hasItemConformingToTypeIdentifier(typeId)) {
-            picker.dismissViewControllerAnimated(true) {
-                onFinished()
-                onError("Selected item is not a supported image.")
+            dismissAndFinish(picker) {
+                if (requestId == currentPickRequestId) {
+                    onError("Selected item is not a supported image.")
+                }
             }
             return
         }
+        // Start loading before dismissing so itemProvider stays retained, then dismiss immediately
+        // so the UI remains responsive and activePickerDelegate is cleared right away (#49).
+        val capturedRequestId = requestId
+        val capturedOnResult = onResult
+        val capturedOnError = onError
         provider.loadDataRepresentationForTypeIdentifier(typeId) { data, error ->
             dispatch_async(dispatch_get_main_queue()) {
+                if (capturedRequestId != currentPickRequestId) return@dispatch_async
                 val uiImage = if (data != null && error == null) UIImage(data = data) else null
                 val bytes = uiImage?.toJpegBytes()
                 val validationError = bytes?.let { validateAvatarUploadBytes(it) }
@@ -299,18 +332,21 @@ private class IosPHPickerDelegate(
                 } else {
                     null
                 }
-                picker.dismissViewControllerAnimated(true) {
-                    onFinished()
-                    when {
-                        error != null -> onError("Could not load the selected photo. Please try another.")
-                        bytes == null -> onError("Selected file could not be read as an image.")
-                        validationError != null -> onError(validationError)
-                        bitmap == null -> onError("Selected file could not be decoded as an image.")
-                        else -> onResult(bitmap, bytes, "avatar.jpg")
-                    }
+                when {
+                    error != null -> capturedOnError("Could not load the selected photo. Please try another.")
+                    bytes == null -> capturedOnError("Selected file could not be read as an image.")
+                    validationError != null -> capturedOnError(validationError)
+                    bitmap == null -> capturedOnError("Selected file could not be decoded as an image.")
+                    else -> capturedOnResult(bitmap, bytes, "avatar.jpg")
                 }
             }
         }
+        dismissAndFinish(picker)
+    }
+
+    override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+        // User interactively swiped the sheet down to cancel (#49).
+        finish()
     }
 }
 
@@ -332,50 +368,79 @@ private fun UIImage.toJpegBytes(): ByteArray? {
     return lastBytes
 }
 
-private var activePickerDelegate: IosPHPickerDelegate? = null
+private fun findTopViewController(): UIViewController? {
+    val app = UIApplication.sharedApplication
+    val scenes = app.connectedScenes.mapNotNull { it as? UIWindowScene }
+    val activeScene = scenes.firstOrNull { it.activationState == UISceneActivationStateForegroundActive }
+        ?: scenes.firstOrNull { it.activationState == UISceneActivationStateForegroundInactive }
+        ?: scenes.firstOrNull()
+    val sceneWindows = activeScene?.windows?.mapNotNull { it as? UIWindow }.orEmpty()
+    val fallbackWindows = if (sceneWindows.isEmpty()) {
+        app.windows.mapNotNull { it as? UIWindow }
+    } else {
+        sceneWindows
+    }
+    val window = fallbackWindows.firstOrNull { it.isKeyWindow() } ?: fallbackWindows.firstOrNull()
+    var controller: UIViewController? = window?.rootViewController ?: return null
+    while (true) {
+        val presented = controller?.presentedViewController ?: break
+        if (presented.isBeingDismissed()) break
+        controller = presented
+    }
+    return controller
+}
 
 @Composable
 actual fun rememberPhotoPicker(
     onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit,
     onError: (String) -> Unit
 ): () -> Unit {
+    val currentOnImagePicked by rememberUpdatedState(onImagePicked)
+    val currentOnError by rememberUpdatedState(onError)
     return remember {
         launch@{
-            var rootController: UIViewController? =
-                (UIApplication.sharedApplication.windows.firstOrNull { (it as? UIWindow)?.isKeyWindow() == true } as? UIWindow)
-                    ?.rootViewController
-                    ?: (UIApplication.sharedApplication.windows.firstOrNull() as? UIWindow)?.rootViewController
-            while (rootController?.presentedViewController != null) {
-                rootController = rootController.presentedViewController
-            }
-            if (rootController == null) {
-                onError("Unable to open the photo picker right now. Please try again.")
+            val topController = findTopViewController()
+            if (topController == null) {
+                currentOnError("Unable to open the photo picker right now. Please try again.")
                 return@launch
             }
-            val authStatus = PHPhotoLibrary.authorizationStatusForAccessLevel(PHAccessLevelReadWrite)
-            if (authStatus == PHAuthorizationStatusDenied || authStatus == PHAuthorizationStatusRestricted) {
-                onError("Photo access is disabled. Open Settings to allow selecting a profile photo.")
+            if (topController is PHPickerViewController || topController.isBeingPresented()) {
                 return@launch
             }
+            if (topController.presentedViewController?.isBeingDismissed() == true) {
+                currentOnError("Please wait a moment and try opening the photo picker again.")
+                return@launch
+            }
+            // PHPickerViewController runs out-of-process without requiring photo library permission
+            // (including when access is not determined, limited, or denied), sharing only the selected image (#49).
+            if (activePickerDelegate != null) {
+                // Recover cleanly if a previous picker was dismissed externally without firing a callback.
+                activePickerDelegate = null
+            }
+            val requestId = ++currentPickRequestId
             val config = PHPickerConfiguration().apply {
                 selectionLimit = 1
                 filter = PHPickerFilter.imagesFilter()
             }
             val picker = PHPickerViewController(configuration = config)
             val delegate = IosPHPickerDelegate(
+                requestId = requestId,
                 onResult = { bmp, rawBytes, tag ->
-                    onImagePicked(bmp, rawBytes, tag)
+                    currentOnImagePicked(bmp, rawBytes, tag)
                 },
                 onError = { message ->
-                    onError(message)
+                    currentOnError(message)
                 },
-                onFinished = {
-                    activePickerDelegate = null
+                onFinished = { finishedDelegate ->
+                    if (activePickerDelegate === finishedDelegate) {
+                        activePickerDelegate = null
+                    }
                 }
             )
             activePickerDelegate = delegate
             picker.delegate = delegate
-            rootController.presentViewController(picker, animated = true, completion = null)
+            picker.presentationController?.delegate = delegate
+            topController.presentViewController(picker, animated = true, completion = null)
         }
     }
 }

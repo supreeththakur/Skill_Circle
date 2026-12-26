@@ -180,6 +180,17 @@ final class SkillCircleTests: XCTestCase {
         XCTAssertTrue(modes.contains("remote-notification"))
     }
 
+    func testInfoPlistOmitsFullPhotoLibraryUsageDescription() {
+        XCTAssertNil(
+            Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription"),
+            "PHPickerViewController does not require full photo library permission"
+        )
+        XCTAssertNil(
+            Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription"),
+            "Profile photo picking does not write to the photo library"
+        )
+    }
+
     func testPushTokenFormattingAndBridgeForwarding() {
         XCTAssertEqual(SkillCirclePushPayload.formatDeviceToken(Data()), "")
         let sampleData = Data([0x0a, 0x1b, 0xff, 0x00, 0x7c])
