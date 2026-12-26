@@ -251,4 +251,54 @@ final class SkillCircleTests: XCTestCase {
         XCTAssertNil(SkillCirclePushPayload.extractTarget(from: ["type": "announcement"]))
         XCTAssertNil(SkillCirclePushPayload.extractTarget(from: [:]))
     }
+
+    func testPrivacyManifestBundledAndValid() throws {
+        let url = try XCTUnwrap(
+            Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"),
+            "PrivacyInfo.xcprivacy must be copied into the SkillCircle app bundle"
+        )
+        let data = try Data(contentsOf: url)
+        let raw = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        let manifest = try XCTUnwrap(raw as? [String: Any])
+
+        XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, false)
+        let trackingDomains = manifest["NSPrivacyTrackingDomains"] as? [String]
+        XCTAssertEqual(trackingDomains, [])
+
+        let accessedApis = try XCTUnwrap(manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+        let userDefaultsEntry = accessedApis.first {
+            ($0["NSPrivacyAccessedAPIType"] as? String) == "NSPrivacyAccessedAPICategoryUserDefaults"
+        }
+        XCTAssertNotNil(userDefaultsEntry, "NSPrivacyAccessedAPICategoryUserDefaults must be declared")
+        let userDefaultsReasons = userDefaultsEntry?["NSPrivacyAccessedAPITypeReasons"] as? [String] ?? []
+        XCTAssertTrue(userDefaultsReasons.contains("CA92.1"), "UserDefaults must declare reason CA92.1")
+
+        let collected = try XCTUnwrap(manifest["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
+        let declaredTypes = Set(collected.compactMap { $0["NSPrivacyCollectedDataType"] as? String })
+        let expectedTypes: Set<String> = [
+            "NSPrivacyCollectedDataTypeEmailAddress",
+            "NSPrivacyCollectedDataTypeName",
+            "NSPrivacyCollectedDataTypePhoneNumber",
+            "NSPrivacyCollectedDataTypeUserID",
+            "NSPrivacyCollectedDataTypeDeviceID",
+            "NSPrivacyCollectedDataTypeCoarseLocation",
+            "NSPrivacyCollectedDataTypePhotosorVideos",
+            "NSPrivacyCollectedDataTypeEmailsOrTextMessages",
+            "NSPrivacyCollectedDataTypeCustomerSupport",
+            "NSPrivacyCollectedDataTypeOtherUserContent",
+            "NSPrivacyCollectedDataTypeOtherDataTypes"
+        ]
+        XCTAssertEqual(declaredTypes, expectedTypes)
+
+        for entry in collected {
+            let dataType = entry["NSPrivacyCollectedDataType"] as? String ?? "<unknown>"
+            XCTAssertEqual(entry["NSPrivacyCollectedDataTypeLinked"] as? Bool, true, "Expected Linked=true for \(dataType)")
+            XCTAssertEqual(entry["NSPrivacyCollectedDataTypeTracking"] as? Bool, false, "Expected Tracking=false for \(dataType)")
+            XCTAssertEqual(
+                entry["NSPrivacyCollectedDataTypePurposes"] as? [String],
+                ["NSPrivacyCollectedDataTypePurposeAppFunctionality"],
+                "Expected AppFunctionality purpose for \(dataType)"
+            )
+        }
+    }
 }

@@ -92,8 +92,28 @@ When testing a shrunk build:
 ## 4. iOS Signing & Archive
 1. Copy `iosApp/Config.xcconfig.template` to `iosApp/Config.xcconfig` (gitignored) and fill in your `DEVELOPMENT_TEAM`.
 2. Open `iosApp/SkillCircle.xcodeproj`, verify Push Notifications capability matches `iosApp/iosApp/SkillCircle.entitlements`.
-3. Verify `PrivacyInfo.xcprivacy` is included in **Copy Bundle Resources**.
+3. Verify `iosApp/iosApp/PrivacyInfo.xcprivacy` is included in **Copy Bundle Resources** and passes Xcode Archive validation with zero privacy manifest warnings (check especially for any required reason API warnings surfaced from compiled Kotlin/Native, Skiko, Compose Multiplatform, or Ktor frameworks).
 4. Note: Simulator builds target **Apple Silicon (`arm64`)** only (`iosX64` is excluded).
+
+### App Store Connect Privacy Nutrition Labels (`PrivacyInfo.xcprivacy`, #48)
+Keep the App Store Connect **App Privacy** answers synchronized with `iosApp/iosApp/PrivacyInfo.xcprivacy` (`NSPrivacyTracking = false`, `NSPrivacyTrackingDomains = []`):
+
+| App Store Connect Category | Data Type (`NSPrivacyCollectedDataType`) | SkillCircle / Supabase Source | Linked to User | Tracking | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| Contact Info | `EmailAddress` | `auth.users.email`, `profiles.email` | Yes | No | App Functionality |
+| Contact Info | `Name` | `profiles.first_name`, `profiles.last_name` | Yes | No | App Functionality |
+| Contact Info | `PhoneNumber` | `profiles.phone` (optional) | Yes | No | App Functionality |
+| Identifiers | `UserID` | `auth.users.id`, `profiles.id`, `@username` | Yes | No | App Functionality |
+| Identifiers | `DeviceID` | `device_tokens.token` (APNs push token) | Yes | No | App Functionality |
+| Location | `CoarseLocation` | User-entered city/neighborhood (`profiles.location`, `workshops.location`) | Yes | No | App Functionality |
+| User Content | `PhotosorVideos` | Profile photos in `avatars` storage bucket (`avatar_url`, `secondary_avatar_url`) | Yes | No | App Functionality |
+| User Content | `EmailsOrTextMessages` | Direct chat messages (`chat_messages.body`, `chat_threads.subtitle_preview`) | Yes | No | App Functionality |
+| User Content | `CustomerSupport` | Moderation/safety reports (`reports.reason`, `reports.details`) | Yes | No | App Functionality |
+| User Content | `OtherUserContent` | Bio, skills, achievements, work links, swap proposals, scheduled classes, reviews, community posts | Yes | No | App Functionality |
+| Other Data | `OtherDataTypes` | Date of birth (`dob_*`), occupation, experience years, language, availability/swap mode, course progress | Yes | No | App Functionality |
+
+Required Reason APIs declared in `NSPrivacyAccessedAPITypes`:
+- `NSPrivacyAccessedAPICategoryUserDefaults` — `CA92.1` (app-only preferences in `Platform.ios.kt` and one-time legacy session migration in `SkillCircleApp.swift`).
 
 ## 5. Release APK Smoke Test Matrix
 
