@@ -1614,7 +1614,19 @@ fun resolveDisplayedRating(
     fallbackRating.coerceIn(0f, 5f)
 }
 
-// ==================== COMMUNITY POSTS (#65) ====================
+// ==================== COMMUNITY POSTS, COMMENTS, MEMBERS & EVENTS (#65) ====================
+
+const val MAX_COMMENT_LENGTH = 500
+
+data class CommunityComment(
+    val id: String,
+    val postId: String,
+    val communityId: String,
+    val authorId: String,
+    val authorName: String,
+    val body: String,
+    val createdAt: String = ""
+)
 
 data class CommunityPost(
     val id: String,
@@ -1622,8 +1634,106 @@ data class CommunityPost(
     val authorId: String,
     val authorName: String,
     val body: String,
-    val createdAt: String = ""
+    val createdAt: String = "",
+    val comments: List<CommunityComment> = emptyList()
 )
+
+data class CommunityMemberItem(
+    val userId: String,
+    val name: String,
+    val username: String = "",
+    val occupation: String = "",
+    val avatarUrl: String = "",
+    val isCreator: Boolean = false,
+    val joinedAt: String = ""
+)
+
+data class CommunityPreview(
+    val communityId: String,
+    val memberCount: Int = 0,
+    val postCount: Int = 0,
+    val commentCount: Int = 0,
+    val workshopCount: Int = 0,
+    val isMember: Boolean = false
+)
+
+fun validateCommunityPostBody(raw: String): String? =
+    validateTextLength(raw, "Post", MAX_POST_LENGTH, required = true)
+
+fun validateCommunityCommentBody(raw: String): String? =
+    validateTextLength(raw, "Comment", MAX_COMMENT_LENGTH, required = true)
+
+fun canPostInCommunity(
+    isSignedIn: Boolean,
+    isMember: Boolean,
+    isCatalogReadOnly: Boolean
+): Boolean = isSignedIn && isMember && !isCatalogReadOnly
+
+fun canDeleteCommunityContent(
+    currentUserId: String?,
+    authorId: String,
+    communityCreatorId: String?
+): Boolean {
+    val uid = currentUserId?.trim().orEmpty()
+    if (uid.isEmpty()) return false
+    return uid == authorId.trim() || (!communityCreatorId.isNullOrBlank() && uid == communityCreatorId.trim())
+}
+
+fun workshopsForCommunity(
+    workshops: List<WorkshopItem>,
+    communityId: String
+): List<WorkshopItem> {
+    val cleanId = communityId.trim()
+    if (cleanId.isEmpty()) return emptyList()
+    return workshops.filter { it.communityId == cleanId }
+}
+
+fun linkableWorkshopsForCommunity(
+    workshops: List<WorkshopItem>,
+    currentUserId: String?,
+    communityId: String
+): List<WorkshopItem> {
+    val uid = currentUserId?.trim().orEmpty()
+    val cleanId = communityId.trim()
+    if (uid.isEmpty() || cleanId.isEmpty()) return emptyList()
+    return workshops.filter { it.hostId == uid && it.communityId != cleanId }
+}
+
+fun formatCommunityMemberDisplayName(
+    firstName: String,
+    lastName: String,
+    username: String,
+    userId: String
+): String {
+    val fullName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+    if (fullName.isNotEmpty()) return fullName
+    val handle = normalizeUsername(username)
+    if (handle.isNotEmpty()) return "@$handle"
+    return "Member (${userId.take(6)})"
+}
+
+fun formatMemberCountSummary(memberCount: Int, fallbackLabel: String): String = when {
+    memberCount == 1 -> "1 member"
+    memberCount > 1 -> "$memberCount members"
+    fallbackLabel.isNotBlank() -> "$fallbackLabel members"
+    else -> "Members"
+}
+
+fun filterBlockedCommunityPosts(
+    posts: List<CommunityPost>,
+    blockedUserIds: Set<String>
+): List<CommunityPost> {
+    if (blockedUserIds.isEmpty()) return posts
+    return posts.filterNot { it.authorId in blockedUserIds }
+}
+
+fun filterBlockedCommunityComments(
+    comments: List<CommunityComment>,
+    blockedUserIds: Set<String>
+): List<CommunityComment> {
+    if (blockedUserIds.isEmpty()) return comments
+    return comments.filterNot { it.authorId in blockedUserIds }
+}
 
 // ==================== CONTACT VISIBILITY (#69, #55) ====================
 

@@ -4800,7 +4800,7 @@ insert into public.skills (id, name, category) values
 ('finance', 'Personal Finance', 'Finance')
 on conflict do nothing;
 
--- 13h. Community Posts & Comments (#65)
+-- 13h. Community Posts, Comments, Member List & Preview (#65)
 create table if not exists public.community_posts (
     id text primary key,
     community_id text not null references public.communities(id) on delete cascade,
@@ -4810,26 +4810,260 @@ create table if not exists public.community_posts (
     created_at timestamptz not null default now()
 );
 
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'community_posts_body_not_blank_check'
+          and conrelid = 'public.community_posts'::regclass
+    ) then
+        alter table public.community_posts
+            add constraint community_posts_body_not_blank_check
+            check (char_length(btrim(body)) between 1 and 1000);
+    end if;
+end $$;
+
 create index if not exists idx_community_posts_community on public.community_posts (community_id, created_at desc);
+create index if not exists idx_community_posts_author_id on public.community_posts (author_id);
 
 alter table public.community_posts enable row level security;
+revoke all on table public.community_posts from public, anon, authenticated;
+grant select, insert, delete on table public.community_posts to authenticated;
+
 drop policy if exists "Community posts readable by authenticated users" on public.community_posts;
-create policy "Community posts readable by authenticated users"
+drop policy if exists "Community posts readable by members" on public.community_posts;
+create policy "Community posts readable by members"
     on public.community_posts for select
     to authenticated
-    using (true);
+    using (
+        exists (
+            select 1 from public.community_members cm
+            where cm.community_id = community_posts.community_id
+              and cm.user_id = (select auth.uid())
+              and cm.status = 'joined'
+        )
+    );
+
 drop policy if exists "Community members can create posts" on public.community_posts;
 create policy "Community members can create posts"
     on public.community_posts for insert
     to authenticated
     with check (
         (select auth.uid()) = author_id
+        and char_length(btrim(body)) between 1 and 1000
         and exists (
             select 1 from public.community_members cm
             where cm.community_id = community_posts.community_id
               and cm.user_id = (select auth.uid())
+              and cm.status = 'joined'
         )
     );
+
+drop policy if exists "Authors or creators can delete community posts" on public.community_posts;
+create policy "Authors or creators can delete community posts"
+    on public.community_posts for delete
+    to authenticated
+    using (
+        (select auth.uid()) = author_id
+        or exists (
+            select 1 from public.communities c
+            where c.id = community_posts.community_id
+              and c.created_by = (select auth.uid())
+        )
+    );
+
+create table if not exists public.community_post_comments (
+    id text primary key,
+    post_id text not null references public.community_posts(id) on delete cascade,
+    community_id text not null references public.communities(id) on delete cascade,
+    author_id uuid not null references auth.users(id) on delete cascade,
+    author_name text not null default '',
+    body text not null check (char_length(btrim(body)) between 1 and 500),
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_community_post_comments_post on public.community_post_comments (post_id, created_at asc);
+create index if not exists idx_community_post_comments_community on public.community_post_comments (community_id, created_at asc);
+create index if not exists idx_community_post_comments_author_id on public.community_post_comments (author_id);
+
+create or replace function public.enforce_community_comment_integrity()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_post_community_id text;
+begin
+    select cp.community_id into v_post_community_id
+    from public.community_posts cp
+    where cp.id = new.post_id;
+    if v_post_community_id is null then
+        raise exception 'Parent post not found';
+    end if;
+    if new.community_id is distinct from v_post_community_id then
+        raise exception 'Comment community_id does not match parent post';
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_community_comment_integrity() from public, anon, authenticated;
+
+drop trigger if exists trg_enforce_community_comment_integrity on public.community_post_comments;
+create trigger trg_enforce_community_comment_integrity
+    before insert or update on public.community_post_comments
+    for each row
+    execute function public.enforce_community_comment_integrity();
+
+alter table public.community_post_comments enable row level security;
+revoke all on table public.community_post_comments from public, anon, authenticated;
+grant select, insert, delete on table public.community_post_comments to authenticated;
+
+drop policy if exists "Community comments readable by members" on public.community_post_comments;
+create policy "Community comments readable by members"
+    on public.community_post_comments for select
+    to authenticated
+    using (
+        exists (
+            select 1 from public.community_members cm
+            where cm.community_id = community_post_comments.community_id
+              and cm.user_id = (select auth.uid())
+              and cm.status = 'joined'
+        )
+    );
+
+drop policy if exists "Community members can create comments" on public.community_post_comments;
+create policy "Community members can create comments"
+    on public.community_post_comments for insert
+    to authenticated
+    with check (
+        (select auth.uid()) = author_id
+        and char_length(btrim(body)) between 1 and 500
+        and exists (
+            select 1 from public.community_members cm
+            where cm.community_id = community_post_comments.community_id
+              and cm.user_id = (select auth.uid())
+              and cm.status = 'joined'
+        )
+        and exists (
+            select 1 from public.community_posts cp
+            where cp.id = community_post_comments.post_id
+              and cp.community_id = community_post_comments.community_id
+        )
+    );
+
+drop policy if exists "Authors or creators can delete community comments" on public.community_post_comments;
+create policy "Authors or creators can delete community comments"
+    on public.community_post_comments for delete
+    to authenticated
+    using (
+        (select auth.uid()) = author_id
+        or exists (
+            select 1 from public.communities c
+            where c.id = community_post_comments.community_id
+              and c.created_by = (select auth.uid())
+        )
+    );
+
+create or replace function public.get_community_members(p_community_id text)
+returns table (
+    user_id uuid,
+    username text,
+    first_name text,
+    last_name text,
+    occupation text,
+    avatar_url text,
+    status text,
+    joined_at timestamptz,
+    is_creator boolean
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select
+        cm.user_id,
+        coalesce(p.username, '') as username,
+        coalesce(p.first_name, '') as first_name,
+        coalesce(p.last_name, '') as last_name,
+        coalesce(p.occupation, '') as occupation,
+        coalesce(p.avatar_url, '') as avatar_url,
+        cm.status,
+        cm.created_at as joined_at,
+        (c.created_by is not null and c.created_by = cm.user_id) as is_creator
+    from public.community_members cm
+    join public.communities c on c.id = cm.community_id
+    left join public.profiles p on p.id = cm.user_id
+    where cm.community_id = btrim(coalesce(p_community_id, ''))
+      and cm.status = 'joined'
+      and exists (
+          select 1 from public.community_members self_cm
+          where self_cm.community_id = cm.community_id
+            and self_cm.user_id = (select auth.uid())
+            and self_cm.status = 'joined'
+      )
+    order by is_creator desc, cm.created_at asc, cm.user_id asc;
+$$;
+
+revoke execute on function public.get_community_members(text) from public, anon;
+grant execute on function public.get_community_members(text) to authenticated;
+
+create or replace function public.get_community_preview(p_community_id text)
+returns table (
+    community_id text,
+    member_count int,
+    post_count int,
+    comment_count int,
+    workshop_count int,
+    is_member boolean
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select
+        c.id as community_id,
+        (
+            select count(*)::int
+            from public.community_members cm
+            where cm.community_id = c.id
+              and cm.status = 'joined'
+        ) as member_count,
+        (
+            select count(*)::int
+            from public.community_posts cp
+            where cp.community_id = c.id
+        ) as post_count,
+        (
+            select count(*)::int
+            from public.community_post_comments cc
+            where cc.community_id = c.id
+        ) as comment_count,
+        (
+            select count(*)::int
+            from public.workshops w
+            where w.community_id = c.id
+        ) as workshop_count,
+        coalesce(
+            (
+                select exists (
+                    select 1
+                    from public.community_members cm
+                    where cm.community_id = c.id
+                      and cm.user_id = (select auth.uid())
+                      and cm.status = 'joined'
+                )
+            ),
+            false
+        ) as is_member
+    from public.communities c
+    where c.id = btrim(coalesce(p_community_id, ''));
+$$;
+
+grant execute on function public.get_community_preview(text) to anon, authenticated;
 
 -- 13i. Real Workshops Backend with Atomic Capacity & Credit Rules (#33, #66)
 create table if not exists public.workshops (
@@ -4875,6 +5109,8 @@ begin
     end if;
 end $$;
 
+create index if not exists idx_workshops_community_id on public.workshops (community_id) where community_id is not null;
+
 alter table public.workshops enable row level security;
 revoke update, delete, truncate on table public.workshops from public, anon, authenticated;
 grant select on table public.workshops to anon, authenticated;
@@ -4887,7 +5123,69 @@ drop policy if exists "Authenticated users create workshops" on public.workshops
 create policy "Authenticated users create workshops"
     on public.workshops for insert
     to authenticated
-    with check ((select auth.uid()) = host_id and filled_seats = 0);
+    with check (
+        (select auth.uid()) = host_id
+        and filled_seats = 0
+        and (
+            community_id is null
+            or exists (
+                select 1 from public.community_members cm
+                where cm.community_id = workshops.community_id
+                  and cm.user_id = (select auth.uid())
+                  and cm.status = 'joined'
+            )
+        )
+    );
+
+create or replace function public.link_workshop_to_community(
+    p_workshop_id text,
+    p_community_id text default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_ws public.workshops%rowtype;
+    v_clean_comm text := nullif(btrim(coalesce(p_community_id, '')), '');
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    select * into v_ws
+    from public.workshops
+    where id = btrim(coalesce(p_workshop_id, ''))
+    for update;
+    if not found then
+        raise exception 'Workshop not found';
+    end if;
+    if v_ws.host_id is distinct from v_uid then
+        raise exception 'Only the workshop host can link it to a community';
+    end if;
+    if v_clean_comm is not null then
+        if not exists (select 1 from public.communities c where c.id = v_clean_comm) then
+            raise exception 'Community not found';
+        end if;
+        if not exists (
+            select 1 from public.community_members cm
+            where cm.community_id = v_clean_comm
+              and cm.user_id = v_uid
+              and cm.status = 'joined'
+        ) then
+            raise exception 'Join the community before linking a workshop';
+        end if;
+    end if;
+    update public.workshops
+       set community_id = v_clean_comm
+     where id = v_ws.id;
+    return true;
+end;
+$$;
+
+revoke execute on function public.link_workshop_to_community(text, text) from public, anon;
+grant execute on function public.link_workshop_to_community(text, text) to authenticated;
 
 create table if not exists public.workshop_attendees (
     workshop_id text not null references public.workshops(id) on delete cascade,
@@ -5261,8 +5559,9 @@ begin
     delete from public.user_availability where user_id = v_uid;
     delete from public.user_skills where user_id = v_uid;
     delete from public.course_progress where user_id = v_uid;
-    delete from public.community_members where user_id = v_uid;
+    delete from public.community_post_comments where author_id = v_uid;
     delete from public.community_posts where author_id = v_uid;
+    delete from public.community_members where user_id = v_uid;
     delete from public.bookmarks where user_id = v_uid;
     delete from public.history_logs where user_id = v_uid;
     delete from public.credit_ledger where user_id = v_uid;

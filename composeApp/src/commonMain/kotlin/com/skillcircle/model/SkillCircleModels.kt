@@ -40,6 +40,7 @@ sealed interface AppRoute {
     data class MentorProfile(val mentorId: String, val searchContext: String = "Musician") : AppRoute
     data class RequestSwap(val mentorId: String) : AppRoute
     data class Community(val initialCategory: String = "") : AppRoute
+    data class CommunityDetail(val communityId: String) : AppRoute
     data class Swap(val initialTab: SwapTab = SwapTab.RECEIVED) : AppRoute
     data object Messages : AppRoute
     data class ChatThread(val threadId: String) : AppRoute
@@ -277,7 +278,8 @@ data class CommunityGroup(
     val memberCountLabel: String,
     val badgeCountLabel: String?,
     val memberAvatars: List<DrawableResource>,
-    val joined: Boolean = false
+    val joined: Boolean = false,
+    val createdBy: String? = null
 )
 
 data class SwapEntry(

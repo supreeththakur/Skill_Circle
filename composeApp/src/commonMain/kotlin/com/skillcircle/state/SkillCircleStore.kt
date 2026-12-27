@@ -13,6 +13,7 @@ import com.skillcircle.backend.BackendStatus
 import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
 import com.skillcircle.backend.ClassCompletionRow
+import com.skillcircle.backend.CommunityPostCommentRow
 import com.skillcircle.backend.CommunityPostRow
 import com.skillcircle.backend.CommunityRow
 import com.skillcircle.backend.CourseRow
@@ -69,8 +70,18 @@ import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.ClassCompletionGuard
+import com.skillcircle.model.CommunityComment
 import com.skillcircle.model.CommunityGroup
+import com.skillcircle.model.CommunityMemberItem
 import com.skillcircle.model.CommunityPost
+import com.skillcircle.model.CommunityPreview
+import com.skillcircle.model.canDeleteCommunityContent
+import com.skillcircle.model.canPostInCommunity
+import com.skillcircle.model.filterBlockedCommunityComments
+import com.skillcircle.model.filterBlockedCommunityPosts
+import com.skillcircle.model.formatCommunityMemberDisplayName
+import com.skillcircle.model.validateCommunityCommentBody
+import com.skillcircle.model.validateCommunityPostBody
 import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.Course
 import com.skillcircle.model.CreditEntryType
@@ -485,6 +496,9 @@ class SkillCircleStore {
     val availabilityByUserId = mutableMapOf<String, List<AvailabilitySlot>>()
     val bookedSlotsByUserId = mutableMapOf<String, List<BookedSlot>>()
     val communityPostsById = mutableMapOf<String, List<CommunityPost>>()
+    val communityCommentsByPostId = mutableMapOf<String, List<CommunityComment>>()
+    val communityMembersById = mutableMapOf<String, List<CommunityMemberItem>>()
+    val communityPreviewsById = mutableMapOf<String, CommunityPreview>()
     val skillTaxonomy = mutableStateListOf<SkillTaxonomyRow>().apply { addAll(SeedData.defaultSkillTaxonomy) }
     val myUserSkills = mutableStateListOf<UserSkillRow>()
     var hasLoadedUserSkills by mutableStateOf(false)
@@ -539,6 +553,9 @@ class SkillCircleStore {
     var availabilityRevision by mutableStateOf(0)
     var bookedSlotsRevision by mutableStateOf(0)
     var postsRevision by mutableStateOf(0)
+    var communityMembersRevision by mutableStateOf(0)
+    var communityPreviewRevision by mutableStateOf(0)
+    var isLoadingCommunityDetail by mutableStateOf(false)
     var courseProgressRevision by mutableStateOf(0)
 
     val profileCompleteness: ProfileCompleteness
@@ -1175,6 +1192,9 @@ class SkillCircleStore {
         availabilityByUserId.clear()
         bookedSlotsByUserId.clear()
         communityPostsById.clear()
+        communityCommentsByPostId.clear()
+        communityMembersById.clear()
+        communityPreviewsById.clear()
         completedCourseLessons.clear()
         myUserSkills.clear()
         hasLoadedUserSkills = false
@@ -1185,6 +1205,9 @@ class SkillCircleStore {
         availabilityRevision += 1
         bookedSlotsRevision += 1
         postsRevision += 1
+        communityMembersRevision += 1
+        communityPreviewRevision += 1
+        isLoadingCommunityDetail = false
         courseProgressRevision += 1
         userSkillsRevision += 1
         reportTargetMentor = null
@@ -2078,7 +2101,8 @@ class SkillCircleStore {
             Res.drawable.avatar_group_2,
             Res.drawable.avatar_group_3
         ),
-        joined = g.id in joinedIds
+        joined = g.id in joinedIds,
+        createdBy = g.createdBy
     )
 
     private fun hydrateCachedCatalogOnly() {
@@ -2231,6 +2255,13 @@ class SkillCircleStore {
             availabilityByUserId.clear()
             bookedSlotsByUserId.clear()
             communityPostsById.clear()
+            communityCommentsByPostId.clear()
+            communityMembersById.clear()
+            communityPreviewsById.clear()
+            postsRevision += 1
+            communityMembersRevision += 1
+            communityPreviewRevision += 1
+            isLoadingCommunityDetail = false
             completedCourseLessons.clear()
             myUserSkills.clear()
             hasLoadedUserSkills = false
@@ -3957,6 +3988,12 @@ class SkillCircleStore {
                 supabase.setCommunityMembership(uid, communityId, next.joined)
                     .onSuccess {
                         if (currentUserId != uid) return@onSuccess
+                        if (next.joined) {
+                            loadCommunityDetail(communityId)
+                        } else {
+                            clearCommunityPrivateCache(communityId)
+                            refreshCommunityPreview(communityId)
+                        }
                         showToast(if (next.joined) "Joined ${cur.name}" else "Left ${cur.name}")
                     }
                     .onFailure {
@@ -3995,7 +4032,8 @@ class SkillCircleStore {
                 Res.drawable.avatar_group_2,
                 Res.drawable.avatar_group_3
             ),
-            joined = true
+            joined = true,
+            createdBy = uid
         )
         communities.add(0, group)
         backendScope.launch {
@@ -6310,33 +6348,169 @@ class SkillCircleStore {
 
     fun isUserBlocked(userId: String): Boolean = userId in blockedUserIds
 
-    fun loadCommunityPosts(communityId: String) {
+    private fun clearCommunityPrivateCache(communityId: String) {
+        val removedPostIds = communityPostsById.remove(communityId).orEmpty().map { it.id }.toSet()
+        removedPostIds.forEach { communityCommentsByPostId.remove(it) }
+        val staleCommentKeys = communityCommentsByPostId.entries
+            .filter { (_, list) -> list.any { it.communityId == communityId } }
+            .map { it.key }
+        staleCommentKeys.forEach { communityCommentsByPostId.remove(it) }
+        communityMembersById.remove(communityId)
+        postsRevision += 1
+        communityMembersRevision += 1
+    }
+
+    fun refreshCommunityPreview(communityId: String) {
+        val expectedUid = currentUserId
         backendScope.launch {
-            val rows = supabase.fetchCommunityPosts(communityId)
-            communityPostsById[communityId] = rows.map { p ->
-                CommunityPost(
-                    id = p.id,
-                    communityId = p.communityId,
-                    authorId = p.authorId,
-                    authorName = p.authorName.ifBlank { "Member" },
-                    body = p.body,
-                    createdAt = p.createdAt.orEmpty()
+            val preview = supabase.fetchCommunityPreview(communityId) ?: return@launch
+            if (currentUserId != expectedUid) return@launch
+            communityPreviewsById[communityId] = CommunityPreview(
+                communityId = preview.communityId,
+                memberCount = preview.memberCount,
+                postCount = preview.postCount,
+                commentCount = preview.commentCount,
+                workshopCount = preview.workshopCount,
+                isMember = preview.isMember
+            )
+            communityPreviewRevision += 1
+        }
+    }
+
+    fun loadCommunityDetail(communityId: String) {
+        val uid = currentUserId
+        val isJoined = communities.firstOrNull { it.id == communityId }?.joined == true
+        isLoadingCommunityDetail = true
+        if (uid != null) {
+            refreshWorkshops(uid)
+        }
+        backendScope.launch {
+            try {
+                val preview = supabase.fetchCommunityPreview(communityId)
+                if (currentUserId == uid && preview != null) {
+                    communityPreviewsById[communityId] = CommunityPreview(
+                        communityId = preview.communityId,
+                        memberCount = preview.memberCount,
+                        postCount = preview.postCount,
+                        commentCount = preview.commentCount,
+                        workshopCount = preview.workshopCount,
+                        isMember = preview.isMember
+                    )
+                    communityPreviewRevision += 1
+                }
+                val serverJoined = preview?.isMember ?: isJoined
+                if (uid != null && serverJoined) {
+                    loadCommunityPostsAndCommentsNow(uid, communityId)
+                    val memberRows = supabase.fetchCommunityMembers(communityId)
+                    if (currentUserId == uid) {
+                        communityMembersById[communityId] = memberRows.map { m ->
+                            CommunityMemberItem(
+                                userId = m.userId,
+                                name = formatCommunityMemberDisplayName(
+                                    firstName = m.firstName,
+                                    lastName = m.lastName,
+                                    username = m.username,
+                                    userId = m.userId
+                                ),
+                                username = normalizeUsername(m.username),
+                                occupation = m.occupation,
+                                avatarUrl = m.avatarUrl,
+                                isCreator = m.isCreator,
+                                joinedAt = m.joinedAt.orEmpty()
+                            )
+                        }
+                        communityMembersRevision += 1
+                    }
+                } else if (currentUserId == uid) {
+                    clearCommunityPrivateCache(communityId)
+                }
+            } finally {
+                if (currentUserId == uid) {
+                    isLoadingCommunityDetail = false
+                }
+            }
+        }
+    }
+
+    private suspend fun loadCommunityPostsAndCommentsNow(uid: String, communityId: String) {
+        val rows = supabase.fetchCommunityPosts(communityId)
+        val commentRows = supabase.fetchCommunityComments(communityId)
+        if (currentUserId != uid) return
+        val commentsByPost = commentRows
+            .map { c ->
+                CommunityComment(
+                    id = c.id,
+                    postId = c.postId,
+                    communityId = c.communityId,
+                    authorId = c.authorId,
+                    authorName = c.authorName.ifBlank { "Member" },
+                    body = c.body,
+                    createdAt = c.createdAt.orEmpty()
                 )
             }
-            postsRevision += 1
+            .groupBy { it.postId }
+        val prevPostIds = communityPostsById[communityId].orEmpty().map { it.id }.toSet()
+        prevPostIds.forEach { communityCommentsByPostId.remove(it) }
+        commentsByPost.forEach { (postId, list) ->
+            communityCommentsByPostId[postId] = list
+        }
+        communityPostsById[communityId] = rows.map { p ->
+            CommunityPost(
+                id = p.id,
+                communityId = p.communityId,
+                authorId = p.authorId,
+                authorName = p.authorName.ifBlank { "Member" },
+                body = p.body,
+                createdAt = p.createdAt.orEmpty(),
+                comments = commentsByPost[p.id].orEmpty()
+            )
+        }
+        postsRevision += 1
+    }
+
+    fun loadCommunityPosts(communityId: String) {
+        val uid = currentUserId ?: return
+        backendScope.launch {
+            loadCommunityPostsAndCommentsNow(uid, communityId)
         }
     }
 
     fun postsForCommunity(communityId: String): List<CommunityPost> =
-        communityPostsById[communityId].orEmpty()
+        filterBlockedCommunityPosts(
+            posts = communityPostsById[communityId].orEmpty(),
+            blockedUserIds = blockedUserIds.toSet()
+        )
 
-    fun createCommunityPost(communityId: String, body: String) {
-        val uid = requireSignedInUser() ?: return
+    fun commentsForPost(postId: String): List<CommunityComment> =
+        filterBlockedCommunityComments(
+            comments = communityCommentsByPostId[postId].orEmpty(),
+            blockedUserIds = blockedUserIds.toSet()
+        )
+
+    fun membersForCommunity(communityId: String): List<CommunityMemberItem> =
+        communityMembersById[communityId].orEmpty()
+
+    fun previewForCommunity(communityId: String): CommunityPreview? =
+        communityPreviewsById[communityId]
+
+    fun createCommunityPost(
+        communityId: String,
+        body: String,
+        onPublished: (() -> Unit)? = null
+    ): Boolean {
+        val uid = requireSignedInUser() ?: return false
+        val group = communities.firstOrNull { it.id == communityId }
+        if (!canPostInCommunity(isSignedIn = true, isMember = group?.joined == true, isCatalogReadOnly = isCatalogReadOnly)) {
+            showToast(
+                if (isCatalogReadOnly) "Offline catalog is read-only. Reconnect to post."
+                else "Join this group to publish posts."
+            )
+            return false
+        }
         val clean = body.trim()
-        if (clean.isEmpty()) return
-        validateTextLength(clean, "Post", MAX_POST_LENGTH, required = true)?.let {
+        validateCommunityPostBody(clean)?.let {
             showToast(it)
-            return
+            return false
         }
         val row = CommunityPostRow(
             id = nextRemoteId("post", uid),
@@ -6348,10 +6522,142 @@ class SkillCircleStore {
         backendScope.launch {
             supabase.createCommunityPost(row)
                 .onSuccess {
-                    loadCommunityPosts(communityId)
+                    if (currentUserId != uid) return@onSuccess
+                    loadCommunityPostsAndCommentsNow(uid, communityId)
+                    refreshCommunityPreview(communityId)
+                    onPublished?.invoke()
                     showToast("Post published")
                 }
                 .onFailure { reportBackendError("Publish post", it) }
+        }
+        return true
+    }
+
+    fun deleteCommunityPost(communityId: String, postId: String) {
+        val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to delete posts.")
+            return
+        }
+        val group = communities.firstOrNull { it.id == communityId }
+        val post = communityPostsById[communityId].orEmpty().firstOrNull { it.id == postId }
+        if (post != null && !canDeleteCommunityContent(uid, post.authorId, group?.createdBy)) {
+            showToast("You can only delete your own posts.")
+            return
+        }
+        backendScope.launch {
+            supabase.deleteCommunityPost(postId)
+                .onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    communityCommentsByPostId.remove(postId)
+                    communityPostsById[communityId] = communityPostsById[communityId].orEmpty().filterNot { it.id == postId }
+                    postsRevision += 1
+                    refreshCommunityPreview(communityId)
+                    showToast("Post deleted")
+                }
+                .onFailure { reportBackendError("Delete post", it) }
+        }
+    }
+
+    fun createCommunityComment(
+        communityId: String,
+        postId: String,
+        body: String,
+        onPublished: (() -> Unit)? = null
+    ): Boolean {
+        val uid = requireSignedInUser() ?: return false
+        val group = communities.firstOrNull { it.id == communityId }
+        if (!canPostInCommunity(isSignedIn = true, isMember = group?.joined == true, isCatalogReadOnly = isCatalogReadOnly)) {
+            showToast(
+                if (isCatalogReadOnly) "Offline catalog is read-only. Reconnect to comment."
+                else "Join this group to comment on posts."
+            )
+            return false
+        }
+        val clean = body.trim()
+        validateCommunityCommentBody(clean)?.let {
+            showToast(it)
+            return false
+        }
+        val row = CommunityPostCommentRow(
+            id = nextRemoteId("cmt", uid),
+            postId = postId,
+            communityId = communityId,
+            authorId = uid,
+            authorName = userProfile.fullName,
+            body = clean
+        )
+        backendScope.launch {
+            supabase.createCommunityComment(row)
+                .onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    loadCommunityPostsAndCommentsNow(uid, communityId)
+                    refreshCommunityPreview(communityId)
+                    onPublished?.invoke()
+                    showToast("Comment added")
+                }
+                .onFailure { reportBackendError("Add comment", it) }
+        }
+        return true
+    }
+
+    fun deleteCommunityComment(communityId: String, postId: String, commentId: String) {
+        val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to delete comments.")
+            return
+        }
+        val group = communities.firstOrNull { it.id == communityId }
+        val comment = communityCommentsByPostId[postId].orEmpty().firstOrNull { it.id == commentId }
+        if (comment != null && !canDeleteCommunityContent(uid, comment.authorId, group?.createdBy)) {
+            showToast("You can only delete your own comments.")
+            return
+        }
+        backendScope.launch {
+            supabase.deleteCommunityComment(commentId)
+                .onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    val updated = communityCommentsByPostId[postId].orEmpty().filterNot { it.id == commentId }
+                    communityCommentsByPostId[postId] = updated
+                    communityPostsById[communityId] = communityPostsById[communityId].orEmpty().map { p ->
+                        if (p.id == postId) p.copy(comments = updated) else p
+                    }
+                    postsRevision += 1
+                    refreshCommunityPreview(communityId)
+                    showToast("Comment deleted")
+                }
+                .onFailure { reportBackendError("Delete comment", it) }
+        }
+    }
+
+    fun linkWorkshopToCommunity(
+        workshopId: String,
+        communityId: String?,
+        onDone: (() -> Unit)? = null
+    ) {
+        val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to update workshops.")
+            return
+        }
+        val idx = workshops.indexOfFirst { it.id == workshopId }
+        if (idx < 0) return
+        val prevWorkshop = workshops[idx]
+        val prevCommunityId = prevWorkshop.communityId
+        backendScope.launch {
+            supabase.linkWorkshopToCommunity(workshopId, communityId)
+                .onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    val curIdx = workshops.indexOfFirst { it.id == workshopId }
+                    if (curIdx >= 0) {
+                        workshops[curIdx] = workshops[curIdx].copy(communityId = communityId?.takeIf { it.isNotBlank() })
+                    }
+                    prevCommunityId?.takeIf { it.isNotBlank() }?.let { refreshCommunityPreview(it) }
+                    communityId?.takeIf { it.isNotBlank() }?.let { refreshCommunityPreview(it) }
+                    onDone?.invoke()
+                    showToast(if (communityId.isNullOrBlank()) "Workshop unlinked from group" else "Workshop linked to group")
+                }
+                .onFailure { reportBackendError("Link workshop", it) }
         }
     }
 
@@ -6411,6 +6717,7 @@ class SkillCircleStore {
                             communityId = communityId
                         )
                     )
+                    communityId?.takeIf { it.isNotBlank() }?.let { refreshCommunityPreview(it) }
                     showToast("Workshop created!")
                 }
                 .onFailure { reportBackendError("Create workshop", it) }

@@ -111,6 +111,40 @@ data class CommunityPostRow(
 )
 
 @Serializable
+data class CommunityPostCommentRow(
+    val id: String,
+    @SerialName("post_id") val postId: String,
+    @SerialName("community_id") val communityId: String,
+    @SerialName("author_id") val authorId: String,
+    @SerialName("author_name") val authorName: String = "",
+    val body: String,
+    @SerialName("created_at") val createdAt: String? = null
+)
+
+@Serializable
+data class CommunityMemberDetailRow(
+    @SerialName("user_id") val userId: String,
+    val username: String = "",
+    @SerialName("first_name") val firstName: String = "",
+    @SerialName("last_name") val lastName: String = "",
+    val occupation: String = "",
+    @SerialName("avatar_url") val avatarUrl: String = "",
+    val status: String = "joined",
+    @SerialName("joined_at") val joinedAt: String? = null,
+    @SerialName("is_creator") val isCreator: Boolean = false
+)
+
+@Serializable
+data class CommunityPreviewRow(
+    @SerialName("community_id") val communityId: String,
+    @SerialName("member_count") val memberCount: Int = 0,
+    @SerialName("post_count") val postCount: Int = 0,
+    @SerialName("comment_count") val commentCount: Int = 0,
+    @SerialName("workshop_count") val workshopCount: Int = 0,
+    @SerialName("is_member") val isMember: Boolean = false
+)
+
+@Serializable
 data class WorkshopRow(
     val id: String,
     val title: String,

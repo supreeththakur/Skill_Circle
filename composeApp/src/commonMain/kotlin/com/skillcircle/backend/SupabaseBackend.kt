@@ -2032,7 +2032,7 @@ class SupabaseBackend {
         )
     }
 
-    // ==================== COMMUNITY POSTS (#65) ====================
+    // ==================== COMMUNITY POSTS, COMMENTS, MEMBERS & PREVIEW (#65) ====================
 
     suspend fun fetchCommunityPosts(communityId: String): List<CommunityPostRow> {
         val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
@@ -2049,6 +2049,55 @@ class SupabaseBackend {
         c.postgrest["community_posts"].insert(row)
     }
 
+    suspend fun deleteCommunityPost(postId: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["community_posts"].delete {
+            filter { eq("id", postId) }
+        }
+    }
+
+    suspend fun fetchCommunityComments(communityId: String): List<CommunityPostCommentRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["community_post_comments"].select {
+                filter { eq("community_id", communityId) }
+            }.decodeList<CommunityPostCommentRow>()
+                .sortedBy { it.createdAt.orEmpty() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun createCommunityComment(row: CommunityPostCommentRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["community_post_comments"].insert(row)
+    }
+
+    suspend fun deleteCommunityComment(commentId: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest["community_post_comments"].delete {
+            filter { eq("id", commentId) }
+        }
+    }
+
+    suspend fun fetchCommunityMembers(communityId: String): List<CommunityMemberDetailRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest.rpc(
+                "get_community_members",
+                buildJsonObject { put("p_community_id", communityId) }
+            ).decodeList<CommunityMemberDetailRow>()
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchCommunityPreview(communityId: String): CommunityPreviewRow? {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return null
+        return runCatching {
+            c.postgrest.rpc(
+                "get_community_preview",
+                buildJsonObject { put("p_community_id", communityId) }
+            ).decodeList<CommunityPreviewRow>().firstOrNull()
+        }.getOrNull()
+    }
+
     // ==================== WORKSHOPS (#66) ====================
 
     suspend fun fetchWorkshops(): List<WorkshopRow> {
@@ -2061,6 +2110,21 @@ class SupabaseBackend {
     suspend fun createWorkshop(row: WorkshopRow): Result<Unit> = runCatching {
         val c = ensureClient()
         c.postgrest["workshops"].insert(row)
+    }
+
+    suspend fun linkWorkshopToCommunity(workshopId: String, communityId: String?): Result<Unit> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "link_workshop_to_community",
+            buildJsonObject {
+                put("p_workshop_id", workshopId.trim())
+                if (communityId.isNullOrBlank()) {
+                    put("p_community_id", JsonNull)
+                } else {
+                    put("p_community_id", communityId.trim())
+                }
+            }
+        )
     }
 
     // ==================== ARTICLES & COURSE PROGRESS (#67) ====================

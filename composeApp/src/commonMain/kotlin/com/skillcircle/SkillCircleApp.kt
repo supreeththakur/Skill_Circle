@@ -110,6 +110,7 @@ import com.skillcircle.ui.screens.AdminScreen
 import com.skillcircle.ui.screens.ArticleDetailDialog
 import com.skillcircle.ui.screens.BookmarksScreen
 import com.skillcircle.ui.screens.ChatThreadScreen
+import com.skillcircle.ui.screens.CommunityDetailScreen
 import com.skillcircle.ui.screens.CommunityScreen
 import com.skillcircle.ui.screens.CourseDetailDialog
 import com.skillcircle.ui.screens.CreateAccountScreen
@@ -263,6 +264,7 @@ fun SkillCircleApp() {
         AppRoute.Messages,
         AppRoute.Account,
         is AppRoute.Community,
+        is AppRoute.CommunityDetail,
         AppRoute.TimeTable -> true
         else -> false
     }
@@ -271,6 +273,7 @@ fun SkillCircleApp() {
     val selectedTab: BottomTab? = when (route) {
         AppRoute.Home,
         is AppRoute.Community,
+        is AppRoute.CommunityDetail,
         AppRoute.TimeTable -> BottomTab.HOME
         is AppRoute.Search -> BottomTab.EXPLORE
         is AppRoute.Swap -> BottomTab.SWAP
@@ -882,6 +885,7 @@ private fun ScreenContent(
         is AppRoute.MentorProfile -> MentorProfileScreen(store, route.mentorId, route.searchContext)
         is AppRoute.RequestSwap -> RequestSwapScreen(store, route.mentorId)
         is AppRoute.Community -> CommunityScreen(store, route.initialCategory)
+        is AppRoute.CommunityDetail -> CommunityDetailScreen(store, route.communityId)
         is AppRoute.Swap -> SwapScreen(store, route.initialTab)
         AppRoute.Messages -> MessagesInboxScreen(store)
         is AppRoute.ChatThread -> ChatThreadScreen(store, route.threadId)

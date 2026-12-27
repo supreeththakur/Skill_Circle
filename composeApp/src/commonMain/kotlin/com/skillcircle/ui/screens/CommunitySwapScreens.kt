@@ -45,9 +45,17 @@ import com.skillcircle.backend.BackendStatus
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CatalogSource
+import com.skillcircle.model.CommunityComment
 import com.skillcircle.model.CommunityGroup
+import com.skillcircle.model.CommunityMemberItem
+import com.skillcircle.model.CommunityPost
+import com.skillcircle.model.CommunityPreview
+import com.skillcircle.model.MAX_COMMENT_LENGTH
 import com.skillcircle.model.MAX_COMMUNITY_NAME_LENGTH
+import com.skillcircle.model.MAX_POST_LENGTH
 import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
+import com.skillcircle.model.MAX_WORKSHOP_LOCATION_LENGTH
+import com.skillcircle.model.MAX_WORKSHOP_TITLE_LENGTH
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
@@ -55,16 +63,22 @@ import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.WorkshopJoinGuard
 import com.skillcircle.model.canAcceptOrDeclineSwap
 import com.skillcircle.model.canCounterProposeSwap
+import com.skillcircle.model.canDeleteCommunityContent
+import com.skillcircle.model.canPostInCommunity
 import com.skillcircle.model.defaultFutureSwapDateTime
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.extractSwapMessage
 import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatLocalSlotLabel
+import com.skillcircle.model.formatMemberCountSummary
+import com.skillcircle.model.formatNotificationTimestamp
 import com.skillcircle.model.formatSwapExpiryLabel
+import com.skillcircle.model.linkableWorkshopsForCommunity
 import com.skillcircle.model.resolveEffectiveSwapStatus
 import com.skillcircle.model.resolveSwapDisplayTime
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateFutureDateTime
+import com.skillcircle.model.workshopsForCommunity
 import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentLocalDate
@@ -88,6 +102,9 @@ import com.skillcircle.ui.components.initialsFromName
 import com.skillcircle.ui.icons.CalendarIcon
 import com.skillcircle.ui.icons.ChatBubbleOutlineIcon
 import com.skillcircle.ui.icons.CheckIcon
+import com.skillcircle.ui.icons.ChevronBackIcon
+import com.skillcircle.ui.icons.ChevronRightIcon
+import com.skillcircle.ui.icons.LockIcon
 import com.skillcircle.ui.icons.MapPinIcon
 import com.skillcircle.ui.icons.PlusIcon
 import com.skillcircle.ui.icons.UsersGroupIcon
@@ -155,9 +172,16 @@ fun CommunityScreen(
 
         if (segmentIdx == 0) {
             items(store.workshops, key = { it.id }) { workshop ->
+                val linkedGroup = workshop.communityId?.let { cid ->
+                    store.communities.firstOrNull { it.id == cid }
+                }
                 WorkshopGlassCard(
                     workshop = workshop,
                     availableCredits = store.timeCredits,
+                    linkedCommunityName = linkedGroup?.name,
+                    onOpenCommunity = linkedGroup?.let { grp ->
+                        { store.navigate(AppRoute.CommunityDetail(grp.id)) }
+                    },
                     onToggleJoin = { store.toggleJoinWorkshop(workshop.id) }
                 )
             }
@@ -193,6 +217,7 @@ fun CommunityScreen(
             items(store.communities, key = { it.id }) { group ->
                 CommunityGroupGlassCard(
                     group = group,
+                    onOpenDetail = { store.navigate(AppRoute.CommunityDetail(group.id)) },
                     onToggleJoin = { store.toggleJoinCommunity(group.id) }
                 )
             }
@@ -217,7 +242,10 @@ fun CommunityScreen(
 private fun WorkshopGlassCard(
     workshop: WorkshopItem,
     availableCredits: Int,
-    onToggleJoin: () -> Unit
+    onToggleJoin: () -> Unit,
+    linkedCommunityName: String? = null,
+    onOpenCommunity: (() -> Unit)? = null,
+    onUnlinkCommunity: (() -> Unit)? = null
 ) {
     val boxColor = when (workshop.toneIndex % 3) {
         0 -> SkillCircleColors.TagPeachBg
@@ -264,6 +292,33 @@ private fun WorkshopGlassCard(
                         color = SkillCircleColors.Secondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!linkedCommunityName.isNullOrBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    GlassTag(
+                        text = linkedCommunityName,
+                        backgroundColor = SkillCircleColors.TagBlueBg,
+                        textColor = SkillCircleColors.TagBlueText,
+                        modifier = Modifier.then(
+                            if (onOpenCommunity != null) Modifier.clickable(onClick = onOpenCommunity)
+                            else Modifier
+                        )
+                    )
+                }
+            }
+
+            if (onUnlinkCommunity != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Text(
+                        text = "Unlink from group",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary,
+                        modifier = Modifier.clickable(onClick = onUnlinkCommunity)
                     )
                 }
             }
@@ -370,12 +425,13 @@ private fun WorkshopGlassCard(
 @Composable
 private fun CommunityGroupGlassCard(
     group: CommunityGroup,
+    onOpenDetail: () -> Unit,
     onToggleJoin: () -> Unit
 ) {
     GlassCard(
         cornerRadius = 24.dp,
         contentPadding = PaddingValues(18.dp),
-        onClick = onToggleJoin
+        onClick = onOpenDetail
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -418,19 +474,30 @@ private fun CommunityGroupGlassCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.height(32.dp)) {
-                    group.memberAvatars.take(3).forEachIndexed { idx, res ->
-                        Image(
-                            painter = painterResource(res),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .offset(x = (idx * 20).dp)
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .border(1.5.dp, Color.White, CircleShape)
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(modifier = Modifier.width(70.dp).height(32.dp)) {
+                        group.memberAvatars.take(3).forEachIndexed { idx, res ->
+                            Image(
+                                painter = painterResource(res),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .offset(x = (idx * 20).dp)
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, Color.White, CircleShape)
+                            )
+                        }
                     }
+                    Text(
+                        text = if (group.joined) "Open discussion" else "Preview",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary
+                    )
                 }
                 Box(
                     modifier = Modifier
@@ -450,6 +517,1078 @@ private fun CommunityGroupGlassCard(
             }
         }
     }
+}
+
+@Composable
+fun CommunityDetailScreen(
+    store: SkillCircleStore,
+    communityId: String,
+    modifier: Modifier = Modifier
+) {
+    val group = store.communities.firstOrNull { it.id == communityId }
+    var activeTab by remember(communityId) { mutableStateOf(0) }
+    var postDraft by remember(communityId) { mutableStateOf("") }
+    var showCreateEventDialog by remember(communityId) { mutableStateOf(false) }
+    var showLinkWorkshopDialog by remember(communityId) { mutableStateOf(false) }
+    val today = remember { currentLocalDate() }
+    val currentUserId = store.currentUserId
+
+    PlatformBackHandler(enabled = true) { store.navigateBack() }
+
+    LaunchedEffect(communityId, group?.joined, currentUserId) {
+        store.loadCommunityDetail(communityId)
+    }
+
+    val postsRev = store.postsRevision
+    val membersRev = store.communityMembersRevision
+    val previewRev = store.communityPreviewRevision
+    val blockedSnapshot = store.blockedUserIds.toList()
+
+    val posts = remember(communityId, postsRev, blockedSnapshot) {
+        store.postsForCommunity(communityId)
+    }
+    val members = remember(communityId, membersRev) {
+        store.membersForCommunity(communityId)
+    }
+    val preview: CommunityPreview? = remember(communityId, previewRev) {
+        store.previewForCommunity(communityId)
+    }
+    val groupWorkshops = remember(store.workshops.toList(), communityId) {
+        workshopsForCommunity(store.workshops, communityId)
+    }
+    val linkableWorkshops = remember(store.workshops.toList(), currentUserId, communityId) {
+        linkableWorkshopsForCommunity(store.workshops, currentUserId, communityId)
+    }
+
+    if (group == null) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            GlassIconButton(onClick = { store.navigateBack() }) {
+                ChevronBackIcon(tint = SkillCircleColors.Ink, size = 19.dp)
+            }
+            GlassCard {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Community not found",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                    Text(
+                        text = "This group may have been removed or is not available offline.",
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                    SecondaryButton(
+                        text = "Go back",
+                        height = 42.dp,
+                        onClick = { store.navigateBack() }
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val isMember = group.joined
+    val canPost = canPostInCommunity(
+        isSignedIn = !currentUserId.isNullOrBlank(),
+        isMember = isMember,
+        isCatalogReadOnly = store.isCatalogReadOnly
+    )
+    val memberCountLabel = formatMemberCountSummary(
+        memberCount = preview?.memberCount ?: members.size,
+        fallbackLabel = group.memberCountLabel
+    )
+    val postCount = if (isMember) posts.size else (preview?.postCount ?: 0)
+    val eventCount = groupWorkshops.size.coerceAtLeast(preview?.workshopCount ?: 0)
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Header row
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassIconButton(onClick = { store.navigateBack() }) {
+                    ChevronBackIcon(tint = SkillCircleColors.Ink, size = 19.dp)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.name,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$memberCountLabel · ${group.category}",
+                        fontSize = 12.sp,
+                        color = SkillCircleColors.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isMember) SkillCircleColors.Success else SkillCircleColors.Ink)
+                        .clickable { store.toggleJoinCommunity(group.id) }
+                        .padding(horizontal = 18.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isMember) "Joined" else "Join",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        // Overview hero card
+        item {
+            GlassCard(
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(18.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassTag(
+                            text = group.category,
+                            backgroundColor = SkillCircleColors.TagBlueBg,
+                            textColor = SkillCircleColors.TagBlueText
+                        )
+                        if (!currentUserId.isNullOrBlank() && group.createdBy == currentUserId) {
+                            GlassTag(
+                                text = "Creator",
+                                backgroundColor = SkillCircleColors.TagMintBg,
+                                textColor = SkillCircleColors.TagMintText
+                            )
+                        }
+                        if (!isMember) {
+                            GlassTag(
+                                text = "Preview only",
+                                backgroundColor = SkillCircleColors.TagPeachBg,
+                                textColor = SkillCircleColors.TagPeachText
+                            )
+                        }
+                    }
+                    Text(
+                        text = group.description,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CommunityStatPill(
+                            label = if ((preview?.memberCount ?: members.size) == 1) "member" else "members",
+                            value = (preview?.memberCount ?: members.size).toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        CommunityStatPill(
+                            label = if (postCount == 1) "post" else "posts",
+                            value = postCount.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        CommunityStatPill(
+                            label = if (eventCount == 1) "event" else "events",
+                            value = eventCount.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!isMember) {
+            // Non-member preview-only view
+            item {
+                GlassCard(
+                    cornerRadius = 24.dp,
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(SkillCircleColors.TagPeachBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LockIcon(tint = SkillCircleColors.TagPeachText, size = 18.dp)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Members-only discussion & roster",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SkillCircleColors.Ink
+                                )
+                                Text(
+                                    text = "Join to read posts, add comments, view members, and post updates.",
+                                    fontSize = 13.sp,
+                                    color = SkillCircleColors.Secondary
+                                )
+                            }
+                        }
+
+                        // Visual redacted teaser bars (no private content exposed)
+                        repeat(2) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.White.copy(alpha = 0.55f))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(SkillCircleColors.Hairline)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(96.dp)
+                                            .height(10.dp)
+                                            .clip(CircleShape)
+                                            .background(SkillCircleColors.Hairline)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.92f)
+                                        .height(10.dp)
+                                        .clip(CircleShape)
+                                        .background(SkillCircleColors.Hairline)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.65f)
+                                        .height(10.dp)
+                                        .clip(CircleShape)
+                                        .background(SkillCircleColors.Hairline)
+                                )
+                            }
+                        }
+
+                        PrimaryButton(
+                            text = "Join ${group.name}",
+                            height = 48.dp,
+                            onClick = { store.toggleJoinCommunity(group.id) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = "Upcoming group events",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SkillCircleColors.Ink
+                )
+            }
+
+            if (groupWorkshops.isEmpty()) {
+                item {
+                    GlassCard {
+                        Text(
+                            text = "No linked workshops yet. Join the group to host or link one.",
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                }
+            } else {
+                items(groupWorkshops, key = { it.id }) { workshop ->
+                    WorkshopGlassCard(
+                        workshop = workshop,
+                        availableCredits = store.timeCredits,
+                        onToggleJoin = { store.toggleJoinWorkshop(workshop.id) }
+                    )
+                }
+            }
+        } else {
+            // Member view: Discussion / Members / Events
+            item {
+                GlassSegmentedControl(
+                    options = listOf(
+                        "Posts (${posts.size})",
+                        "Members (${members.size})",
+                        "Events (${groupWorkshops.size})"
+                    ),
+                    selectedIndex = activeTab,
+                    onSelect = { activeTab = it }
+                )
+            }
+
+            when (activeTab) {
+                0 -> {
+                    item {
+                        GlassCard(
+                            cornerRadius = 24.dp,
+                            contentPadding = PaddingValues(16.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Start a discussion",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SkillCircleColors.Ink
+                                )
+                                GlassTextField(
+                                    value = postDraft,
+                                    onValueChange = { if (it.length <= MAX_POST_LENGTH) postDraft = it },
+                                    placeholder = "Share a tip, question, or progress update...",
+                                    singleLine = false,
+                                    height = 88.dp,
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${postDraft.length}/$MAX_POST_LENGTH",
+                                        fontSize = 11.sp,
+                                        color = SkillCircleColors.Faint
+                                    )
+                                    PrimaryButton(
+                                        text = "Post",
+                                        height = 40.dp,
+                                        fontSize = 14,
+                                        enabled = canPost && postDraft.isNotBlank(),
+                                        onClick = {
+                                            store.createCommunityPost(group.id, postDraft) {
+                                                postDraft = ""
+                                            }
+                                        },
+                                        modifier = Modifier.width(108.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (posts.isEmpty()) {
+                        item {
+                            GlassCard {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (store.isLoadingCommunityDetail) "Loading posts..." else "No posts yet",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SkillCircleColors.Ink
+                                    )
+                                    Text(
+                                        text = "Kick off the conversation with your fellow members.",
+                                        fontSize = 13.sp,
+                                        color = SkillCircleColors.Secondary
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(posts, key = { it.id }) { post ->
+                            val comments = remember(post.id, postsRev, blockedSnapshot) {
+                                store.commentsForPost(post.id)
+                            }
+                            CommunityPostCard(
+                                post = post,
+                                comments = comments,
+                                today = today,
+                                currentUserId = currentUserId,
+                                communityCreatorId = group.createdBy,
+                                canComment = canPost,
+                                onDeletePost = { store.deleteCommunityPost(group.id, post.id) },
+                                onSubmitComment = { text, onDone ->
+                                    store.createCommunityComment(group.id, post.id, text, onDone)
+                                },
+                                onDeleteComment = { commentId ->
+                                    store.deleteCommunityComment(group.id, post.id, commentId)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                1 -> {
+                    item {
+                        Text(
+                            text = memberCountLabel,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                    if (members.isEmpty()) {
+                        item {
+                            GlassCard {
+                                Text(
+                                    text = if (store.isLoadingCommunityDetail) {
+                                        "Loading members..."
+                                    } else {
+                                        "No members visible yet. Pull to refresh or reopen the group."
+                                    },
+                                    fontSize = 13.sp,
+                                    color = SkillCircleColors.Secondary
+                                )
+                            }
+                        }
+                    } else {
+                        items(members, key = { it.userId }) { member ->
+                            CommunityMemberCard(
+                                member = member,
+                                isSelf = member.userId == currentUserId,
+                                onClick = {
+                                    if (member.userId != currentUserId) {
+                                        store.navigate(AppRoute.MentorProfile(member.userId))
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            PrimaryButton(
+                                text = "Create event",
+                                height = 44.dp,
+                                fontSize = 14,
+                                enabled = canPost,
+                                onClick = { showCreateEventDialog = true },
+                                modifier = Modifier.weight(1f)
+                            )
+                            SecondaryButton(
+                                text = "Link workshop",
+                                height = 44.dp,
+                                fontSize = 14,
+                                onClick = { showLinkWorkshopDialog = true },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    if (groupWorkshops.isEmpty()) {
+                        item {
+                            GlassCard {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "No group events yet",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SkillCircleColors.Ink
+                                    )
+                                    Text(
+                                        text = "Create a workshop for this group or link one you host.",
+                                        fontSize = 13.sp,
+                                        color = SkillCircleColors.Secondary
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(groupWorkshops, key = { it.id }) { workshop ->
+                            WorkshopGlassCard(
+                                workshop = workshop,
+                                availableCredits = store.timeCredits,
+                                onToggleJoin = { store.toggleJoinWorkshop(workshop.id) },
+                                onUnlinkCommunity = if (!currentUserId.isNullOrBlank() && workshop.hostId == currentUserId) {
+                                    { store.linkWorkshopToCommunity(workshop.id, null) }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateEventDialog) {
+        CreateGroupWorkshopDialog(
+            groupName = group.name,
+            onCreate = { title, dateTimeLabel, location, totalSeats, creditCost ->
+                store.createWorkshop(
+                    title = title,
+                    dateTimeLabel = dateTimeLabel,
+                    location = location,
+                    totalSeats = totalSeats,
+                    creditCost = creditCost,
+                    communityId = group.id
+                )
+                showCreateEventDialog = false
+            },
+            onDismiss = { showCreateEventDialog = false }
+        )
+    }
+
+    if (showLinkWorkshopDialog) {
+        LinkWorkshopDialog(
+            groupName = group.name,
+            workshops = linkableWorkshops,
+            onSelect = { workshopId ->
+                store.linkWorkshopToCommunity(workshopId, group.id) {
+                    showLinkWorkshopDialog = false
+                }
+            },
+            onDismiss = { showLinkWorkshopDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun CommunityStatPill(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.72f), shape)
+            .border(0.8.dp, Color.White.copy(alpha = 0.9f), shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = SkillCircleColors.Ink
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = SkillCircleColors.Secondary
+        )
+    }
+}
+
+@Composable
+private fun CommunityPostCard(
+    post: CommunityPost,
+    comments: List<CommunityComment>,
+    today: com.skillcircle.model.CalendarDate,
+    currentUserId: String?,
+    communityCreatorId: String?,
+    canComment: Boolean,
+    onDeletePost: () -> Unit,
+    onSubmitComment: (String, () -> Unit) -> Unit,
+    onDeleteComment: (String) -> Unit
+) {
+    var showComments by remember(post.id) { mutableStateOf(comments.isNotEmpty()) }
+    var commentDraft by remember(post.id) { mutableStateOf("") }
+    val (timeLabel, _) = remember(post.createdAt, today) {
+        formatNotificationTimestamp(post.createdAt, today, ::epochMillisToLocalDateTime)
+    }
+    val canDeletePost = canDeleteCommunityContent(currentUserId, post.authorId, communityCreatorId)
+
+    LaunchedEffect(comments.size) {
+        if (comments.isNotEmpty()) showComments = true
+    }
+
+    GlassCard(
+        cornerRadius = 22.dp,
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                GlassAvatar(
+                    initials = initialsFromName(post.authorName),
+                    size = 38.dp,
+                    toneSeed = post.authorId.ifBlank { post.authorName }
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = post.authorName.ifBlank { "Member" },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = timeLabel,
+                        fontSize = 11.sp,
+                        color = SkillCircleColors.Faint
+                    )
+                }
+                if (canDeletePost) {
+                    Text(
+                        text = "Delete",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Accent,
+                        modifier = Modifier.clickable(onClick = onDeletePost)
+                    )
+                }
+            }
+
+            Text(
+                text = post.body,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                color = SkillCircleColors.Ink
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showComments = !showComments }
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ChatBubbleOutlineIcon(tint = SkillCircleColors.Secondary, size = 15.dp)
+                Text(
+                    text = when {
+                        comments.isEmpty() -> "Reply"
+                        comments.size == 1 -> "1 comment"
+                        else -> "${comments.size} comments"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkillCircleColors.Secondary
+                )
+            }
+
+            if (showComments) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White.copy(alpha = 0.56f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    comments.forEach { comment ->
+                        val (cTime, _) = formatNotificationTimestamp(
+                            comment.createdAt,
+                            today,
+                            ::epochMillisToLocalDateTime
+                        )
+                        val canDelCmt = canDeleteCommunityContent(
+                            currentUserId,
+                            comment.authorId,
+                            communityCreatorId
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            GlassAvatar(
+                                initials = initialsFromName(comment.authorName),
+                                size = 28.dp,
+                                toneSeed = comment.authorId.ifBlank { comment.authorName }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${comment.authorName.ifBlank { "Member" }} · $cTime",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SkillCircleColors.Secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (canDelCmt) {
+                                        Text(
+                                            text = "Delete",
+                                            fontSize = 11.sp,
+                                            color = SkillCircleColors.Accent,
+                                            modifier = Modifier.clickable { onDeleteComment(comment.id) }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = comment.body,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                    color = SkillCircleColors.Ink
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassTextField(
+                            value = commentDraft,
+                            onValueChange = { if (it.length <= MAX_COMMENT_LENGTH) commentDraft = it },
+                            placeholder = "Write a comment...",
+                            height = 42.dp,
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (canComment && commentDraft.isNotBlank()) SkillCircleColors.Ink
+                                    else SkillCircleColors.Faint.copy(alpha = 0.45f)
+                                )
+                                .clickable(enabled = canComment && commentDraft.isNotBlank()) {
+                                    onSubmitComment(commentDraft) { commentDraft = "" }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Send",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommunityMemberCard(
+    member: CommunityMemberItem,
+    isSelf: Boolean,
+    onClick: () -> Unit
+) {
+    GlassCard(
+        cornerRadius = 20.dp,
+        contentPadding = PaddingValues(14.dp),
+        onClick = if (isSelf) null else onClick
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            GlassAvatar(
+                initials = initialsFromName(member.name),
+                size = 42.dp,
+                toneSeed = member.userId
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = member.name,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkillCircleColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = listOfNotNull(
+                    member.username.takeIf { it.isNotBlank() }?.let { "@$it" },
+                    member.occupation.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 12.sp,
+                        color = SkillCircleColors.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (member.isCreator) {
+                GlassTag(
+                    text = "Creator",
+                    backgroundColor = SkillCircleColors.TagMintBg,
+                    textColor = SkillCircleColors.TagMintText
+                )
+            } else if (isSelf) {
+                GlassTag(
+                    text = "You",
+                    backgroundColor = SkillCircleColors.TagBlueBg,
+                    textColor = SkillCircleColors.TagBlueText
+                )
+            } else {
+                ChevronRightIcon(tint = SkillCircleColors.Faint, size = 16.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateGroupWorkshopDialog(
+    groupName: String,
+    onCreate: (title: String, dateTimeLabel: String, location: String, totalSeats: Int, creditCost: Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val today = remember { currentLocalDate() }
+    val timezoneLabel = remember { currentTimezoneLabel() }
+    val initialSlot = remember(today) { defaultFutureSwapDateTime(today) }
+    var title by remember { mutableStateOf("") }
+    var location by remember { mutableStateOf("Online") }
+    var seatsText by remember { mutableStateOf("15") }
+    var creditCost by remember { mutableStateOf(1) }
+    var selectedDate by remember { mutableStateOf(initialSlot.first) }
+    var selectedHour24 by remember { mutableStateOf(initialSlot.second) }
+    var selectedMinute by remember { mutableStateOf(initialSlot.third) }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    val formattedTime = formatLocalSlotLabel(selectedDate, selectedHour24, selectedMinute, timezoneLabel)
+    val parsedSeats = seatsText.trim().toIntOrNull() ?: 15
+    val canSubmit = title.trim().length >= 3 && parsedSeats in 1..500
+
+    PlatformBackHandler(enabled = true) { onDismiss() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = "Create event for $groupName",
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = SkillCircleColors.Ink
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassTextField(
+                    value = title,
+                    onValueChange = { if (it.length <= MAX_WORKSHOP_TITLE_LENGTH) title = it },
+                    placeholder = "Workshop title"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.78f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(14.dp))
+                        .clickable { showDatePicker = true }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CalendarIcon(tint = SkillCircleColors.Secondary, size = 16.dp)
+                    Text(
+                        text = formattedTime,
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                GlassTextField(
+                    value = location,
+                    onValueChange = { if (it.length <= MAX_WORKSHOP_LOCATION_LENGTH) location = it },
+                    placeholder = "Location or Online"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassTextField(
+                        value = seatsText,
+                        onValueChange = { raw -> seatsText = raw.filter { it.isDigit() }.take(3) },
+                        placeholder = "Seats",
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0, 1, 2).forEach { cost ->
+                            GlassChip(
+                                label = if (cost == 0) "Free" else "${cost}cr",
+                                selected = creditCost == cost,
+                                onClick = { creditCost = cost }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = "Create",
+                height = 42.dp,
+                fontSize = 14,
+                enabled = canSubmit,
+                onClick = {
+                    onCreate(
+                        title.trim(),
+                        formattedTime,
+                        location.trim().ifBlank { "Online" },
+                        parsedSeats.coerceIn(1, 500),
+                        creditCost
+                    )
+                },
+                modifier = Modifier.width(120.dp)
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SkillCircleColors.Secondary, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
+
+    if (showDatePicker) {
+        SkillCircleDateTimePickerDialog(
+            initialDate = selectedDate,
+            initialHour24 = selectedHour24,
+            initialMinute = selectedMinute,
+            title = "Event date & time",
+            timezoneLabel = timezoneLabel,
+            onConfirm = { date, hour24, minute ->
+                selectedDate = date
+                selectedHour24 = hour24
+                selectedMinute = minute
+                showDatePicker = false
+            },
+            onDismiss = { showDatePicker = false }
+        )
+    }
+}
+
+@Composable
+private fun LinkWorkshopDialog(
+    groupName: String,
+    workshops: List<WorkshopItem>,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    PlatformBackHandler(enabled = true) { onDismiss() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = "Link a workshop",
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = SkillCircleColors.Ink
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (workshops.isEmpty()) {
+                    Text(
+                        text = "You don't host any unlinked workshops yet. Tap \"Create event\" to make one for $groupName.",
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                } else {
+                    Text(
+                        text = "Choose one of your hosted workshops to display in $groupName.",
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                    workshops.forEach { ws ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.82f))
+                                .border(0.8.dp, Color.White, RoundedCornerShape(14.dp))
+                                .clickable { onSelect(ws.id) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ws.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SkillCircleColors.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${ws.dateTime} · ${ws.location}",
+                                    fontSize = 12.sp,
+                                    color = SkillCircleColors.Secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            ChevronRightIcon(tint = SkillCircleColors.Faint, size = 16.dp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = SkillCircleColors.Ink, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }
 
 @Composable

@@ -2894,3 +2894,227 @@ begin
 end $$;
 
 rollback;
+
+-- 36. Community posts, comments, member list, preview-only access, and workshop linking (#65)
+begin;
+
+insert into auth.users (id, email) values
+    ('f6500000-0000-0000-0000-000000000001', 'comm_alice@example.com'),
+    ('f6500000-0000-0000-0000-000000000002', 'comm_bob@example.com')
+on conflict (id) do nothing;
+
+insert into public.profiles (id, username, first_name, last_name, occupation) values
+    ('f6500000-0000-0000-0000-000000000001', 'comm_alice', 'Alice', 'Creator', 'Musician'),
+    ('f6500000-0000-0000-0000-000000000002', 'comm_bob', 'Bob', 'Member', 'Designer')
+on conflict (id) do update
+    set username = excluded.username,
+        first_name = excluded.first_name,
+        last_name = excluded.last_name,
+        occupation = excluded.occupation;
+
+insert into public.communities (id, name, category, description, created_by) values
+    ('comm_test_65_a', 'Guitar Lab 65', 'MUSICIAN', 'Practice chords together', 'f6500000-0000-0000-0000-000000000001'),
+    ('comm_test_65_b', 'Design Lab 65', 'GRAPHIC DESIGNER', 'Critique layouts', 'f6500000-0000-0000-0000-000000000002')
+on conflict (id) do nothing;
+
+insert into public.community_members (community_id, user_id, status) values
+    ('comm_test_65_a', 'f6500000-0000-0000-0000-000000000001', 'joined'),
+    ('comm_test_65_b', 'f6500000-0000-0000-0000-000000000002', 'joined')
+on conflict (community_id, user_id) do nothing;
+
+-- Anon denied direct access to posts, comments, and member list, but can read preview counts
+set local role anon;
+do $$
+declare
+    v_prev record;
+begin
+    begin
+        perform 1 from public.community_posts limit 1;
+        raise exception 'FAIL: anon read public.community_posts';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        perform 1 from public.community_post_comments limit 1;
+        raise exception 'FAIL: anon read public.community_post_comments';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        perform * from public.get_community_members('comm_test_65_a');
+        raise exception 'FAIL: anon called get_community_members';
+    exception when insufficient_privilege then null;
+    end;
+    select * into v_prev from public.get_community_preview('comm_test_65_a');
+    if v_prev.member_count <> 1 or v_prev.is_member is not false then
+        raise exception 'FAIL: Unexpected anon community preview: %', v_prev;
+    end if;
+end $$;
+
+-- Authenticated member & non-member isolation
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"f6500000-0000-0000-0000-000000000001","role":"authenticated"}';
+do $$
+declare
+    v_alice uuid := 'f6500000-0000-0000-0000-000000000001';
+    v_bob uuid := 'f6500000-0000-0000-0000-000000000002';
+    v_count int;
+    v_prev record;
+    v_member record;
+begin
+    -- Alice posts and comments in her joined group
+    insert into public.community_posts (id, community_id, author_id, author_name, body)
+    values ('post_65_1', 'comm_test_65_a', v_alice, 'Alice Creator', 'Welcome to Guitar Lab!');
+
+    -- Blank post rejected
+    begin
+        insert into public.community_posts (id, community_id, author_id, author_name, body)
+        values ('post_65_blank', 'comm_test_65_a', v_alice, 'Alice Creator', '   ');
+        raise exception 'FAIL: Blank community post accepted';
+    exception when check_violation or insufficient_privilege then null;
+    end;
+
+    -- Spoofed author_id rejected
+    begin
+        insert into public.community_posts (id, community_id, author_id, author_name, body)
+        values ('post_65_spoof', 'comm_test_65_a', v_bob, 'Bob', 'Spoof');
+        raise exception 'FAIL: Spoofed community post author allowed';
+    exception when insufficient_privilege or check_violation then null;
+        when others then
+            if sqlerrm not ilike '%row-level security%' and sqlerrm not ilike '%policy%' then raise; end if;
+    end;
+
+    insert into public.community_post_comments (id, post_id, community_id, author_id, author_name, body)
+    values ('comment_65_1', 'post_65_1', 'comm_test_65_a', v_alice, 'Alice Creator', 'Drop your favorite chord!');
+
+    -- Cross-community comment mismatch rejected
+    begin
+        insert into public.community_post_comments (id, post_id, community_id, author_id, author_name, body)
+        values ('comment_65_bad', 'post_65_1', 'comm_test_65_b', v_alice, 'Alice Creator', 'Mismatch');
+        raise exception 'FAIL: Cross-community comment mismatch accepted';
+    exception when others then
+        if sqlerrm not ilike '%match%' and sqlerrm not ilike '%row-level security%' and sqlerrm not ilike '%policy%' then raise; end if;
+    end;
+
+    -- Alice creates an unlinked workshop and links it to her joined community via RPC
+    insert into public.workshops (id, title, host_id, host_name, date_time_label, location, filled_seats, total_seats, credit_cost)
+    values ('ws_65_alice', 'Acoustic Jam Night', v_alice, 'Alice Creator', 'Sat 6 pm', 'Online', 0, 12, 1);
+
+    perform public.link_workshop_to_community('ws_65_alice', 'comm_test_65_a');
+
+    -- Switch to Bob (NOT a member of comm_test_65_a): preview only!
+    perform set_config('request.jwt.claims', '{"sub":"f6500000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    select count(*) into v_count from public.community_posts where community_id = 'comm_test_65_a';
+    if v_count <> 0 then
+        raise exception 'FAIL: Non-member Bob read % posts in comm_test_65_a', v_count;
+    end if;
+    select count(*) into v_count from public.community_post_comments where community_id = 'comm_test_65_a';
+    if v_count <> 0 then
+        raise exception 'FAIL: Non-member Bob read % comments in comm_test_65_a', v_count;
+    end if;
+    select count(*) into v_count from public.get_community_members('comm_test_65_a');
+    if v_count <> 0 then
+        raise exception 'FAIL: Non-member Bob read % members in comm_test_65_a', v_count;
+    end if;
+    select * into v_prev from public.get_community_preview('comm_test_65_a');
+    if v_prev.member_count <> 1 or v_prev.post_count <> 1 or v_prev.comment_count <> 1 or v_prev.workshop_count <> 1 or v_prev.is_member is not false then
+        raise exception 'FAIL: Unexpected non-member preview: %', v_prev;
+    end if;
+
+    -- Non-member Bob cannot post, comment, or attach a workshop to comm_test_65_a
+    begin
+        insert into public.community_posts (id, community_id, author_id, author_name, body)
+        values ('post_65_bob_denied', 'comm_test_65_a', v_bob, 'Bob', 'Denied');
+        raise exception 'FAIL: Non-member Bob created post';
+    exception when insufficient_privilege or check_violation then null;
+        when others then
+            if sqlerrm not ilike '%row-level security%' and sqlerrm not ilike '%policy%' then raise; end if;
+    end;
+    begin
+        insert into public.community_post_comments (id, post_id, community_id, author_id, author_name, body)
+        values ('comment_65_bob_denied', 'post_65_1', 'comm_test_65_a', v_bob, 'Bob', 'Denied');
+        raise exception 'FAIL: Non-member Bob created comment';
+    exception when insufficient_privilege or check_violation then null;
+        when others then
+            if sqlerrm not ilike '%row-level security%' and sqlerrm not ilike '%policy%' and sqlerrm not ilike '%not found%' then raise; end if;
+    end;
+    begin
+        insert into public.workshops (id, title, host_id, host_name, community_id, date_time_label, location, filled_seats, total_seats, credit_cost)
+        values ('ws_65_bob_denied', 'Unauthorized Event', v_bob, 'Bob', 'comm_test_65_a', 'Sun 5 pm', 'Online', 0, 10, 1);
+        raise exception 'FAIL: Non-member Bob created workshop linked to comm_test_65_a';
+    exception when insufficient_privilege or check_violation then null;
+        when others then
+            if sqlerrm not ilike '%row-level security%' and sqlerrm not ilike '%policy%' then raise; end if;
+    end;
+    begin
+        perform public.link_workshop_to_community('ws_65_alice', 'comm_test_65_b');
+        raise exception 'FAIL: Non-host Bob linked Alice workshop';
+    exception when others then
+        if sqlerrm not ilike '%host%' then raise; end if;
+    end;
+
+    -- Bob joins comm_test_65_a -> can read posts, comments, members, and comment
+    insert into public.community_members (community_id, user_id, status)
+    values ('comm_test_65_a', v_bob, 'joined');
+
+    select * into v_prev from public.get_community_preview('comm_test_65_a');
+    if v_prev.member_count <> 2 or v_prev.is_member is not true then
+        raise exception 'FAIL: Unexpected joined preview for Bob: %', v_prev;
+    end if;
+    select count(*) into v_count from public.community_posts where community_id = 'comm_test_65_a';
+    if v_count <> 1 then
+        raise exception 'FAIL: Joined member Bob could not read posts';
+    end if;
+    select count(*) into v_count from public.community_post_comments where community_id = 'comm_test_65_a';
+    if v_count <> 1 then
+        raise exception 'FAIL: Joined member Bob could not read comments';
+    end if;
+    select count(*) into v_count from public.get_community_members('comm_test_65_a');
+    if v_count <> 2 then
+        raise exception 'FAIL: Joined member Bob expected 2 members, got %', v_count;
+    end if;
+    select * into v_member from public.get_community_members('comm_test_65_a') where user_id = v_alice;
+    if v_member.is_creator is not true then
+        raise exception 'FAIL: Expected Alice to be marked is_creator = true';
+    end if;
+
+    insert into public.community_post_comments (id, post_id, community_id, author_id, author_name, body)
+    values ('comment_65_bob_ok', 'post_65_1', 'comm_test_65_a', v_bob, 'Bob Member', 'Cmaj7!');
+
+    -- Bob cannot delete Alice's post or comment
+    delete from public.community_posts where id = 'post_65_1';
+    get diagnostics v_count = row_count;
+    if v_count <> 0 then
+        raise exception 'FAIL: Bob deleted Alice post';
+    end if;
+    delete from public.community_post_comments where id = 'comment_65_1';
+    get diagnostics v_count = row_count;
+    if v_count <> 0 then
+        raise exception 'FAIL: Bob deleted Alice comment';
+    end if;
+
+    -- Bob leaves -> loses access to posts, comments, and member list immediately
+    delete from public.community_members where community_id = 'comm_test_65_a' and user_id = v_bob;
+    select count(*) into v_count from public.community_posts where community_id = 'comm_test_65_a';
+    if v_count <> 0 then
+        raise exception 'FAIL: Ex-member Bob still read posts';
+    end if;
+    select count(*) into v_count from public.get_community_members('comm_test_65_a');
+    if v_count <> 0 then
+        raise exception 'FAIL: Ex-member Bob still read members';
+    end if;
+
+    -- Creator Alice can delete her post (cascading comments)
+    perform set_config('request.jwt.claims', '{"sub":"f6500000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+    delete from public.community_posts where id = 'post_65_1';
+    get diagnostics v_count = row_count;
+    if v_count <> 1 then
+        raise exception 'FAIL: Author/creator Alice could not delete post_65_1';
+    end if;
+    select count(*) into v_count from public.community_post_comments where post_id = 'post_65_1';
+    if v_count <> 0 then
+        raise exception 'FAIL: Comments did not cascade on post delete';
+    end if;
+
+    raise notice 'PASS: Community posts, comments, member list, preview-only RLS, and workshop linking verified';
+end $$;
+
+rollback;

@@ -1,6 +1,9 @@
 package com.skillcircle
 
 import com.skillcircle.backend.AppStorageSessionManager
+import com.skillcircle.backend.CommunityMemberDetailRow
+import com.skillcircle.backend.CommunityPostCommentRow
+import com.skillcircle.backend.CommunityPreviewRow
 import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
@@ -61,7 +64,21 @@ import com.skillcircle.model.generateProposedSwapSlots
 import com.skillcircle.model.isDoubleBookingError
 import com.skillcircle.model.isSlotBooked
 import com.skillcircle.model.validateAvailabilityTimeRange
+import com.skillcircle.model.CommunityComment
 import com.skillcircle.model.CommunityGroup
+import com.skillcircle.model.CommunityPost
+import com.skillcircle.model.MAX_COMMENT_LENGTH
+import com.skillcircle.model.MAX_POST_LENGTH
+import com.skillcircle.model.canDeleteCommunityContent
+import com.skillcircle.model.canPostInCommunity
+import com.skillcircle.model.filterBlockedCommunityComments
+import com.skillcircle.model.filterBlockedCommunityPosts
+import com.skillcircle.model.formatCommunityMemberDisplayName
+import com.skillcircle.model.formatMemberCountSummary
+import com.skillcircle.model.linkableWorkshopsForCommunity
+import com.skillcircle.model.validateCommunityCommentBody
+import com.skillcircle.model.validateCommunityPostBody
+import com.skillcircle.model.workshopsForCommunity
 import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
 import com.skillcircle.model.PUSH_TOKEN_STORAGE_KEY
@@ -2494,5 +2511,87 @@ class SkillCircleFeaturesTest {
         val userSkillRow = UserSkillRow(userId = "u1", skillId = "guitar", kind = SKILL_KIND_TEACH, level = "Advanced")
         assertEquals("teach", userSkillRow.kind)
         assertEquals("want", SKILL_KIND_WANT)
+    }
+
+    @Test
+    fun communityPostsCommentsMembersPreviewAndWorkshopLinking() {
+        val alice = "11111111-1111-1111-1111-111111111111"
+        val bob = "22222222-2222-2222-2222-222222222222"
+        val charlie = "33333333-3333-3333-3333-333333333333"
+
+        // Post & comment validation
+        assertNull(validateCommunityPostBody("Hello everyone!"))
+        assertNull(validateCommunityPostBody("a".repeat(MAX_POST_LENGTH)))
+        assertNotNull(validateCommunityPostBody("   "))
+        assertNotNull(validateCommunityPostBody("a".repeat(MAX_POST_LENGTH + 1)))
+
+        assertNull(validateCommunityCommentBody("Great tip!"))
+        assertNull(validateCommunityCommentBody("c".repeat(MAX_COMMENT_LENGTH)))
+        assertNotNull(validateCommunityCommentBody(""))
+        assertNotNull(validateCommunityCommentBody("c".repeat(MAX_COMMENT_LENGTH + 1)))
+
+        // Member-only posting guard
+        assertTrue(canPostInCommunity(isSignedIn = true, isMember = true, isCatalogReadOnly = false))
+        assertFalse(canPostInCommunity(isSignedIn = true, isMember = false, isCatalogReadOnly = false))
+        assertFalse(canPostInCommunity(isSignedIn = false, isMember = true, isCatalogReadOnly = false))
+        assertFalse(canPostInCommunity(isSignedIn = true, isMember = true, isCatalogReadOnly = true))
+
+        // Delete permission: author or group creator only
+        assertTrue(canDeleteCommunityContent(currentUserId = bob, authorId = bob, communityCreatorId = alice))
+        assertTrue(canDeleteCommunityContent(currentUserId = alice, authorId = bob, communityCreatorId = alice))
+        assertFalse(canDeleteCommunityContent(currentUserId = charlie, authorId = bob, communityCreatorId = alice))
+        assertFalse(canDeleteCommunityContent(currentUserId = null, authorId = bob, communityCreatorId = alice))
+
+        // Member display name & summary formatting
+        assertEquals("Alice Creator", formatCommunityMemberDisplayName("Alice", "Creator", "alice_c", alice))
+        assertEquals("@bob_m", formatCommunityMemberDisplayName("", "", "@bob_m", bob))
+        assertEquals("Member (333333)", formatCommunityMemberDisplayName("", "", "", charlie))
+        assertEquals("1 member", formatMemberCountSummary(1, "10+"))
+        assertEquals("14 members", formatMemberCountSummary(14, "10+"))
+        assertEquals("10+ members", formatMemberCountSummary(0, "10+"))
+
+        // Workshop linking & filtering
+        val ws1 = WorkshopItem("w1", "Jam", "Alice", "Sat", "Online", 2, 10, hostId = alice, communityId = "comm_a")
+        val ws2 = WorkshopItem("w2", "Theory", "Alice", "Sun", "Online", 1, 10, hostId = alice, communityId = null)
+        val ws3 = WorkshopItem("w3", "Design", "Bob", "Mon", "Online", 0, 10, hostId = bob, communityId = "comm_b")
+        assertEquals(listOf("w1"), workshopsForCommunity(listOf(ws1, ws2, ws3), "comm_a").map { it.id })
+        assertEquals(listOf("w2"), linkableWorkshopsForCommunity(listOf(ws1, ws2, ws3), alice, "comm_a").map { it.id })
+        assertTrue(linkableWorkshopsForCommunity(listOf(ws1, ws2, ws3), null, "comm_a").isEmpty())
+
+        // Blocking filters community posts & comments
+        val posts = listOf(
+            CommunityPost("p1", "comm_a", alice, "Alice", "Welcome"),
+            CommunityPost("p2", "comm_a", bob, "Bob", "Blocked post")
+        )
+        assertEquals(listOf("p1"), filterBlockedCommunityPosts(posts, setOf(bob)).map { it.id })
+        val comments = listOf(
+            CommunityComment("c1", "p1", "comm_a", alice, "Alice", "Hi"),
+            CommunityComment("c2", "p1", "comm_a", bob, "Bob", "Blocked reply")
+        )
+        assertEquals(listOf("c1"), filterBlockedCommunityComments(comments, setOf(bob)).map { it.id })
+
+        // DTO JSON deserialization
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val commentRow = json.decodeFromString<CommunityPostCommentRow>(
+            """{"id":"c1","post_id":"p1","community_id":"comm_a","author_id":"$alice","author_name":"Alice","body":"Nice!"}"""
+        )
+        assertEquals("p1", commentRow.postId)
+        assertEquals("comm_a", commentRow.communityId)
+        assertEquals("Nice!", commentRow.body)
+
+        val memberRow = json.decodeFromString<CommunityMemberDetailRow>(
+            """{"user_id":"$alice","username":"alice_c","first_name":"Alice","last_name":"C","occupation":"Musician","is_creator":true}"""
+        )
+        assertTrue(memberRow.isCreator)
+        assertEquals("alice_c", memberRow.username)
+
+        val previewRow = json.decodeFromString<CommunityPreviewRow>(
+            """{"community_id":"comm_a","member_count":5,"post_count":3,"comment_count":7,"workshop_count":2,"is_member":false}"""
+        )
+        assertEquals(5, previewRow.memberCount)
+        assertEquals(3, previewRow.postCount)
+        assertEquals(7, previewRow.commentCount)
+        assertEquals(2, previewRow.workshopCount)
+        assertFalse(previewRow.isMember)
     }
 }
