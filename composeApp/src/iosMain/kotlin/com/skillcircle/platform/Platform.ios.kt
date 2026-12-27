@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.skillcircle.model.AVATAR_INITIAL_JPEG_QUALITY
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
+import com.skillcircle.model.isAllowedExternalWebUrl
 import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.isUserScopedStorageKey
 import com.skillcircle.model.validateAvatarUploadBytes
@@ -779,8 +780,11 @@ actual fun bindPushTokenCallback(onToken: (String) -> Unit) {
 actual fun currentPushToken(): String? = AppleNotificationBridge.currentDeviceToken()
 
 actual fun openExternalUrl(url: String): Boolean {
-    val nsUrl = NSURL.URLWithString(url) ?: return false
+    val cleanUrl = url.trim()
+    if (!isAllowedExternalWebUrl(cleanUrl)) return false
+    val nsUrl = NSURL.URLWithString(cleanUrl) ?: return false
     return runCatching {
+        if (!UIApplication.sharedApplication.canOpenURL(nsUrl)) return false
         UIApplication.sharedApplication.openURL(nsUrl, options = emptyMap<Any?, Any>(), completionHandler = null)
         true
     }.getOrDefault(false)

@@ -1972,7 +1972,7 @@ begin
             raise exception 'Credit history entries can only be created by trusted backend logic';
         end if;
     end if;
-    return new;
+    return case when tg_op = 'DELETE' then old else new end;
 end;
 $$;
 
@@ -3107,6 +3107,12 @@ create policy "Users can update own avatars"
             )
         )
     );
+
+drop policy if exists "Users can delete own avatars" on storage.objects;
+create policy "Users can delete own avatars"
+    on storage.objects for delete
+    to authenticated
+    using (bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text);
 
 -- 11. REALTIME PUBLICATION
 alter table public.chat_threads replica identity full;
@@ -4525,9 +4531,9 @@ $$;
 revoke execute on function public.cleanup_stale_device_tokens(int) from public, anon, authenticated;
 
 -- 13l. In-app Account Deletion RPC (#55, #69)
--- Deletes user profile and cascades all user-owned rows from public schema.
--- Note: For deleting the auth.users record itself, invoke a Supabase Edge Function
--- using the service_role key after this RPC succeeds.
+-- Deletes user profile and all user-owned rows from the public schema.
+-- Invoked by supabase/functions/delete-account/index.ts, which also removes
+-- uploaded objects from the avatars storage bucket and deletes the auth.users row.
 create or replace function public.delete_my_account_data()
 returns boolean
 language plpgsql
@@ -4547,10 +4553,25 @@ begin
     delete from public.user_skills where user_id = v_uid;
     delete from public.course_progress where user_id = v_uid;
     delete from public.community_members where user_id = v_uid;
+    delete from public.community_posts where author_id = v_uid;
     delete from public.bookmarks where user_id = v_uid;
+    delete from public.history_logs where user_id = v_uid;
+    delete from public.credit_ledger where user_id = v_uid;
+    delete from public.credit_refills where user_id = v_uid;
+    delete from public.class_completions where user_id = v_uid;
+    delete from public.workshop_registrations where user_id = v_uid;
+    delete from public.workshop_attendees where user_id = v_uid;
+    delete from public.reviews where reviewer_id = v_uid or reviewee_id = v_uid;
+    delete from public.reports where reporter_id = v_uid;
+    update public.reports set reported_user_id = null where reported_user_id = v_uid;
+    update public.reports set resolved_by = null where resolved_by = v_uid;
+    delete from public.chat_messages where user_id = v_uid;
+    delete from public.scheduled_classes where user_id = v_uid or partner_id = v_uid;
     delete from public.swap_requests where user_id = v_uid or sender_id = v_uid or recipient_id = v_uid;
     delete from public.chat_threads where user_id = v_uid or peer_id = v_uid;
-    delete from public.scheduled_classes where user_id = v_uid or partner_id = v_uid;
+    update public.communities set created_by = null where created_by = v_uid;
+    update public.workshops set host_id = null where host_id = v_uid;
+    delete from public.user_roles where user_id = v_uid;
     delete from public.profiles where id = v_uid;
     return true;
 end;

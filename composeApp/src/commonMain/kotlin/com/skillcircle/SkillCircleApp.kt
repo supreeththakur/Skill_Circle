@@ -736,27 +736,40 @@ fun SkillCircleApp() {
         // Delete Account confirmation dialog (#55, #69)
         if (store.showDeleteAccountConfirm) {
             AlertDialog(
-                onDismissRequest = { store.showDeleteAccountConfirm = false },
+                onDismissRequest = {
+                    if (!store.isDeletingAccount) store.showDeleteAccountConfirm = false
+                },
                 containerColor = SkillCircleColors.Base,
                 shape = RoundedCornerShape(26.dp),
                 title = { Text("Delete account?", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
                 text = {
                     Text(
-                        text = "This permanently removes your profile, swaps, messages, and saved data. This action cannot be undone.",
+                        text = "This permanently deletes your sign-in account, profile, uploaded photos, swaps, chats, and saved data. This action cannot be undone.",
                         fontSize = 14.sp,
                         color = SkillCircleColors.Secondary
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
-                        store.showDeleteAccountConfirm = false
-                        store.deleteAccount()
-                    }) {
-                        Text("Delete permanently", color = SkillCircleColors.Accent, fontWeight = FontWeight.Bold)
+                    TextButton(
+                        enabled = !store.isDeletingAccount,
+                        onClick = {
+                            store.deleteAccount {
+                                store.showDeleteAccountConfirm = false
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = if (store.isDeletingAccount) "Deleting..." else "Delete permanently",
+                            color = SkillCircleColors.Accent,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { store.showDeleteAccountConfirm = false }) {
+                    TextButton(
+                        enabled = !store.isDeletingAccount,
+                        onClick = { store.showDeleteAccountConfirm = false }
+                    ) {
                         Text("Cancel", color = SkillCircleColors.Ink)
                     }
                 }

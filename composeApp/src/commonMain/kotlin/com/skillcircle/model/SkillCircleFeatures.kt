@@ -1245,3 +1245,39 @@ fun resolvePushTokenSyncPlan(
         tokenToDeleteForRotation = rotatedOldToken
     )
 }
+
+// ==================== EXTERNAL LEGAL LINKS & ACCOUNT DELETION (#55) ====================
+
+private val JSON_ERROR_FIELD_REGEX = Regex("\"error\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+
+/**
+ * Returns true only for well-formed http/https URLs without whitespace or control characters.
+ * Used before opening external privacy policy / terms links on iOS.
+ */
+fun isAllowedExternalWebUrl(raw: String): Boolean {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return false
+    if (clean.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) return false
+    return URL_REGEX.matches(clean)
+}
+
+/**
+ * Produces a user-facing error message when the delete-account Edge Function fails.
+ * Never claims success when the server-side auth user deletion did not complete.
+ */
+fun resolveAccountDeletionErrorMessage(httpStatus: Int, responseBody: String): String {
+    if (httpStatus == 404) {
+        return "Account deletion service is unavailable right now. Please contact support@skillcircle.app."
+    }
+    if (httpStatus == 401) {
+        return "Session expired. Please sign in again to delete your account."
+    }
+    val rawError = JSON_ERROR_FIELD_REGEX.find(responseBody)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.replace("\\\"", "\"")
+        ?.replace("\\\\", "\\")
+        ?.trim()
+        .orEmpty()
+    return rawError.ifEmpty { "Could not delete your account right now. Please try again." }
+}

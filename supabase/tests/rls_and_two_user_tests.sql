@@ -1494,4 +1494,159 @@ begin
     raise notice 'PASS: anon role restricted from private tables and authenticated RPCs while keeping public catalog readable';
 end $$;
 
+-- 23. Verify delete_my_account_data() removes all user-owned data including history_logs,
+-- chats, swaps, reviews, credits, reports, and enforces avatar DELETE RLS isolation (#55)
+reset role;
+set local "request.jwt.claims" = '';
+
+insert into auth.users (id, email) values
+    ('dddddddd-dddd-dddd-dddd-dddddddddddd', 'delete-me@example.com')
+on conflict (id) do nothing;
+
+insert into public.profiles (id, username, first_name, email) values
+    ('dddddddd-dddd-dddd-dddd-dddddddddddd', 'delete_me_user', 'DeleteMe', 'delete-me@example.com')
+on conflict (id) do nothing;
+
+insert into public.swap_requests (id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name, status) values
+    ('test_del_swap_1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'm_test', 'DeleteMe', 'Bob', 'PENDING')
+on conflict (id) do nothing;
+
+insert into public.chat_threads (id, user_id, peer_id, title, creator_name, peer_name) values
+    ('test_del_thr_1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'DeleteMe & Bob', 'DeleteMe', 'Bob')
+on conflict (id) do nothing;
+
+insert into public.chat_messages (id, thread_id, user_id, sender_id, recipient_id, sender_name, sender_is_me, body, timestamp_label) values
+    ('test_del_msg_1', 'test_del_thr_1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'DeleteMe', true, 'Hello before delete', '10:00')
+on conflict (id) do nothing;
+
+insert into public.scheduled_classes (id, user_id, partner_id, month_name, day_of_month, year, timing_label, partner_name, topic, status) values
+    ('test_del_cls_1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'May', 10, 2027, '5 pm', 'Bob', 'Guitar', 'scheduled')
+on conflict (id) do nothing;
+
+insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label) values
+    ('test_del_hist_1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'Session', 'Sub', 'Today', 'Scheduled')
+on conflict (id) do nothing;
+
+insert into public.credit_ledger (id, user_id, entry_type, amount, idempotency_key, title) values
+    ('test_del_led_1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'STARTER', 5, 'del_starter_1', 'Starter')
+on conflict (id) do nothing;
+
+insert into public.reviews (id, session_id, reviewer_id, reviewee_id, reviewer_name, stars, review_text) values
+    ('test_del_rev_1', 'test_del_cls_1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'DeleteMe', 5, 'Great!')
+on conflict (id) do nothing;
+
+insert into public.reports (id, reporter_id, reported_user_id, reported_name, reason) values
+    ('test_del_rep_1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Bob', 'Test report')
+on conflict (id) do nothing;
+
+insert into public.blocks (blocker_id, blocked_user_id) values
+    ('dddddddd-dddd-dddd-dddd-dddddddddddd', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')
+on conflict do nothing;
+
+insert into public.bookmarks (user_id, item_type, item_id) values
+    ('dddddddd-dddd-dddd-dddd-dddddddddddd', 'mentor', 'james_smith')
+on conflict do nothing;
+
+insert into public.device_tokens (user_id, token, platform) values
+    ('dddddddd-dddd-dddd-dddd-dddddddddddd', 'apns-delete-me-token', 'ios')
+on conflict do nothing;
+
+insert into public.notifications (id, recipient_id, type, title) values
+    ('test_del_notif_1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'info', 'Welcome')
+on conflict (id) do nothing;
+
+insert into public.user_availability (user_id, day_of_week, start_hour, end_hour, mode) values
+    ('dddddddd-dddd-dddd-dddd-dddddddddddd', 1, 17, 19, 'Online')
+on conflict do nothing;
+
+insert into public.workshop_registrations (workshop_id, user_id, status) values
+    ('test_ws_free', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'JOINED')
+on conflict do nothing;
+
+insert into public.workshop_attendees (workshop_id, user_id, status) values
+    ('test_ws_free', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'JOINED')
+on conflict do nothing;
+
+insert into storage.objects (bucket_id, name, metadata) values
+    ('avatars', 'dddddddd-dddd-dddd-dddd-dddddddddddd/avatar_1.jpg', '{"mimetype":"image/jpeg","size":"1234"}'::jsonb),
+    ('avatars', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/avatar_1.jpg', '{"mimetype":"image/jpeg","size":"1234"}'::jsonb);
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"dddddddd-dddd-dddd-dddd-dddddddddddd","role":"authenticated"}';
+do $$
+declare
+    v_deleted int;
+    v_remaining int;
+begin
+    -- RLS must prevent deleting another user's avatar
+    delete from storage.objects where bucket_id = 'avatars' and name = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/avatar_1.jpg';
+    get diagnostics v_deleted = row_count;
+    if v_deleted <> 0 then
+        raise exception 'FAIL: delete-me user deleted Bob avatar object';
+    end if;
+
+    -- User can delete own avatar via RLS policy
+    delete from storage.objects where bucket_id = 'avatars' and name = 'dddddddd-dddd-dddd-dddd-dddddddddddd/avatar_1.jpg';
+    get diagnostics v_deleted = row_count;
+    if v_deleted <> 1 then
+        raise exception 'FAIL: delete-me user could not delete own avatar object (deleted %)', v_deleted;
+    end if;
+
+    -- Execute account data deletion RPC
+    if not public.delete_my_account_data() then
+        raise exception 'FAIL: delete_my_account_data() returned false';
+    end if;
+
+    -- Caller can no longer see own deleted rows
+    select count(*) into v_remaining from public.profiles where id = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    if v_remaining <> 0 then raise exception 'FAIL: profile remained after delete_my_account_data'; end if;
+end $$;
+
+reset role;
+set local "request.jwt.claims" = '';
+do $$
+declare
+    v_uid uuid := 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    v_count int;
+begin
+    select count(*) into v_count from public.profiles where id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: profiles row remained (%)', v_count; end if;
+    select count(*) into v_count from public.swap_requests where user_id = v_uid or sender_id = v_uid or recipient_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: swap_requests row remained (%)', v_count; end if;
+    select count(*) into v_count from public.chat_threads where user_id = v_uid or peer_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: chat_threads row remained (%)', v_count; end if;
+    select count(*) into v_count from public.chat_messages where user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: chat_messages row remained (%)', v_count; end if;
+    select count(*) into v_count from public.scheduled_classes where user_id = v_uid or partner_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: scheduled_classes row remained (%)', v_count; end if;
+    select count(*) into v_count from public.history_logs where user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: history_logs row remained (%)', v_count; end if;
+    select count(*) into v_count from public.credit_ledger where user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: credit_ledger row remained (%)', v_count; end if;
+    select count(*) into v_count from public.reviews where reviewer_id = v_uid or reviewee_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: reviews row remained (%)', v_count; end if;
+    select count(*) into v_count from public.reports where reporter_id = v_uid or reported_user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: reports row remained (%)', v_count; end if;
+    select count(*) into v_count from public.blocks where blocker_id = v_uid or blocked_user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: blocks row remained (%)', v_count; end if;
+    select count(*) into v_count from public.bookmarks where user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: bookmarks row remained (%)', v_count; end if;
+    select count(*) into v_count from public.device_tokens where user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: device_tokens row remained (%)', v_count; end if;
+    select count(*) into v_count from public.notifications where recipient_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: notifications row remained (%)', v_count; end if;
+    select count(*) into v_count from public.user_availability where user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: user_availability row remained (%)', v_count; end if;
+    select count(*) into v_count from public.workshop_registrations where user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: workshop_registrations row remained (%)', v_count; end if;
+    select count(*) into v_count from public.workshop_attendees where user_id = v_uid;
+    if v_count <> 0 then raise exception 'FAIL: workshop_attendees row remained (%)', v_count; end if;
+    select count(*) into v_count from storage.objects where bucket_id = 'avatars' and name = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/avatar_1.jpg';
+    if v_count <> 1 then raise exception 'FAIL: Bob avatar object was unexpectedly affected'; end if;
+    select count(*) into v_count from public.profiles where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    if v_count <> 1 then raise exception 'FAIL: Bob profile was unexpectedly affected'; end if;
+
+    raise notice 'PASS: delete_my_account_data removes all user-owned public rows and avatar DELETE RLS isolates users';
+end $$;
+
 rollback;

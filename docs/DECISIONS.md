@@ -43,7 +43,7 @@ Configure these redirect URLs in **Supabase Dashboard -> Authentication -> URL C
 - **Android (FCM):** Add your project's `google-services.json` under `androidApp/`, apply the `com.google.gms.google-services` plugin, and forward tokens from `FirebaseMessagingService.onNewToken` to `AndroidPushTokenBridge.handleNewToken(token)`. Local class reminders use `AlarmManager` + `ClassReminderReceiver` out of the box.
 - **iOS (APNs):** Enable Push Notifications in Xcode with your Apple Developer team (`iosApp/iosApp/SkillCircle.entitlements`). `SkillCircleAppDelegate` handles permission, registration, token delivery to `AppleNotificationBridge`, and local class reminders.
 - **Server delivery:** Trigger FCM / APNs sends from a Supabase Edge Function reading `public.device_tokens` on `public.notifications` inserts.
-- **Account deletion:** Call `delete_my_account_data()` RPC to remove all `public.*` data; deploy a service-role Edge Function to also delete the `auth.users` record and avatar storage objects.
+- **Account deletion:** Deploy `supabase/functions/delete-account/index.ts` (`supabase functions deploy delete-account`). The Edge Function validates the caller's JWT, removes all avatar objects under `avatars/<uid>/`, calls `public.delete_my_account_data()` to delete all `public.*` data, and deletes the `auth.users` record via `auth.admin.deleteUser(uid)`.
 
 ## Data Sources & College Demo Notes (#36)
 When presenting SkillCircle, describe each displayed value according to its actual source:

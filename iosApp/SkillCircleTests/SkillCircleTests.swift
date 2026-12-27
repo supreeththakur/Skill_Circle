@@ -656,4 +656,18 @@ final class SkillCircleTests: XCTestCase {
             )
         }
     }
+
+    func testLegalPolicyUrlsMatchAppStoreListingAndAreValidHttps() throws {
+        let privacyRaw = AppLinks.shared.PRIVACY_POLICY_URL
+        let termsRaw = AppLinks.shared.TERMS_OF_SERVICE_URL
+        XCTAssertEqual(privacyRaw, "https://skillcircle.app/privacy")
+        XCTAssertEqual(termsRaw, "https://skillcircle.app/terms")
+
+        let privacyUrl = try XCTUnwrap(URL(string: privacyRaw))
+        let termsUrl = try XCTUnwrap(URL(string: termsRaw))
+        XCTAssertEqual(privacyUrl.scheme?.lowercased(), "https")
+        XCTAssertEqual(termsUrl.scheme?.lowercased(), "https")
+        XCTAssertFalse((privacyUrl.host ?? "").isEmpty)
+        XCTAssertFalse((termsUrl.host ?? "").isEmpty)
+    }
 }

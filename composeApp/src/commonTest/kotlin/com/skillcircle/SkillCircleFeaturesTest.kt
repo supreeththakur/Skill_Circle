@@ -57,6 +57,7 @@ import com.skillcircle.model.formatTimeRange12
 import com.skillcircle.model.formatNotificationTimestamp
 import com.skillcircle.model.hasMoreSearchPages
 import com.skillcircle.model.hasScheduleConflict
+import com.skillcircle.model.isAllowedExternalWebUrl
 import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.isFutureScheduledSlot
 import com.skillcircle.model.isUserScopedStorageKey
@@ -68,6 +69,7 @@ import com.skillcircle.model.parseIsoInstantToEpochMillis
 import com.skillcircle.model.validateAuthDeepLinkAccount
 import com.skillcircle.model.resetUserScopedCommunities
 import com.skillcircle.model.resetUserScopedWorkshops
+import com.skillcircle.model.resolveAccountDeletionErrorMessage
 import com.skillcircle.model.resolveBackDismissalTarget
 import com.skillcircle.model.resolveDisplayedRating
 import com.skillcircle.model.resolveNotificationSwapTab
@@ -1056,5 +1058,44 @@ class SkillCircleFeaturesTest {
             AppStorage.putString(PUSH_TOKEN_STORAGE_KEY, "")
             AppStorage.putString(PUSH_TOKEN_USER_STORAGE_KEY, "")
         }
+    }
+
+    @Test
+    fun legalLinksAreValidExternalHttpsUrls() {
+        assertEquals("https://skillcircle.app/privacy", AppLinks.PRIVACY_POLICY_URL)
+        assertEquals("https://skillcircle.app/terms", AppLinks.TERMS_OF_SERVICE_URL)
+        assertTrue(isAllowedExternalWebUrl(AppLinks.PRIVACY_POLICY_URL))
+        assertTrue(isAllowedExternalWebUrl(AppLinks.TERMS_OF_SERVICE_URL))
+        assertTrue(isAllowedExternalWebUrl("http://example.com/policy"))
+        assertFalse(isAllowedExternalWebUrl(""))
+        assertFalse(isAllowedExternalWebUrl("   "))
+        assertFalse(isAllowedExternalWebUrl("javascript:alert(1)"))
+        assertFalse(isAllowedExternalWebUrl("file:///etc/passwd"))
+        assertFalse(isAllowedExternalWebUrl("skillcircle://auth/callback"))
+        assertFalse(isAllowedExternalWebUrl("https://skillcircle.app/privacy policy"))
+        assertFalse(isAllowedExternalWebUrl("https://skillcircle.app/privacy\nfoo"))
+    }
+
+    @Test
+    fun accountDeletionErrorMessagesAreActionable() {
+        assertTrue(
+            resolveAccountDeletionErrorMessage(404, "{\"error\":\"Not found\"}")
+                .contains("unavailable", ignoreCase = true)
+        )
+        assertTrue(
+            resolveAccountDeletionErrorMessage(401, "")
+                .contains("sign in", ignoreCase = true)
+        )
+        assertEquals(
+            "Failed to remove avatar objects: permission denied",
+            resolveAccountDeletionErrorMessage(
+                500,
+                "{\"error\":\"Failed to remove avatar objects: permission denied\"}"
+            )
+        )
+        assertEquals(
+            "Could not delete your account right now. Please try again.",
+            resolveAccountDeletionErrorMessage(500, "unexpected non-json body")
+        )
     }
 }

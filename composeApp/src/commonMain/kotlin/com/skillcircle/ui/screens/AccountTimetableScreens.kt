@@ -2492,17 +2492,21 @@ fun SettingsScreen(
             GlassCard(
                 cornerRadius = 22.dp,
                 contentPadding = PaddingValues(18.dp),
-                onClick = { store.showDeleteAccountConfirm = true }
+                onClick = {
+                    if (!store.isDeletingAccount) {
+                        store.showDeleteAccountConfirm = true
+                    }
+                }
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Delete account",
+                        text = if (store.isDeletingAccount) "Deleting account..." else "Delete account",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = SkillCircleColors.Accent
                     )
                     Text(
-                        text = "Permanently remove your profile, swaps, chats, and saved data.",
+                        text = "Permanently remove your sign-in account, profile, uploaded photos, swaps, chats, and saved data.",
                         fontSize = 13.sp,
                         color = SkillCircleColors.Secondary
                     )

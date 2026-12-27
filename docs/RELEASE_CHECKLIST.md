@@ -118,6 +118,25 @@ Keep the App Store Connect **App Privacy** answers synchronized with `iosApp/ios
 Required Reason APIs declared in `NSPrivacyAccessedAPITypes`:
 - `NSPrivacyAccessedAPICategoryUserDefaults` — `CA92.1` (app-only preferences in `Platform.ios.kt` and one-time legacy session migration in `SkillCircleApp.swift`).
 
+### Privacy Policy, Terms & In-App Account Deletion (#55)
+1. **App Store Connect legal URLs:** Ensure the exact URLs declared in `AppLinks` (`composeApp/src/commonMain/kotlin/com/skillcircle/model/SkillCircleFeatures.kt`) are live over HTTPS and entered verbatim in App Store Connect:
+   - Privacy Policy URL: `https://skillcircle.app/privacy`
+   - Terms of Service URL: `https://skillcircle.app/terms`
+   In-app links are exposed on **Create Account** (sign-up screen), **Account** ("Privacy and safety"), and **Account settings** ("Privacy policy" and "Terms of service").
+2. **Deploy the account-deletion Edge Function:**
+   ```bash
+   supabase functions deploy delete-account
+   ```
+   Confirm `supabase/schema.sql` has been applied (includes the `"Users can delete own avatars"` DELETE policy on `storage.objects`, the `enforce_history_log_invariants` DELETE fix, and the expanded `public.delete_my_account_data()` RPC).
+   `supabase/functions/delete-account/index.ts` deletes uploaded avatar objects under `avatars/<uid>/`, calls `public.delete_my_account_data()`, and deletes the `auth.users` row via `auth.admin.deleteUser(uid)`.
+   The client fails closed if the Edge Function is unreachable or returns a non-2xx status — it never claims deletion succeeded while `auth.users` still exists.
+3. **End-to-end throwaway account verification (before submission):**
+   - [ ] Sign up with a throwaway email on iOS, complete onboarding, upload a profile avatar, and create a swap request, chat message, and scheduled class.
+   - [ ] Verify Privacy Policy and Terms of Service links open in Safari from both **Create Account** and **Account settings**.
+   - [ ] Tap **Account settings → Delete account**, confirm the dialog, and wait for `"Account permanently deleted."` and navigation back to Onboarding.
+   - [ ] In Supabase Dashboard, confirm the user is gone from **Authentication → Users**, `public.profiles`, `public.swap_requests`, `public.chat_threads`, `public.chat_messages`, `public.scheduled_classes`, `public.history_logs`, and **Storage → avatars** (`<uid>/`).
+   - [ ] Confirm attempting to sign back in with the deleted credentials fails.
+
 ## 5. Release APK Smoke Test Matrix
 
 Install the signed release APK cleanly (uninstall any debug build first, since signatures differ):

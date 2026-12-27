@@ -427,6 +427,7 @@ class SkillCircleStore {
     var contactVisibility by mutableStateOf(ContactVisibility.ACCEPTED_SWAPS)
     var showPasswordResetModal by mutableStateOf(false)
     var showDeleteAccountConfirm by mutableStateOf(false)
+    var isDeletingAccount by mutableStateOf(false)
     private val consumedAuthLinkFingerprints = mutableSetOf<String>()
 
     // Blocked users, reviews, posts, taxonomy, course progress (#60, #61, #63, #65, #67)
@@ -1023,6 +1024,7 @@ class SkillCircleStore {
         showPolicyDialog = false
         showPasswordResetModal = false
         showDeleteAccountConfirm = false
+        isDeletingAccount = false
         adminReports.clear()
         val resetCommunities = resetUserScopedCommunities(communities.toList())
         communities.clear()
@@ -5310,23 +5312,29 @@ class SkillCircleStore {
     }
 
     fun deleteAccount(onDone: (Boolean) -> Unit = {}) {
+        if (isDeletingAccount) return
         val uid = requireSignedInUser() ?: run {
             onDone(false)
             return
         }
+        isDeletingAccount = true
         backendScope.launch {
-            supabase.deleteMyAccountData()
+            supabase.deleteMyAccount()
                 .onSuccess {
                     clearUserSessionData(resetRememberedEmail = true, forceClearRememberedEmail = true)
                     supabase.clearAuthCache(clearRememberedEmail = true, clearLocalPreferences = true)
                     AppStorage.putString("cached_username_$uid", "")
+                    unauthenticatedSplashRoute = AppRoute.Onboarding
+                    pendingExpiredSessionNotice = false
+                    backendStatus = BackendStatus.DISCONNECTED
                     supabase.disconnectRealtime()
                     supabase.signOut()
                     replaceRoot(AppRoute.Onboarding)
-                    showToast("Account data deleted.")
+                    showToast("Account permanently deleted.")
                     onDone(true)
                 }
                 .onFailure {
+                    isDeletingAccount = false
                     reportBackendError("Delete account", it)
                     onDone(false)
                 }

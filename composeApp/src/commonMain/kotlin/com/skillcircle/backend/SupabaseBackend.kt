@@ -20,13 +20,20 @@ import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
 import com.skillcircle.model.requireValidAvatarUpload
+import com.skillcircle.model.resolveAccountDeletionErrorMessage
 import com.skillcircle.model.resolveHasAdminRole
 import com.skillcircle.platform.AppStorage
 import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.loadSecureToken
 import com.skillcircle.platform.removeSecureToken
 import com.skillcircle.platform.saveSecureToken
+import io.ktor.client.HttpClient
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.SessionManager
@@ -1913,6 +1920,44 @@ class SupabaseBackend {
     suspend fun deleteMyAccountData(): Result<Unit> = runCatching {
         val c = ensureClient()
         c.postgrest.rpc("delete_my_account_data")
+    }
+
+    /**
+     * Permanently deletes the caller's uploaded avatars, public schema data, and
+     * Supabase Auth user account via the `delete-account` Edge Function (#55).
+     * Fails closed if the service is unavailable so the app never claims deletion
+     * succeeded while the auth account still exists.
+     */
+    suspend fun deleteMyAccount(): Result<Unit> = runCatching {
+        val c = ensureClient()
+        val verifyResult = runCatching { c.auth.retrieveUserForCurrentSession(updateSession = true) }
+        if (verifyResult.isFailure) {
+            runCatching { c.auth.refreshCurrentSession() }
+        }
+        val accessToken = c.auth.currentSessionOrNull()?.accessToken
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Session expired. Please sign in again to delete your account.")
+        val endpoint = "${SupabaseConfig.url.trimEnd('/')}/functions/v1/delete-account"
+        val http = HttpClient()
+        val (statusCode, responseBody) = try {
+            val response = http.post(endpoint) {
+                header(HttpHeaders.Authorization, "Bearer $accessToken")
+                header("apikey", SupabaseConfig.anonKey)
+                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                setBody("{}")
+            }
+            response.status.value to runCatching { response.bodyAsText() }.getOrDefault("")
+        } finally {
+            http.close()
+        }
+        if (statusCode !in 200..299) {
+            throw IllegalStateException(
+                resolveAccountDeletionErrorMessage(
+                    httpStatus = statusCode,
+                    responseBody = responseBody
+                )
+            )
+        }
     }
 
     /**
