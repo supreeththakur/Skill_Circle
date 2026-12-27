@@ -2858,6 +2858,10 @@ fun ScheduleRecipientsScreen(
     store: SkillCircleStore,
     modifier: Modifier = Modifier
 ) {
+    val visibleThreads = remember(store.threads.toList(), store.blockedUserIds.toList(), store.currentUserId) {
+        store.visibleThreads
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         GlassTopBar(title = "Select partner", onBack = { store.navigateBack() })
 
@@ -2866,9 +2870,6 @@ fun ScheduleRecipientsScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val visibleThreads = remember(store.threads.toList(), store.blockedUserIds.toList(), store.currentUserId) {
-                store.visibleThreads
-            }
             items(visibleThreads, key = { it.id }) { thread ->
                 val isSelected = thread.id in store.selectedRecipientThreadIds
                 GlassCard(
