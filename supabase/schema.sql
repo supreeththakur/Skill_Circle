@@ -1526,18 +1526,70 @@ returns trigger
 language plpgsql
 set search_path = ''
 as $$
+declare
+    v_month int;
+    v_clean text;
+    v_parsed_date date;
+    v_needs_parse boolean := false;
 begin
     if tg_op = 'INSERT' then
         if new.partner_id is not null and new.partner_id = new.user_id then
             raise exception 'partner_id must differ from user_id';
         end if;
         if new.class_date is null then
-            new.class_date := public.parse_scheduled_class_date(new.year, new.month_name, new.day_of_month);
+            v_needs_parse := true;
         else
             new.year := extract(year from new.class_date)::int;
             new.day_of_month := extract(day from new.class_date)::int;
             new.month_name := to_char(new.class_date, 'FMMonth');
         end if;
+    else
+        if new.class_date is distinct from old.class_date and new.class_date is not null then
+            new.year := extract(year from new.class_date)::int;
+            new.day_of_month := extract(day from new.class_date)::int;
+            new.month_name := to_char(new.class_date, 'FMMonth');
+        elsif new.class_date is null
+           or new.year is distinct from old.year
+           or new.month_name is distinct from old.month_name
+           or new.day_of_month is distinct from old.day_of_month then
+            v_needs_parse := true;
+        end if;
+    end if;
+
+    if v_needs_parse then
+        -- Inline Gregorian parsing so invoker triggers work even though
+        -- public.parse_scheduled_class_date is revoked from anon/authenticated.
+        v_parsed_date := null;
+        if new.year is not null and new.year between 1900 and 2200
+           and new.day_of_month is not null and new.day_of_month between 1 and 31 then
+            v_clean := lower(btrim(coalesce(new.month_name, '')));
+            v_month := case left(v_clean, 3)
+                when 'jan' then 1
+                when 'feb' then 2
+                when 'mar' then 3
+                when 'apr' then 4
+                when 'may' then 5
+                when 'jun' then 6
+                when 'jul' then 7
+                when 'aug' then 8
+                when 'sep' then 9
+                when 'oct' then 10
+                when 'nov' then 11
+                when 'dec' then 12
+                else null
+            end;
+            if v_month is not null then
+                begin
+                    v_parsed_date := make_date(new.year, v_month, new.day_of_month);
+                exception when others then
+                    v_parsed_date := null;
+                end;
+            end if;
+        end if;
+        new.class_date := v_parsed_date;
+    end if;
+
+    if tg_op = 'INSERT' then
         if current_user in ('anon', 'authenticated') then
             if new.class_date is null then
                 raise exception 'Scheduled class date is required and must be valid';
@@ -1549,17 +1601,6 @@ begin
             new.completed_at := null;
         end if;
         return new;
-    end if;
-
-    if new.class_date is distinct from old.class_date and new.class_date is not null then
-        new.year := extract(year from new.class_date)::int;
-        new.day_of_month := extract(day from new.class_date)::int;
-        new.month_name := to_char(new.class_date, 'FMMonth');
-    elsif new.class_date is null
-       or new.year is distinct from old.year
-       or new.month_name is distinct from old.month_name
-       or new.day_of_month is distinct from old.day_of_month then
-        new.class_date := public.parse_scheduled_class_date(new.year, new.month_name, new.day_of_month);
     end if;
 
     if current_user in ('anon', 'authenticated') then

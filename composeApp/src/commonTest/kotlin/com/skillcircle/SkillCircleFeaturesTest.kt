@@ -106,8 +106,8 @@ class SkillCircleFeaturesTest {
     @Test
     fun sqlLikeEscapingNeutralizesWildcards() {
         assertEquals("100\\%\\_test\\\\path", escapeSqlLikePattern("100%_test\\path"))
-        assertEquals("\\\\%", escapeSqlLikePattern("\\%"))
-        assertEquals("\\\\_", escapeSqlLikePattern("\\_"))
+        assertEquals("\\\\\\%", escapeSqlLikePattern("\\%"))
+        assertEquals("\\\\\\_", escapeSqlLikePattern("\\_"))
         assertEquals("guitar", escapeSqlLikePattern("guitar"))
         val (lim, off) = normalizeSearchPage(500, -10)
         assertEquals(50, lim)

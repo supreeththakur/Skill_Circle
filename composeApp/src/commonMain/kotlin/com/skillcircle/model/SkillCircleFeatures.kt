@@ -172,13 +172,10 @@ fun dobBounds(today: CalendarDate): Pair<CalendarDate, CalendarDate> {
 fun validateDobAgeRange(date: CalendarDate, today: CalendarDate): String? {
     if (!date.isValid()) return "Please choose a valid date of birth."
     if (date > today) return "Date of birth cannot be in the future."
-    var age = today.year - date.year
-    if (today.month < date.month || (today.month == date.month && today.dayOfMonth < date.dayOfMonth)) {
-        age -= 1
-    }
+    val (minDob, maxDob) = dobBounds(today)
     return when {
-        age < MIN_USER_AGE_YEARS -> "You must be at least $MIN_USER_AGE_YEARS years old to use SkillCircle."
-        age > MAX_USER_AGE_YEARS -> "Please enter a valid date of birth."
+        date > maxDob -> "You must be at least $MIN_USER_AGE_YEARS years old to use SkillCircle."
+        date < minDob -> "Please enter a valid date of birth."
         else -> null
     }
 }
@@ -899,7 +896,10 @@ fun classifyAuthDeepLinkError(errorCode: String?, errorDescription: String? = nu
             "reused" in desc ||
             "flow state not found" in desc ||
             "code verifier" in desc ||
-            "invalid grant" in desc ->
+            "code_verifier" in desc ||
+            "flow_state_not_found" in desc ||
+            "invalid grant" in desc ||
+            "invalid_grant" in desc ->
             AuthDeepLinkErrorKind.REUSED
         "expired" in desc || "jwt expired" in desc ->
             AuthDeepLinkErrorKind.EXPIRED
