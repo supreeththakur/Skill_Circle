@@ -105,8 +105,8 @@ final class SkillCircleTests: XCTestCase {
             bridge.onAdminTabSelected = prevAdminHandler
         }
 
-        var userTabs: [Int32] = []
-        var adminTabs: [Int32] = []
+        var userTabs: [Int] = []
+        var adminTabs: [Int] = []
         bridge.bindTabCallbacks(
             onSelectUserTab: { idx in
                 userTabs.append(idx.intValue)
