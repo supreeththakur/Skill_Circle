@@ -199,12 +199,21 @@ data class ArticleRow(
     val excerpt: String,
     @SerialName("full_body") val fullBody: String,
     @SerialName("author_name") val authorName: String? = null,
-    @SerialName("is_featured") val isFeatured: Boolean = false
+    @SerialName("cover_key") val coverKey: String = "article_books",
+    @SerialName("is_featured") val isFeatured: Boolean = false,
+    @SerialName("is_published") val isPublished: Boolean = true
 )
 
 @Serializable
 data class CourseProgressRow(
     @SerialName("user_id") val userId: String,
     @SerialName("course_id") val courseId: String,
+    val enrolled: Boolean = true,
     @SerialName("completed_lessons") val completedLessons: List<Int> = emptyList()
+)
+
+@Serializable
+data class CourseEnrollmentCountRow(
+    @SerialName("course_id") val courseId: String,
+    @SerialName("enrolled_count") val enrolledCount: Int = 0
 )

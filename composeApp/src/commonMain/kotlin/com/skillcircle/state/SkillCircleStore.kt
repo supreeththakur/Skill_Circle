@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import com.skillcircle.backend.ArticleRow
 import com.skillcircle.backend.BackendStatus
 import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
@@ -84,6 +85,14 @@ import com.skillcircle.model.validateCommunityCommentBody
 import com.skillcircle.model.validateCommunityPostBody
 import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.Course
+import com.skillcircle.model.CourseProgressSummary
+import com.skillcircle.model.computeCourseProgress
+import com.skillcircle.model.normalizeCompletedLessonIndices
+import com.skillcircle.model.parseLessonsText
+import com.skillcircle.model.resolveOfflineArticlesFallback
+import com.skillcircle.model.slugifyContentId
+import com.skillcircle.model.validateArticleDraft
+import com.skillcircle.model.validateCourseDraft
 import com.skillcircle.model.CreditEntryType
 import com.skillcircle.model.CreditLedgerEntry
 import com.skillcircle.model.ExploreArticle
@@ -447,7 +456,10 @@ class SkillCircleStore {
     var isLoadingMoreDirectory by mutableStateOf(false)
         private set
     val courses = mutableStateListOf<Course>()
-    val articles: List<ExploreArticle> = SeedData.articles
+    val articles = mutableStateListOf<ExploreArticle>()
+    val enrolledCourseIds = mutableStateListOf<String>()
+    val courseEnrollmentCounts = mutableMapOf<String, Int>()
+    var isSavingContentItem by mutableStateOf(false)
 
     val communities = mutableStateListOf<CommunityGroup>()
     val swaps = mutableStateListOf<SwapEntry>()
@@ -1212,6 +1224,9 @@ class SkillCircleStore {
         communityMembersById.clear()
         communityPreviewsById.clear()
         completedCourseLessons.clear()
+        enrolledCourseIds.clear()
+        courseEnrollmentCounts.clear()
+        isSavingContentItem = false
         myUserSkills.clear()
         hasLoadedUserSkills = false
         hasLoadedProfileSnapshot = false
@@ -2103,11 +2118,34 @@ class SkillCircleStore {
         instructor = c.instructor,
         studentsLabel = c.studentsLabel,
         durationLabel = c.durationLabel,
-        thumbnail = drawableForKey(c.thumbnailKey),
+        thumbnail = contentDrawableForKey(c.thumbnailKey, fallback = Res.drawable.course_ux_designer),
         category = c.category,
         summary = sanitizePublicCopy(c.summary),
-        lessons = c.lessons.map { sanitizePublicCopy(it) }
+        lessons = c.lessons.map { sanitizePublicCopy(it) },
+        isPublished = c.isPublished,
+        enrolledCount = courseEnrollmentCounts[c.id] ?: 0,
+        thumbnailKey = c.thumbnailKey.ifBlank { "course_ux_designer" }
     )
+
+    private fun mapArticleRow(a: ArticleRow): ExploreArticle = ExploreArticle(
+        id = a.id,
+        title = sanitizePublicCopy(a.title),
+        excerpt = sanitizePublicCopy(a.excerpt),
+        fullBody = sanitizePublicCopy(a.fullBody),
+        authorName = a.authorName?.takeIf { it.isNotBlank() },
+        authorAvatar = null,
+        coverImage = contentDrawableForKey(a.coverKey, fallback = Res.drawable.article_books),
+        isFeatured = a.isFeatured,
+        coverKey = a.coverKey,
+        isPublished = a.isPublished
+    )
+
+    private fun contentDrawableForKey(key: String, fallback: DrawableResource): DrawableResource = when (key) {
+        "course_ux_designer" -> Res.drawable.course_ux_designer
+        "article_books" -> Res.drawable.article_books
+        "article_internships" -> Res.drawable.article_internships
+        else -> fallback
+    }
 
     private fun mapCommunityRow(g: CommunityRow, joinedIds: Set<String>): CommunityGroup = CommunityGroup(
         id = g.id,
@@ -2129,14 +2167,17 @@ class SkillCircleStore {
         val cached = supabase.loadCachedPublicCatalog() ?: return
         val cachedMentors = deduplicateCatalogItems(cached.mentors.map(::mapMentorRow)) { it.id }
         val cachedCourses = deduplicateCatalogItems(cached.courses.map(::mapCourseRow)) { it.id }
+        val cachedArticles = deduplicateCatalogItems(cached.articles.map(::mapArticleRow)) { it.id }
         val cachedCommunities = deduplicateCatalogItems(
             cached.communities.map { mapCommunityRow(it, emptySet()) }
         ) { it.id }
-        if (cachedMentors.isNotEmpty() || cachedCourses.isNotEmpty() || cachedCommunities.isNotEmpty()) {
+        if (cachedMentors.isNotEmpty() || cachedCourses.isNotEmpty() || cachedCommunities.isNotEmpty() || cachedArticles.isNotEmpty()) {
             mentors.clear()
             mentors.addAll(cachedMentors)
             courses.clear()
             courses.addAll(cachedCourses)
+            articles.clear()
+            articles.addAll(cachedArticles)
             communities.clear()
             communities.addAll(cachedCommunities)
             catalogSource = CatalogSource.CACHED
@@ -2186,10 +2227,20 @@ class SkillCircleStore {
             seedCommunities = seedCommunities
         )
 
+        val cachedArticles = deduplicateCatalogItems(
+            cached?.articles.orEmpty().map(::mapArticleRow)
+        ) { it.id }
+        val (resolvedArticles, _) = resolveOfflineArticlesFallback(
+            cachedArticles = cachedArticles,
+            seedArticles = deduplicateCatalogItems(SeedData.articles) { it.id }
+        )
+
         mentors.clear()
         mentors.addAll(resolved.mentors)
         courses.clear()
         courses.addAll(resolved.courses)
+        articles.clear()
+        articles.addAll(resolvedArticles)
         communities.clear()
         communities.addAll(resolved.communities)
         catalogSource = resolved.source
@@ -2236,9 +2287,17 @@ class SkillCircleStore {
             )
         }
 
+        courseEnrollmentCounts.clear()
+        courseEnrollmentCounts.putAll(snapshot.courseEnrollmentCounts)
+
         courses.clear()
         courses.addAll(
             deduplicateCatalogItems(snapshot.courses.map(::mapCourseRow)) { it.id }
+        )
+
+        articles.clear()
+        articles.addAll(
+            deduplicateCatalogItems(snapshot.articles.map(::mapArticleRow)) { it.id }
         )
 
         val joinedCommunityIds = if (hasAuthenticatedUser) snapshot.joinedCommunityIds else emptySet()
@@ -2283,6 +2342,8 @@ class SkillCircleStore {
             communityPreviewRevision += 1
             isLoadingCommunityDetail = false
             completedCourseLessons.clear()
+            enrolledCourseIds.clear()
+            courseProgressRevision += 1
             myUserSkills.clear()
             hasLoadedUserSkills = false
             hasLoadedProfileSnapshot = false
@@ -2408,6 +2469,16 @@ class SkillCircleStore {
             hasLoadedUserSkills = true
             userSkillsRevision += 1
         }
+
+        completedCourseLessons.clear()
+        enrolledCourseIds.clear()
+        snapshot.courseProgressRows.forEach { row ->
+            completedCourseLessons[row.courseId] = row.completedLessons.toSet()
+            if (row.enrolled) {
+                enrolledCourseIds.add(row.courseId)
+            }
+        }
+        courseProgressRevision += 1
 
         applySwapRows(
             uid = currentUserId ?: remoteProfile?.id.orEmpty(),
@@ -6227,10 +6298,25 @@ class SkillCircleStore {
         refreshBlockedUsers(uid)
         refreshWorkshops(uid)
         backendScope.launch {
-            val progress = supabase.fetchCourseProgress(uid)
+            val rows = supabase.fetchCourseProgressRows(uid)
+            val counts = supabase.fetchCourseEnrollmentCounts()
             if (currentUserId == uid) {
                 completedCourseLessons.clear()
-                completedCourseLessons.putAll(progress)
+                enrolledCourseIds.clear()
+                rows.forEach { row ->
+                    completedCourseLessons[row.courseId] = row.completedLessons.toSet()
+                    if (row.enrolled) {
+                        enrolledCourseIds.add(row.courseId)
+                    }
+                }
+                if (counts.isNotEmpty()) {
+                    courseEnrollmentCounts.clear()
+                    courseEnrollmentCounts.putAll(counts)
+                    for (i in courses.indices) {
+                        val c = courses[i]
+                        courses[i] = c.copy(enrolledCount = counts[c.id] ?: 0)
+                    }
+                }
                 courseProgressRevision += 1
             }
         }
@@ -7094,14 +7180,332 @@ class SkillCircleStore {
         }
     }
 
-    fun toggleCourseLessonComplete(courseId: String, lessonIndex: Int) {
-        val current = completedCourseLessons[courseId]?.toMutableSet() ?: mutableSetOf()
-        if (lessonIndex in current) current.remove(lessonIndex) else current.add(lessonIndex)
-        completedCourseLessons[courseId] = current
+    fun isCourseEnrolled(courseId: String): Boolean = courseId in enrolledCourseIds
+
+    fun courseProgressFor(course: Course): CourseProgressSummary = computeCourseProgress(
+        totalLessons = course.lessons.size,
+        completedLessons = completedCourseLessons[course.id].orEmpty(),
+        enrolled = course.id in enrolledCourseIds
+    )
+
+    private fun updateCourseEnrollmentCountLocal(courseId: String, delta: Int) {
+        val next = ((courseEnrollmentCounts[courseId] ?: 0) + delta).coerceAtLeast(0)
+        courseEnrollmentCounts[courseId] = next
+        val idx = courses.indexOfFirst { it.id == courseId }
+        if (idx >= 0) {
+            courses[idx] = courses[idx].copy(enrolledCount = next)
+        }
+        val active = selectedCourseModal
+        if (active != null && active.id == courseId) {
+            selectedCourseModal = active.copy(enrolledCount = next)
+        }
+    }
+
+    fun toggleCourseEnrollment(courseId: String) {
+        val uid = currentUserId
+        if (uid == null) {
+            showToast("Sign in to enroll and track your progress.")
+            return
+        }
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to update enrollment.")
+            return
+        }
+        val wasEnrolled = courseId in enrolledCourseIds
+        val targetEnrolled = !wasEnrolled
+        val currentLessons = completedCourseLessons[courseId].orEmpty()
+        if (targetEnrolled) {
+            if (courseId !in enrolledCourseIds) enrolledCourseIds.add(courseId)
+            updateCourseEnrollmentCountLocal(courseId, +1)
+        } else {
+            enrolledCourseIds.remove(courseId)
+            updateCourseEnrollmentCountLocal(courseId, -1)
+        }
         courseProgressRevision += 1
-        val uid = currentUserId ?: return
         backendScope.launch {
-            supabase.saveCourseProgress(uid, courseId, current)
+            supabase.saveCourseProgress(uid, courseId, currentLessons, enrolled = targetEnrolled)
+                .onSuccess {
+                    showToast(if (targetEnrolled) "Enrolled in course." else "Unenrolled. Your completed lessons are saved.")
+                }
+                .onFailure { err ->
+                    if (wasEnrolled) {
+                        if (courseId !in enrolledCourseIds) enrolledCourseIds.add(courseId)
+                        updateCourseEnrollmentCountLocal(courseId, +1)
+                    } else {
+                        enrolledCourseIds.remove(courseId)
+                        updateCourseEnrollmentCountLocal(courseId, -1)
+                    }
+                    courseProgressRevision += 1
+                    reportBackendError("Update enrollment", err)
+                }
+        }
+    }
+
+    fun toggleCourseLessonComplete(courseId: String, lessonIndex: Int) {
+        val uid = currentUserId
+        if (uid == null) {
+            showToast("Sign in to track lesson progress.")
+            return
+        }
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to save progress.")
+            return
+        }
+        val course = courses.firstOrNull { it.id == courseId } ?: selectedCourseModal?.takeIf { it.id == courseId }
+        val totalLessons = course?.lessons?.size ?: (lessonIndex + 1)
+        if (lessonIndex !in 0 until totalLessons) return
+        val prevLessons = completedCourseLessons[courseId].orEmpty()
+        val wasEnrolled = courseId in enrolledCourseIds
+        val nextSet = prevLessons.toMutableSet()
+        val markingDone = lessonIndex !in nextSet
+        if (markingDone) nextSet.add(lessonIndex) else nextSet.remove(lessonIndex)
+        val cleanNext = normalizeCompletedLessonIndices(nextSet, totalLessons).toSet()
+
+        completedCourseLessons[courseId] = cleanNext
+        if (markingDone && !wasEnrolled) {
+            enrolledCourseIds.add(courseId)
+            updateCourseEnrollmentCountLocal(courseId, +1)
+        }
+        courseProgressRevision += 1
+        backendScope.launch {
+            supabase.saveCourseProgress(uid, courseId, cleanNext, enrolled = true)
+                .onSuccess {
+                    if (course != null && cleanNext.size == totalLessons) {
+                        showToast("Course completed! Great work.")
+                    }
+                }
+                .onFailure { err ->
+                    completedCourseLessons[courseId] = prevLessons
+                    if (markingDone && !wasEnrolled) {
+                        enrolledCourseIds.remove(courseId)
+                        updateCourseEnrollmentCountLocal(courseId, -1)
+                    }
+                    courseProgressRevision += 1
+                    reportBackendError("Save lesson progress", err)
+                }
+        }
+    }
+
+    private fun refreshPublicCatalogCacheFromStore() {
+        supabase.cachePublicCatalog(
+            mentors = mentors.map { m ->
+                MentorRow(
+                    id = m.id,
+                    name = m.name,
+                    role = m.role,
+                    rating = m.rating,
+                    experienceYears = m.experienceYears,
+                    likesLabel = m.likesLabel,
+                    swapsLabel = m.swapsLabel,
+                    reviewsCount = m.reviewsCount,
+                    avatarKey = keyForDrawable(m.avatar),
+                    linkedinUrl = m.linkedInUrl,
+                    description = m.description,
+                    achievements = m.achievements,
+                    categoryTags = m.categoryTags,
+                    username = m.username
+                )
+            },
+            courses = courses.filter { it.isPublished }.map { c ->
+                CourseRow(
+                    id = c.id,
+                    title = c.title,
+                    instructor = c.instructor,
+                    studentsLabel = c.studentsLabel,
+                    durationLabel = c.durationLabel,
+                    thumbnailKey = c.thumbnailKey.ifBlank { courseThumbnailKeyForDrawable(c.thumbnail) },
+                    category = c.category,
+                    summary = c.summary,
+                    lessons = c.lessons,
+                    isPublished = c.isPublished
+                )
+            },
+            communities = communities.map { g ->
+                CommunityRow(
+                    id = g.id,
+                    name = g.name,
+                    category = g.category,
+                    description = g.description,
+                    memberCountLabel = g.memberCountLabel,
+                    badgeCountLabel = g.badgeCountLabel,
+                    createdBy = g.createdBy
+                )
+            },
+            articles = articles.filter { it.isPublished }.map { a ->
+                ArticleRow(
+                    id = a.id,
+                    title = a.title,
+                    excerpt = a.excerpt,
+                    fullBody = a.fullBody,
+                    authorName = a.authorName,
+                    coverKey = a.coverKey,
+                    isFeatured = a.isFeatured,
+                    isPublished = a.isPublished
+                )
+            }
+        )
+    }
+
+    private fun courseThumbnailKeyForDrawable(res: DrawableResource): String = when (res) {
+        Res.drawable.article_books -> "article_books"
+        Res.drawable.article_internships -> "article_internships"
+        else -> "course_ux_designer"
+    }
+
+    fun saveAdminCourse(
+        existingId: String?,
+        title: String,
+        instructor: String,
+        category: String,
+        durationLabel: String,
+        thumbnailKey: String,
+        summary: String,
+        lessonsText: String,
+        isPublished: Boolean,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        if (!isAdmin) {
+            showToast("Admin access is restricted.")
+            onDone(false)
+            return
+        }
+        val lessons = parseLessonsText(lessonsText)
+        validateCourseDraft(title, instructor, category, durationLabel, summary, lessons)?.let { err ->
+            showToast(err)
+            onDone(false)
+            return
+        }
+        val id = existingId?.trim()?.takeIf { it.isNotEmpty() } ?: slugifyContentId(title, "course")
+        val row = CourseRow(
+            id = id,
+            title = title.trim(),
+            instructor = instructor.trim(),
+            studentsLabel = "",
+            durationLabel = durationLabel.trim(),
+            thumbnailKey = thumbnailKey.trim().ifBlank { "course_ux_designer" },
+            category = category.trim(),
+            summary = summary.trim(),
+            lessons = lessons,
+            isPublished = isPublished
+        )
+        isSavingContentItem = true
+        backendScope.launch {
+            supabase.upsertCourse(row)
+                .onSuccess { saved ->
+                    val mapped = mapCourseRow(saved)
+                    val idx = courses.indexOfFirst { it.id == saved.id }
+                    if (idx >= 0) courses[idx] = mapped else courses.add(0, mapped)
+                    refreshPublicCatalogCacheFromStore()
+                    showToast(if (existingId == null) "Course created." else "Course updated.")
+                    onDone(true)
+                }
+                .onFailure { err ->
+                    reportBackendError("Save course", err)
+                    onDone(false)
+                }
+            isSavingContentItem = false
+        }
+    }
+
+    fun deleteAdminCourse(courseId: String, onDone: (Boolean) -> Unit = {}) {
+        if (!isAdmin) {
+            showToast("Admin access is restricted.")
+            onDone(false)
+            return
+        }
+        isSavingContentItem = true
+        backendScope.launch {
+            supabase.deleteCourse(courseId)
+                .onSuccess {
+                    courses.removeAll { it.id == courseId }
+                    enrolledCourseIds.remove(courseId)
+                    completedCourseLessons.remove(courseId)
+                    if (selectedCourseModal?.id == courseId) selectedCourseModal = null
+                    courseProgressRevision += 1
+                    refreshPublicCatalogCacheFromStore()
+                    showToast("Course deleted.")
+                    onDone(true)
+                }
+                .onFailure { err ->
+                    reportBackendError("Delete course", err)
+                    onDone(false)
+                }
+            isSavingContentItem = false
+        }
+    }
+
+    fun saveAdminArticle(
+        existingId: String?,
+        title: String,
+        authorName: String,
+        excerpt: String,
+        fullBody: String,
+        coverKey: String,
+        isFeatured: Boolean,
+        isPublished: Boolean,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        if (!isAdmin) {
+            showToast("Admin access is restricted.")
+            onDone(false)
+            return
+        }
+        validateArticleDraft(title, excerpt, fullBody)?.let { err ->
+            showToast(err)
+            onDone(false)
+            return
+        }
+        val id = existingId?.trim()?.takeIf { it.isNotEmpty() } ?: slugifyContentId(title, "article")
+        val row = ArticleRow(
+            id = id,
+            title = title.trim(),
+            excerpt = excerpt.trim(),
+            fullBody = fullBody.trim(),
+            authorName = authorName.trim().takeIf { it.isNotEmpty() },
+            coverKey = coverKey.trim().ifBlank { "article_books" },
+            isFeatured = isFeatured,
+            isPublished = isPublished
+        )
+        isSavingContentItem = true
+        backendScope.launch {
+            supabase.upsertArticle(row)
+                .onSuccess { saved ->
+                    val mapped = mapArticleRow(saved)
+                    val idx = articles.indexOfFirst { it.id == saved.id }
+                    if (idx >= 0) articles[idx] = mapped else articles.add(0, mapped)
+                    refreshPublicCatalogCacheFromStore()
+                    showToast(if (existingId == null) "Article created." else "Article updated.")
+                    onDone(true)
+                }
+                .onFailure { err ->
+                    reportBackendError("Save article", err)
+                    onDone(false)
+                }
+            isSavingContentItem = false
+        }
+    }
+
+    fun deleteAdminArticle(articleId: String, onDone: (Boolean) -> Unit = {}) {
+        if (!isAdmin) {
+            showToast("Admin access is restricted.")
+            onDone(false)
+            return
+        }
+        isSavingContentItem = true
+        backendScope.launch {
+            supabase.deleteArticle(articleId)
+                .onSuccess {
+                    articles.removeAll { it.id == articleId }
+                    if (selectedArticleModal?.id == articleId) selectedArticleModal = null
+                    refreshPublicCatalogCacheFromStore()
+                    showToast("Article deleted.")
+                    onDone(true)
+                }
+                .onFailure { err ->
+                    reportBackendError("Delete article", err)
+                    onDone(false)
+                }
+            isSavingContentItem = false
         }
     }
 

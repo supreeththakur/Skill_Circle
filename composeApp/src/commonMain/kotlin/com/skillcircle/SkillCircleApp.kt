@@ -445,10 +445,19 @@ fun SkillCircleApp() {
         // Global Modals
         val courseModal = store.selectedCourseModal
         if (courseModal != null) {
+            // Read revision so progress bar & checkboxes recompose immediately on changes.
+            @Suppress("UNUSED_VARIABLE")
+            val progressRev = store.courseProgressRevision
+            val liveCourse = store.courses.firstOrNull { it.id == courseModal.id } ?: courseModal
             CourseDetailDialog(
-                course = courseModal,
-                isBookmarked = store.isCourseBookmarked(courseModal.id),
-                onBookmark = { store.toggleCourseBookmark(courseModal.id) },
+                course = liveCourse,
+                progress = store.courseProgressFor(liveCourse),
+                isBookmarked = store.isCourseBookmarked(liveCourse.id),
+                isSignedIn = store.currentUserId != null,
+                isReadOnlyOffline = store.isCatalogReadOnly,
+                onBookmark = { store.toggleCourseBookmark(liveCourse.id) },
+                onToggleEnroll = { store.toggleCourseEnrollment(liveCourse.id) },
+                onToggleLesson = { idx -> store.toggleCourseLessonComplete(liveCourse.id, idx) },
                 onDismiss = { store.selectedCourseModal = null }
             )
         }

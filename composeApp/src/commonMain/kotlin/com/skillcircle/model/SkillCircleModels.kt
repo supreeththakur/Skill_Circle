@@ -256,7 +256,10 @@ data class Course(
     val thumbnail: DrawableResource,
     val category: String,
     val summary: String,
-    val lessons: List<String>
+    val lessons: List<String>,
+    val isPublished: Boolean = true,
+    val enrolledCount: Int = 0,
+    val thumbnailKey: String = "course_ux_designer"
 )
 
 data class ExploreArticle(
@@ -267,7 +270,9 @@ data class ExploreArticle(
     val authorName: String?,
     val authorAvatar: DrawableResource?,
     val coverImage: DrawableResource,
-    val isFeatured: Boolean
+    val isFeatured: Boolean,
+    val coverKey: String = "article_books",
+    val isPublished: Boolean = true
 )
 
 data class CommunityGroup(

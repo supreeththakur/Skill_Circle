@@ -102,6 +102,9 @@ data class RemoteSnapshot(
     val profile: ProfileRow? = null,
     val mentors: List<MentorRow> = emptyList(),
     val courses: List<CourseRow> = emptyList(),
+    val articles: List<ArticleRow> = emptyList(),
+    val courseEnrollmentCounts: Map<String, Int> = emptyMap(),
+    val courseProgressRows: List<CourseProgressRow> = emptyList(),
     val communities: List<CommunityRow> = emptyList(),
     val joinedCommunityIds: Set<String> = emptySet(),
     val swaps: List<SwapRequestRow> = emptyList(),
@@ -290,16 +293,19 @@ class SupabaseBackend {
         mentors: List<MentorRow>,
         courses: List<CourseRow>,
         communities: List<CommunityRow>,
+        articles: List<ArticleRow> = emptyList(),
         cachedAtEpochMs: Long = currentEpochMillis()
     ) {
         val cleanMentors = deduplicateCatalogItems(mentors) { it.id }
         val cleanCourses = deduplicateCatalogItems(courses) { it.id }
         val cleanCommunities = deduplicateCatalogItems(communities) { it.id }
-        if (cleanMentors.isEmpty() && cleanCourses.isEmpty() && cleanCommunities.isEmpty()) return
+        val cleanArticles = deduplicateCatalogItems(articles.filter { it.isPublished }) { it.id }
+        if (cleanMentors.isEmpty() && cleanCourses.isEmpty() && cleanCommunities.isEmpty() && cleanArticles.isEmpty()) return
         val payload = CachedPublicCatalog(
             mentors = cleanMentors,
             courses = cleanCourses,
             communities = cleanCommunities,
+            articles = cleanArticles,
             cachedAtEpochMs = cachedAtEpochMs
         )
         runCatching {
@@ -319,13 +325,15 @@ class SupabaseBackend {
         val cleanMentors = deduplicateCatalogItems(decoded.mentors) { it.id }
         val cleanCourses = deduplicateCatalogItems(decoded.courses) { it.id }
         val cleanCommunities = deduplicateCatalogItems(decoded.communities) { it.id }
-        if (cleanMentors.isEmpty() && cleanCourses.isEmpty() && cleanCommunities.isEmpty()) {
+        val cleanArticles = deduplicateCatalogItems(decoded.articles) { it.id }
+        if (cleanMentors.isEmpty() && cleanCourses.isEmpty() && cleanCommunities.isEmpty() && cleanArticles.isEmpty()) {
             return null
         }
         return decoded.copy(
             mentors = cleanMentors,
             courses = cleanCourses,
-            communities = cleanCommunities
+            communities = cleanCommunities,
+            articles = cleanArticles
         )
     }
 
@@ -552,6 +560,10 @@ class SupabaseBackend {
         val courses = deduplicateCatalogItems(
             c.postgrest["courses"].select().decodeList<CourseRow>()
         ) { it.id }
+        val articles = deduplicateCatalogItems(
+            runCatching { fetchArticles() }.getOrDefault(emptyList())
+        ) { it.id }
+        val courseEnrollmentCounts = runCatching { fetchCourseEnrollmentCounts() }.getOrDefault(emptyMap())
         val communities = deduplicateCatalogItems(
             c.postgrest["communities"].select().decodeList<CommunityRow>()
         ) { it.id }
@@ -569,6 +581,8 @@ class SupabaseBackend {
             RemoteSnapshot(
                 mentors = mentors,
                 courses = courses,
+                articles = articles,
+                courseEnrollmentCounts = courseEnrollmentCounts,
                 communities = communities,
                 workshops = workshops,
                 members = members,
@@ -601,6 +615,7 @@ class SupabaseBackend {
             val joinedWorkshops = runCatching { fetchJoinedWorkshopIds(userId) }.getOrDefault(emptySet())
             val waitlistedWorkshops = runCatching { fetchWaitlistedWorkshopIds(userId) }.getOrDefault(emptySet())
             val availability = runCatching { fetchAvailability(userId) }.getOrDefault(emptyList())
+            val courseProgressRows = runCatching { fetchCourseProgressRows(userId) }.getOrDefault(emptyList())
             val userSkillsResult = fetchUserSkillsResult(userId)
             val userSkills = userSkillsResult.getOrDefault(emptyList())
             val userSkillsLoaded = userSkillsResult.isSuccess
@@ -610,6 +625,9 @@ class SupabaseBackend {
                 profile = profile,
                 mentors = mentors,
                 courses = courses,
+                articles = articles,
+                courseEnrollmentCounts = courseEnrollmentCounts,
+                courseProgressRows = courseProgressRows,
                 communities = communities,
                 joinedCommunityIds = memberships.map { it.communityId }.toSet(),
                 swaps = swaps,
@@ -635,8 +653,9 @@ class SupabaseBackend {
         }
         cachePublicCatalog(
             mentors = snapshot.mentors,
-            courses = snapshot.courses,
-            communities = snapshot.communities
+            courses = snapshot.courses.filter { it.isPublished },
+            communities = snapshot.communities,
+            articles = snapshot.articles.filter { it.isPublished }
         )
         snapshot
     }
@@ -2171,7 +2190,14 @@ class SupabaseBackend {
         )
     }
 
-    // ==================== ARTICLES & COURSE PROGRESS (#67) ====================
+    // ==================== ARTICLES, COURSES & PROGRESS (#67) ====================
+
+    suspend fun fetchCourses(): List<CourseRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest["courses"].select().decodeList<CourseRow>()
+        }.getOrDefault(emptyList())
+    }
 
     suspend fun fetchArticles(): List<ArticleRow> {
         val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
@@ -2180,25 +2206,98 @@ class SupabaseBackend {
         }.getOrDefault(emptyList())
     }
 
-    suspend fun fetchCourseProgress(userId: String): Map<String, Set<Int>> {
+    suspend fun fetchCourseEnrollmentCounts(): Map<String, Int> {
         val c = runCatching { ensureClient() }.getOrNull() ?: return emptyMap()
+        return runCatching {
+            c.postgrest.rpc("get_course_enrollment_counts")
+                .decodeList<CourseEnrollmentCountRow>()
+                .associate { it.courseId to it.enrolledCount.coerceAtLeast(0) }
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun fetchCourseProgressRows(userId: String): List<CourseProgressRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
         return runCatching {
             c.postgrest["course_progress"].select {
                 filter { eq("user_id", userId) }
             }.decodeList<CourseProgressRow>()
-                .associate { it.courseId to it.completedLessons.toSet() }
-        }.getOrDefault(emptyMap())
+        }.getOrDefault(emptyList())
     }
 
-    suspend fun saveCourseProgress(userId: String, courseId: String, lessons: Set<Int>): Result<Unit> = runCatching {
+    suspend fun fetchCourseProgress(userId: String): Map<String, Set<Int>> =
+        fetchCourseProgressRows(userId)
+            .associate { it.courseId to it.completedLessons.toSet() }
+
+    suspend fun saveCourseProgress(
+        userId: String,
+        courseId: String,
+        lessons: Set<Int>,
+        enrolled: Boolean = true
+    ): Result<Unit> = runCatching {
         val c = ensureClient()
         c.postgrest["course_progress"].upsert(
             CourseProgressRow(
                 userId = userId,
                 courseId = courseId,
-                completedLessons = lessons.sorted()
+                enrolled = enrolled,
+                completedLessons = lessons.filter { it >= 0 }.distinct().sorted()
             )
+        ) {
+            onConflict = "user_id,course_id"
+        }
+    }
+
+    suspend fun upsertCourse(row: CourseRow): Result<CourseRow> = runCatching {
+        val c = ensureClient()
+        val clean = row.copy(
+            id = row.id.trim(),
+            title = row.title.trim(),
+            instructor = row.instructor.trim(),
+            studentsLabel = row.studentsLabel.trim(),
+            durationLabel = row.durationLabel.trim(),
+            thumbnailKey = row.thumbnailKey.trim().ifBlank { "course_ux_designer" },
+            category = row.category.trim(),
+            summary = row.summary.trim(),
+            lessons = row.lessons.map { it.trim() }.filter { it.isNotEmpty() }
         )
+        c.postgrest["courses"].upsert(clean) {
+            onConflict = "id"
+        }
+        clean
+    }
+
+    suspend fun deleteCourse(courseId: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        val cleanId = courseId.trim()
+        require(cleanId.isNotEmpty()) { "Invalid course ID." }
+        c.postgrest["courses"].delete {
+            filter { eq("id", cleanId) }
+        }
+    }
+
+    suspend fun upsertArticle(row: ArticleRow): Result<ArticleRow> = runCatching {
+        val c = ensureClient()
+        val clean = row.copy(
+            id = row.id.trim(),
+            title = row.title.trim(),
+            excerpt = row.excerpt.trim(),
+            fullBody = row.fullBody.trim(),
+            authorName = row.authorName?.trim()?.takeIf { it.isNotEmpty() },
+            coverKey = row.coverKey.trim().ifBlank { "article_books" }
+        )
+        c.postgrest["articles"].upsert(clean) {
+            onConflict = "id"
+        }
+        clean
+    }
+
+    suspend fun deleteArticle(articleId: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        val cleanId = articleId.trim()
+        require(cleanId.isNotEmpty()) { "Invalid article ID." }
+        c.postgrest["articles"].delete {
+            filter { eq("id", cleanId) }
+        }
     }
 
     // ==================== SKILL TAXONOMY (#63) ====================

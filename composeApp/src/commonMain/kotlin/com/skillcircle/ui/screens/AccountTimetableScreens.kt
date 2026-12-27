@@ -66,6 +66,8 @@ import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.ContactVisibility
+import com.skillcircle.model.Course
+import com.skillcircle.model.ExploreArticle
 import com.skillcircle.model.MAX_BIO_LENGTH
 import com.skillcircle.model.MAX_CLASS_TOPIC_LENGTH
 import com.skillcircle.model.MAX_EMAIL_LENGTH
@@ -95,6 +97,7 @@ import com.skillcircle.model.daysInGregorianMonth
 import com.skillcircle.model.filterAdminReportsByStatus
 import com.skillcircle.model.filterClassesForTimetableDate
 import com.skillcircle.model.formatCompletionTimeoutLabel
+import com.skillcircle.model.formatEnrollmentCountLabel
 import com.skillcircle.model.formatReviewCountLabel
 import com.skillcircle.model.formatStartTimeDisplay
 import com.skillcircle.model.formatTimeRange12
@@ -2082,6 +2085,13 @@ fun AdminScreen(
 
     var reportStatusFilter by remember { mutableStateOf(REPORT_STATUS_OPEN) }
     var activeReportToResolve by remember { mutableStateOf<AdminReportItem?>(null) }
+    var contentSection by remember { mutableStateOf(0) } // 0: Skills, 1: Courses, 2: Articles
+    var showCourseEditor by remember { mutableStateOf(false) }
+    var editingCourse by remember { mutableStateOf<Course?>(null) }
+    var courseToDelete by remember { mutableStateOf<Course?>(null) }
+    var showArticleEditor by remember { mutableStateOf(false) }
+    var editingArticle by remember { mutableStateOf<ExploreArticle?>(null) }
+    var articleToDelete by remember { mutableStateOf<ExploreArticle?>(null) }
 
     val openReportsList = filterAdminReportsByStatus(store.adminReports, REPORT_STATUS_OPEN)
     val reviewedReportsList = filterAdminReportsByStatus(store.adminReports, REPORT_STATUS_REVIEWED)
@@ -2420,28 +2430,221 @@ fun AdminScreen(
                 else -> {
                     item {
                         Text(
-                            text = "Top skills",
+                            text = when (contentSection) {
+                                1 -> "Courses"
+                                2 -> "Articles"
+                                else -> "Top skills"
+                            },
                             fontSize = 32.sp,
                             fontWeight = FontWeight.Bold,
                             color = SkillCircleColors.Ink
                         )
                     }
-                    items(SeedData.exploreCategories.drop(1)) { skillCat ->
-                        val count = store.mentors.count { m ->
-                            m.role.contains(skillCat, true) || m.categoryTags.any { it.contains(skillCat, true) }
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GlassChip(
+                                label = "Skills",
+                                selected = contentSection == 0,
+                                onClick = { contentSection = 0 }
+                            )
+                            GlassChip(
+                                label = "Courses (${store.courses.size})",
+                                selected = contentSection == 1,
+                                onClick = { contentSection = 1 }
+                            )
+                            GlassChip(
+                                label = "Articles (${store.articles.size})",
+                                selected = contentSection == 2,
+                                onClick = { contentSection = 2 }
+                            )
                         }
-                        GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(skillCat, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
-                                Text(
-                                    text = "$count active mentors",
-                                    fontSize = 13.sp,
-                                    color = SkillCircleColors.Secondary
-                                )
+                    }
+
+                    when (contentSection) {
+                        1 -> {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Editable without app release",
+                                        fontSize = 13.sp,
+                                        color = SkillCircleColors.Secondary
+                                    )
+                                    PrimaryButton(
+                                        text = "+ New course",
+                                        height = 38.dp,
+                                        fontSize = 13,
+                                        onClick = {
+                                            editingCourse = null
+                                            showCourseEditor = true
+                                        },
+                                        modifier = Modifier.width(136.dp)
+                                    )
+                                }
+                            }
+                            if (store.courses.isEmpty()) {
+                                item {
+                                    GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                                        Text("No courses yet. Tap + New course to add one.", fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                                    }
+                                }
+                            } else {
+                                items(store.courses, key = { "admin_course_${it.id}" }) { course ->
+                                    GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = course.title,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SkillCircleColors.Ink,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                GlassTag(
+                                                    text = if (course.isPublished) "Live" else "Draft",
+                                                    backgroundColor = if (course.isPublished) SkillCircleColors.TagMintBg else SkillCircleColors.TagPeachBg,
+                                                    textColor = if (course.isPublished) SkillCircleColors.TagMintText else SkillCircleColors.TagPeachText
+                                                )
+                                            }
+                                            Text(
+                                                text = "${course.category} · ${course.instructor} · ${course.lessons.size} lessons · ${formatEnrollmentCountLabel(course.enrolledCount)}",
+                                                fontSize = 12.sp,
+                                                color = SkillCircleColors.Secondary
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                TextButton(onClick = {
+                                                    editingCourse = course
+                                                    showCourseEditor = true
+                                                }) {
+                                                    Text("Edit", color = SkillCircleColors.Accent, fontWeight = FontWeight.SemiBold)
+                                                }
+                                                TextButton(onClick = { courseToDelete = course }) {
+                                                    Text("Delete", color = SkillCircleColors.Secondary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        2 -> {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Editable without app release",
+                                        fontSize = 13.sp,
+                                        color = SkillCircleColors.Secondary
+                                    )
+                                    PrimaryButton(
+                                        text = "+ New article",
+                                        height = 38.dp,
+                                        fontSize = 13,
+                                        onClick = {
+                                            editingArticle = null
+                                            showArticleEditor = true
+                                        },
+                                        modifier = Modifier.width(136.dp)
+                                    )
+                                }
+                            }
+                            if (store.articles.isEmpty()) {
+                                item {
+                                    GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                                        Text("No articles yet. Tap + New article to add one.", fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                                    }
+                                }
+                            } else {
+                                items(store.articles, key = { "admin_article_${it.id}" }) { article ->
+                                    GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = article.title,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SkillCircleColors.Ink,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                GlassTag(
+                                                    text = if (article.isPublished) "Live" else "Draft",
+                                                    backgroundColor = if (article.isPublished) SkillCircleColors.TagMintBg else SkillCircleColors.TagPeachBg,
+                                                    textColor = if (article.isPublished) SkillCircleColors.TagMintText else SkillCircleColors.TagPeachText
+                                                )
+                                            }
+                                            Text(
+                                                text = listOfNotNull(
+                                                    article.authorName,
+                                                    if (article.isFeatured) "Featured" else null
+                                                ).joinToString(" · ").ifEmpty { "Editorial" },
+                                                fontSize = 12.sp,
+                                                color = SkillCircleColors.Secondary
+                                            )
+                                            Text(
+                                                text = article.excerpt,
+                                                fontSize = 12.sp,
+                                                color = SkillCircleColors.Secondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                TextButton(onClick = {
+                                                    editingArticle = article
+                                                    showArticleEditor = true
+                                                }) {
+                                                    Text("Edit", color = SkillCircleColors.Accent, fontWeight = FontWeight.SemiBold)
+                                                }
+                                                TextButton(onClick = { articleToDelete = article }) {
+                                                    Text("Delete", color = SkillCircleColors.Secondary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            items(SeedData.exploreCategories.drop(1)) { skillCat ->
+                                val count = store.mentors.count { m ->
+                                    m.role.contains(skillCat, true) || m.categoryTags.any { it.contains(skillCat, true) }
+                                }
+                                GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(skillCat, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                        Text(
+                                            text = "$count active mentors",
+                                            fontSize = 13.sp,
+                                            color = SkillCircleColors.Secondary
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2532,6 +2735,310 @@ fun AdminScreen(
             }
         )
     }
+
+    if (showCourseEditor) {
+        AdminCourseEditorDialog(
+            existing = editingCourse,
+            isSaving = store.isSavingContentItem,
+            onSave = { title, instructor, category, duration, thumbKey, summary, lessonsText, isPublished ->
+                store.saveAdminCourse(
+                    existingId = editingCourse?.id,
+                    title = title,
+                    instructor = instructor,
+                    category = category,
+                    durationLabel = duration,
+                    thumbnailKey = thumbKey,
+                    summary = summary,
+                    lessonsText = lessonsText,
+                    isPublished = isPublished,
+                    onDone = { ok -> if (ok) { showCourseEditor = false; editingCourse = null } }
+                )
+            },
+            onDismiss = { showCourseEditor = false; editingCourse = null }
+        )
+    }
+
+    courseToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { courseToDelete = null },
+            containerColor = SkillCircleColors.Base,
+            shape = RoundedCornerShape(26.dp),
+            title = { Text("Delete course?", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
+            text = {
+                Text(
+                    text = "This permanently removes \"${target.title}\" and learner progress for it.",
+                    fontSize = 14.sp,
+                    color = SkillCircleColors.Secondary
+                )
+            },
+            confirmButton = {
+                PrimaryButton(
+                    text = "Delete",
+                    height = 42.dp,
+                    fontSize = 14,
+                    enabled = !store.isSavingContentItem,
+                    onClick = {
+                        store.deleteAdminCourse(target.id) { ok -> if (ok) courseToDelete = null }
+                    },
+                    modifier = Modifier.width(108.dp)
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { courseToDelete = null }) {
+                    Text("Cancel", color = SkillCircleColors.Secondary)
+                }
+            }
+        )
+    }
+
+    if (showArticleEditor) {
+        AdminArticleEditorDialog(
+            existing = editingArticle,
+            isSaving = store.isSavingContentItem,
+            onSave = { title, author, excerpt, body, coverKey, isFeatured, isPublished ->
+                store.saveAdminArticle(
+                    existingId = editingArticle?.id,
+                    title = title,
+                    authorName = author,
+                    excerpt = excerpt,
+                    fullBody = body,
+                    coverKey = coverKey,
+                    isFeatured = isFeatured,
+                    isPublished = isPublished,
+                    onDone = { ok -> if (ok) { showArticleEditor = false; editingArticle = null } }
+                )
+            },
+            onDismiss = { showArticleEditor = false; editingArticle = null }
+        )
+    }
+
+    articleToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { articleToDelete = null },
+            containerColor = SkillCircleColors.Base,
+            shape = RoundedCornerShape(26.dp),
+            title = { Text("Delete article?", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
+            text = {
+                Text(
+                    text = "This permanently removes \"${target.title}\".",
+                    fontSize = 14.sp,
+                    color = SkillCircleColors.Secondary
+                )
+            },
+            confirmButton = {
+                PrimaryButton(
+                    text = "Delete",
+                    height = 42.dp,
+                    fontSize = 14,
+                    enabled = !store.isSavingContentItem,
+                    onClick = {
+                        store.deleteAdminArticle(target.id) { ok -> if (ok) articleToDelete = null }
+                    },
+                    modifier = Modifier.width(108.dp)
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { articleToDelete = null }) {
+                    Text("Cancel", color = SkillCircleColors.Secondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminCourseEditorDialog(
+    existing: Course?,
+    isSaving: Boolean,
+    onSave: (String, String, String, String, String, String, String, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
+    var instructor by remember(existing?.id) { mutableStateOf(existing?.instructor.orEmpty()) }
+    var category by remember(existing?.id) { mutableStateOf(existing?.category.orEmpty()) }
+    var duration by remember(existing?.id) { mutableStateOf(existing?.durationLabel.orEmpty()) }
+    var thumbnailKey by remember(existing?.id) { mutableStateOf(existing?.thumbnailKey ?: "course_ux_designer") }
+    var summary by remember(existing?.id) { mutableStateOf(existing?.summary.orEmpty()) }
+    var lessonsText by remember(existing?.id) { mutableStateOf(existing?.lessons?.joinToString("\n").orEmpty()) }
+    var isPublished by remember(existing?.id) { mutableStateOf(existing?.isPublished ?: true) }
+    val coverOptions = listOf("course_ux_designer" to "Design", "article_books" to "Books", "article_internships" to "Tech")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = if (existing == null) "New course" else "Edit course",
+                fontWeight = FontWeight.Bold,
+                color = SkillCircleColors.Ink
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GlassTextField(value = title, onValueChange = { title = it }, placeholder = "Course title")
+                GlassTextField(value = instructor, onValueChange = { instructor = it }, placeholder = "Instructor name")
+                GlassTextField(value = category, onValueChange = { category = it }, placeholder = "Category (e.g. Design)")
+                GlassTextField(value = duration, onValueChange = { duration = it }, placeholder = "Duration (e.g. 2 h 30m)")
+                Text("Cover image", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SkillCircleColors.Secondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    coverOptions.forEach { (key, label) ->
+                        GlassChip(
+                            label = label,
+                            selected = thumbnailKey == key,
+                            onClick = { thumbnailKey = key }
+                        )
+                    }
+                }
+                GlassTextField(
+                    value = summary,
+                    onValueChange = { summary = it },
+                    placeholder = "Course summary",
+                    height = 72.dp,
+                    singleLine = false
+                )
+                GlassTextField(
+                    value = lessonsText,
+                    onValueChange = { lessonsText = it },
+                    placeholder = "Lessons (one per line)",
+                    height = 96.dp,
+                    singleLine = false
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Published", fontSize = 14.sp, color = SkillCircleColors.Ink)
+                    Switch(
+                        checked = isPublished,
+                        onCheckedChange = { isPublished = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Accent)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = if (isSaving) "Saving..." else "Save",
+                height = 42.dp,
+                fontSize = 14,
+                enabled = !isSaving,
+                onClick = { onSave(title, instructor, category, duration, thumbnailKey, summary, lessonsText, isPublished) },
+                modifier = Modifier.width(108.dp)
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SkillCircleColors.Secondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AdminArticleEditorDialog(
+    existing: ExploreArticle?,
+    isSaving: Boolean,
+    onSave: (String, String, String, String, String, Boolean, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
+    var author by remember(existing?.id) { mutableStateOf(existing?.authorName.orEmpty()) }
+    var excerpt by remember(existing?.id) { mutableStateOf(existing?.excerpt.orEmpty()) }
+    var body by remember(existing?.id) { mutableStateOf(existing?.fullBody.orEmpty()) }
+    var coverKey by remember(existing?.id) { mutableStateOf(existing?.coverKey ?: "article_books") }
+    var isFeatured by remember(existing?.id) { mutableStateOf(existing?.isFeatured ?: false) }
+    var isPublished by remember(existing?.id) { mutableStateOf(existing?.isPublished ?: true) }
+    val coverOptions = listOf("article_books" to "Books", "article_internships" to "Tech", "course_ux_designer" to "Design")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = if (existing == null) "New article" else "Edit article",
+                fontWeight = FontWeight.Bold,
+                color = SkillCircleColors.Ink
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GlassTextField(value = title, onValueChange = { title = it }, placeholder = "Article title")
+                GlassTextField(value = author, onValueChange = { author = it }, placeholder = "Author (optional)")
+                Text("Cover image", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SkillCircleColors.Secondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    coverOptions.forEach { (key, label) ->
+                        GlassChip(
+                            label = label,
+                            selected = coverKey == key,
+                            onClick = { coverKey = key }
+                        )
+                    }
+                }
+                GlassTextField(
+                    value = excerpt,
+                    onValueChange = { excerpt = it },
+                    placeholder = "Short excerpt",
+                    height = 68.dp,
+                    singleLine = false
+                )
+                GlassTextField(
+                    value = body,
+                    onValueChange = { body = it },
+                    placeholder = "Full article body",
+                    height = 120.dp,
+                    singleLine = false
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Featured", fontSize = 14.sp, color = SkillCircleColors.Ink)
+                    Switch(
+                        checked = isFeatured,
+                        onCheckedChange = { isFeatured = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Accent)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Published", fontSize = 14.sp, color = SkillCircleColors.Ink)
+                    Switch(
+                        checked = isPublished,
+                        onCheckedChange = { isPublished = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Accent)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = if (isSaving) "Saving..." else "Save",
+                height = 42.dp,
+                fontSize = 14,
+                enabled = !isSaving,
+                onClick = { onSave(title, author, excerpt, body, coverKey, isFeatured, isPublished) },
+                modifier = Modifier.width(108.dp)
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SkillCircleColors.Secondary)
+            }
+        }
+    )
 }
 
 @Composable
@@ -3027,12 +3534,19 @@ fun BookmarksScreen(
                     }
                 }
                 items(savedCourses, key = { it.id }) { c ->
+                    @Suppress("UNUSED_VARIABLE")
+                    val progressRev = store.courseProgressRevision
+                    val progress = store.courseProgressFor(c)
                     GlassCard(
                         cornerRadius = 22.dp,
                         onClick = { store.selectedCourseModal = c }
                     ) {
                         Text(c.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
-                        Text("${c.instructor} · ${c.durationLabel}", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                        Text(
+                            text = "${c.instructor} · ${c.durationLabel} · ${progress.statusLabel}",
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
                     }
                 }
             }

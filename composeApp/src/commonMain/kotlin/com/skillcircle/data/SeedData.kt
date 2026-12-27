@@ -292,6 +292,7 @@ object SeedData {
         )
     )
 
+    // Offline read-only fallback sample courses (#67). Live content comes from public.courses.
     val courses: List<Course> = listOf(
         Course(
             id = "ux_design_figma",
@@ -341,26 +342,31 @@ object SeedData {
         )
     )
 
+    // Offline read-only fallback sample articles (#67). Live content comes from public.articles.
     val articles: List<ExploreArticle> = listOf(
         ExploreArticle(
-            id = "top_10_courses",
-            title = "Top 10 Best course for 2023",
-            excerpt = "Finding a good job can be a real hassle. Especially with the competition around, it gets comparatively difficult to choose the right job for you...",
-            fullBody = "Finding a good job or meaningful creative path can feel overwhelming, especially with fast-changing industries. SkillCircle helps you accelerate your career by trading real hands-on mentorship directly with peers.\n\nOur curated top 10 learning tracks cover UI/UX Prototyping, Mobile Development, Music Production, Brand Identity, Financial Literacy, and Strength Coaching.\n\nPick any mentor in Explore, tap Swap to propose an exchange, and schedule your first 1-on-1 session directly from Messaging.",
-            authorName = "Olivia",
-            authorAvatar = Res.drawable.avatar_olivia,
+            id = "skill_swap_guide",
+            title = "How to Run a Great First Skill Swap",
+            excerpt = "Set clear goals, trade real feedback, and keep weekly sessions balanced with time credits.",
+            fullBody = "SkillCircle is built around hands-on peer exchange. Before your first session, write down one concrete outcome you want to learn and one mini-project you can review together.\n\nKeep the first 10 minutes for alignment, spend 35 minutes practicing live, and reserve the final 10 minutes to agree on a small follow-up exercise. After both sides confirm completion, your rating and review help the whole circle find dependable partners.",
+            authorName = "SkillCircle Editorial",
+            authorAvatar = null,
             coverImage = Res.drawable.article_books,
-            isFeatured = true
+            isFeatured = true,
+            coverKey = "article_books",
+            isPublished = true
         ),
         ExploreArticle(
             id = "internships_platform",
-            title = "Internships Platform",
-            excerpt = "Undergraduate/postgraduate students or research scholars enrolled in recognized universities/institutions in India and abroad can apply for the NITI Aayog Internship Scheme. They will work closely with NITI's verticals/divisions/cells....",
-            fullBody = "Undergraduate, postgraduate, and research scholars across disciplines can leverage structured internship schemes to gain real-world policy, technology, and design exposure.\n\nPair your academic applications with peer portfolio reviews and mock interviews on SkillCircle so your submissions stand out.",
+            title = "Internships & Portfolio Readiness",
+            excerpt = "Pair academic or internship applications with peer portfolio reviews and mock interviews on SkillCircle.",
+            fullBody = "Undergraduate, postgraduate, and early-career learners can turn strong peer feedback into standout applications. Swap portfolio critiques, resume reviews, and mock interviews with mentors who already work in your target field.\n\nBookmark learning guides in Explore to track your lesson progress while you schedule practical 1-on-1 swaps.",
             authorName = "SkillCircle Editorial",
             authorAvatar = null,
             coverImage = Res.drawable.article_internships,
-            isFeatured = false
+            isFeatured = false,
+            coverKey = "article_internships",
+            isPublished = true
         )
     )
 

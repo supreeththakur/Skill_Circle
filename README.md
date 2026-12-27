@@ -2,6 +2,13 @@
 
 Swap skills, not money. A Kotlin Multiplatform + Compose Multiplatform app for Android, iOS, and Web powered by Supabase.
 
+## Features
+
+- **Peer skill swaps:** Structured skill taxonomy (`teach`/`want`), reciprocal match scoring, Explore search with mode/level/language/availability filters and sorting, structured swap proposals with expiry and counter-proposals, realtime chat, session scheduling/rescheduling, both-side completion, and real reviews/ratings.
+- **Communities & workshops:** Member-created community posts/comments/member lists and workshops backed by Supabase with real seat capacity, FIFO waitlist notifications, and credit enforcement.
+- **Safety & moderation:** In-app user blocking, reporting queue for admins, and permanent account deletion.
+- **Courses & articles (backend-managed):** Courses (`public.courses`) and reading guides (`public.articles`) are loaded from Supabase and editable/publishable by admins inside the Admin dashboard without an app release. Signed-in learners can enroll and track per-lesson progress (`public.course_progress`) with real aggregate enrollment counts; offline reads fall back to clearly labeled read-only cached/sample content. See [docs/DECISIONS.md](docs/DECISIONS.md#courses-and-articles-67).
+
 ## Android APK Downloads
 
 Tap any version below to download the Android APK directly:

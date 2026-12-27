@@ -1,9 +1,11 @@
 package com.skillcircle
 
 import com.skillcircle.backend.AppStorageSessionManager
+import com.skillcircle.backend.ArticleRow
 import com.skillcircle.backend.CommunityMemberDetailRow
 import com.skillcircle.backend.CommunityPostCommentRow
 import com.skillcircle.backend.CommunityPreviewRow
+import com.skillcircle.backend.CourseProgressRow
 import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
@@ -20,6 +22,14 @@ import com.skillcircle.model.DEFAULT_SWAP_EXPIRY_MILLIS
 import com.skillcircle.model.ExploreFilterChipKind
 import com.skillcircle.model.ExploreFilterState
 import com.skillcircle.model.ExploreSortOption
+import com.skillcircle.model.computeCourseProgress
+import com.skillcircle.model.formatEnrollmentCountLabel
+import com.skillcircle.model.normalizeCompletedLessonIndices
+import com.skillcircle.model.parseLessonsText
+import com.skillcircle.model.resolveOfflineArticlesFallback
+import com.skillcircle.model.slugifyContentId
+import com.skillcircle.model.validateArticleDraft
+import com.skillcircle.model.validateCourseDraft
 import com.skillcircle.model.MAX_REPORT_DETAILS_LENGTH
 import com.skillcircle.model.MAX_REPORT_REASON_LENGTH
 import com.skillcircle.model.REPORT_REASONS
@@ -2684,5 +2694,79 @@ class SkillCircleFeaturesTest {
         )
         assertEquals("workshop", notif.kind)
         assertEquals("ws_1", notif.relatedId)
+    }
+
+    @Test
+    fun coursesAndArticlesProgressValidationAndFallback() {
+        // Normalization drops out-of-range/duplicate indices and sorts
+        assertEquals(listOf(0, 2, 3), normalizeCompletedLessonIndices(listOf(-1, 3, 2, 2, 0, 9), totalLessons = 4))
+        assertEquals(emptyList<Int>(), normalizeCompletedLessonIndices(listOf(0, 1), totalLessons = 0))
+
+        // Progress calculation across all states
+        val notEnrolled = computeCourseProgress(totalLessons = 4, completedLessons = emptySet(), enrolled = false)
+        assertEquals(0, notEnrolled.completedCount)
+        assertEquals(0, notEnrolled.percent)
+        assertEquals("Not enrolled", notEnrolled.statusLabel)
+        assertFalse(notEnrolled.isCompleted)
+
+        val enrolledZero = computeCourseProgress(totalLessons = 4, completedLessons = emptySet(), enrolled = true)
+        assertEquals("Enrolled · 0 / 4 lessons done", enrolledZero.statusLabel)
+
+        val half = computeCourseProgress(totalLessons = 4, completedLessons = setOf(0, 2, 99), enrolled = true)
+        assertEquals(2, half.completedCount)
+        assertEquals(50, half.percent)
+        assertEquals(0.5f, half.fraction)
+        assertEquals("2 / 4 lessons done (50%)", half.statusLabel)
+        assertFalse(half.isCompleted)
+
+        val done = computeCourseProgress(totalLessons = 3, completedLessons = setOf(0, 1, 2), enrolled = true)
+        assertTrue(done.isCompleted)
+        assertEquals(100, done.percent)
+        assertEquals("Completed (3/3)", done.statusLabel)
+
+        // Honest enrollment label
+        assertEquals("Self-paced", formatEnrollmentCountLabel(0))
+        assertEquals("1 enrolled", formatEnrollmentCountLabel(1))
+        assertEquals("12 enrolled", formatEnrollmentCountLabel(12))
+
+        // Admin CMS helpers & validation
+        assertEquals(listOf("1. Intro", "2. Practice"), parseLessonsText(" 1. Intro \n\n  2. Practice \n "))
+        assertEquals("ui_ux_design_guide", slugifyContentId("UI/UX Design Guide!", "course"))
+        assertEquals("course_item", slugifyContentId("!", "course"))
+        assertNotNull(validateCourseDraft("A", "Inst", "Design", "1 h", "Long enough summary", listOf("L1")))
+        assertNotNull(validateCourseDraft("Valid", "", "Design", "1 h", "Long enough summary", listOf("L1")))
+        assertNotNull(validateCourseDraft("Valid", "Inst", "Design", "1 h", "Too short", listOf("L1")))
+        assertNotNull(validateCourseDraft("Valid", "Inst", "Design", "1 h", "Long enough summary", emptyList()))
+        assertNull(validateCourseDraft("Valid", "Inst", "Design", "1 h", "Long enough summary", listOf("Lesson 1")))
+
+        assertNotNull(validateArticleDraft("A", "Valid excerpt text", "Valid body text that is long enough."))
+        assertNotNull(validateArticleDraft("Title", "Short", "Valid body text that is long enough."))
+        assertNotNull(validateArticleDraft("Title", "Valid excerpt text", "Too short"))
+        assertNull(validateArticleDraft("Title", "Valid excerpt text", "Valid body text that is long enough."))
+
+        // Offline article fallback preference: cache > seed > empty
+        val (fromCache, srcCache) = resolveOfflineArticlesFallback(listOf("c1"), listOf("s1"))
+        assertEquals(listOf("c1"), fromCache)
+        assertEquals(com.skillcircle.model.CatalogSource.CACHED, srcCache)
+        val (fromSeed, srcSeed) = resolveOfflineArticlesFallback(emptyList<String>(), listOf("s1"))
+        assertEquals(listOf("s1"), fromSeed)
+        assertEquals(com.skillcircle.model.CatalogSource.SEED_FALLBACK, srcSeed)
+        val (fromEmpty, srcEmpty) = resolveOfflineArticlesFallback(emptyList<String>(), emptyList())
+        assertTrue(fromEmpty.isEmpty())
+        assertEquals(com.skillcircle.model.CatalogSource.EMPTY, srcEmpty)
+
+        // DTO JSON deserialization defaults remain backwards compatible
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val article = json.decodeFromString<ArticleRow>(
+            """{"id":"a1","title":"Guide","excerpt":"Short excerpt","full_body":"Long body content here.","is_featured":true}"""
+        )
+        assertEquals("article_books", article.coverKey)
+        assertTrue(article.isPublished)
+
+        val progressRow = json.decodeFromString<CourseProgressRow>(
+            """{"user_id":"u1","course_id":"c1","completed_lessons":[0,2]}"""
+        )
+        assertTrue(progressRow.enrolled)
+        assertEquals(listOf(0, 2), progressRow.completedLessons)
     }
 }

@@ -596,26 +596,61 @@ grant select on table public.mentors_public to anon, authenticated;
 alter table public.mentor_contacts enable row level security;
 revoke all on table public.mentor_contacts from public, anon, authenticated;
 
--- 3. COURSES CATALOG (Public Read)
+-- 3. COURSES CATALOG (Public Read, Admin Managed #67)
 create table if not exists public.courses (
     id text primary key,
     title text not null,
     instructor text not null,
-    students_label text not null,
+    students_label text not null default '',
     duration_label text not null,
     thumbnail_key text not null default 'course_ux_designer',
     category text not null,
     summary text not null,
-    lessons jsonb not null default '[]'::jsonb
+    lessons jsonb not null default '[]'::jsonb,
+    is_published boolean not null default true,
+    updated_at timestamptz not null default now()
 );
+
+alter table public.courses add column if not exists is_published boolean not null default true;
+alter table public.courses add column if not exists updated_at timestamptz not null default now();
 
 alter table public.courses enable row level security;
 
 drop policy if exists "Courses readable by everyone" on public.courses;
-create policy "Courses readable by everyone"
+drop policy if exists "Courses readable by anon" on public.courses;
+drop policy if exists "Courses readable by authenticated" on public.courses;
+drop policy if exists "Admins insert courses" on public.courses;
+drop policy if exists "Admins update courses" on public.courses;
+drop policy if exists "Admins delete courses" on public.courses;
+
+create policy "Courses readable by anon"
     on public.courses for select
-    to anon, authenticated
-    using (true);
+    to anon
+    using (is_published = true);
+
+create policy "Courses readable by authenticated"
+    on public.courses for select
+    to authenticated
+    using (is_published = true or public.is_current_user_admin());
+
+create policy "Admins insert courses"
+    on public.courses for insert
+    to authenticated
+    with check (public.is_current_user_admin());
+
+create policy "Admins update courses"
+    on public.courses for update
+    to authenticated
+    using (public.is_current_user_admin())
+    with check (public.is_current_user_admin());
+
+create policy "Admins delete courses"
+    on public.courses for delete
+    to authenticated
+    using (public.is_current_user_admin());
+
+grant select on table public.courses to anon, authenticated;
+grant insert, update, delete on table public.courses to authenticated;
 
 -- 4. COMMUNITIES & MEMBERSHIPS
 create table if not exists public.communities (
@@ -5875,24 +5910,153 @@ create table if not exists public.articles (
     excerpt text not null,
     full_body text not null,
     author_name text,
+    cover_key text not null default 'article_books',
     is_featured boolean not null default false,
+    is_published boolean not null default true,
     updated_at timestamptz not null default now()
 );
 
+alter table public.articles add column if not exists cover_key text not null default 'article_books';
+alter table public.articles add column if not exists is_published boolean not null default true;
+alter table public.articles add column if not exists updated_at timestamptz not null default now();
+
 alter table public.articles enable row level security;
 drop policy if exists "Articles readable by everyone" on public.articles;
-create policy "Articles readable by everyone"
+drop policy if exists "Articles readable by anon" on public.articles;
+drop policy if exists "Articles readable by authenticated" on public.articles;
+drop policy if exists "Admins insert articles" on public.articles;
+drop policy if exists "Admins update articles" on public.articles;
+drop policy if exists "Admins delete articles" on public.articles;
+
+create policy "Articles readable by anon"
     on public.articles for select
-    to anon, authenticated
-    using (true);
+    to anon
+    using (is_published = true);
+
+create policy "Articles readable by authenticated"
+    on public.articles for select
+    to authenticated
+    using (is_published = true or public.is_current_user_admin());
+
+create policy "Admins insert articles"
+    on public.articles for insert
+    to authenticated
+    with check (public.is_current_user_admin());
+
+create policy "Admins update articles"
+    on public.articles for update
+    to authenticated
+    using (public.is_current_user_admin())
+    with check (public.is_current_user_admin());
+
+create policy "Admins delete articles"
+    on public.articles for delete
+    to authenticated
+    using (public.is_current_user_admin());
+
+grant select on table public.articles to anon, authenticated;
+grant insert, update, delete on table public.articles to authenticated;
+
+insert into public.articles (id, title, excerpt, full_body, author_name, cover_key, is_featured, is_published)
+values
+(
+    'skill_swap_guide',
+    'How to Run a Great First Skill Swap',
+    'Set clear goals, trade real feedback, and keep weekly sessions balanced with time credits.',
+    'SkillCircle is built around hands-on peer exchange. Before your first session, write down one concrete outcome you want to learn and one mini-project you can review together.\n\nKeep the first 10 minutes for alignment, spend 35 minutes practicing live, and reserve the final 10 minutes to agree on a small follow-up exercise. After both sides confirm completion, your rating and review help the whole circle find dependable partners.',
+    'SkillCircle Editorial',
+    'article_books',
+    true,
+    true
+),
+(
+    'internships_platform',
+    'Internships & Portfolio Readiness',
+    'Pair academic or internship applications with peer portfolio reviews and mock interviews on SkillCircle.',
+    'Undergraduate, postgraduate, and early-career learners can turn strong peer feedback into standout applications. Swap portfolio critiques, resume reviews, and mock interviews with mentors who already work in your target field.\n\nBookmark learning guides in Explore to track your lesson progress while you schedule practical 1-on-1 swaps.',
+    'SkillCircle Editorial',
+    'article_internships',
+    false,
+    true
+)
+on conflict (id) do nothing;
+
+create or replace function public.enforce_content_updated_at()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    new.id := btrim(coalesce(new.id, ''));
+    if char_length(new.id) < 2 then
+        raise exception 'Content id must be at least 2 characters';
+    end if;
+    new.title := btrim(coalesce(new.title, ''));
+    if char_length(new.title) < 2 then
+        raise exception 'Title must be at least 2 characters';
+    end if;
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_content_updated_at() from public, anon, authenticated;
+
+drop trigger if exists trg_courses_updated_at on public.courses;
+create trigger trg_courses_updated_at
+    before insert or update on public.courses
+    for each row execute procedure public.enforce_content_updated_at();
+
+drop trigger if exists trg_articles_updated_at on public.articles;
+create trigger trg_articles_updated_at
+    before insert or update on public.articles
+    for each row execute procedure public.enforce_content_updated_at();
 
 create table if not exists public.course_progress (
     user_id uuid not null references auth.users(id) on delete cascade,
     course_id text not null references public.courses(id) on delete cascade,
+    enrolled boolean not null default true,
+    enrolled_at timestamptz not null default now(),
     completed_lessons int[] not null default '{}',
     updated_at timestamptz not null default now(),
     primary key (user_id, course_id)
 );
+
+alter table public.course_progress add column if not exists enrolled boolean not null default true;
+alter table public.course_progress add column if not exists enrolled_at timestamptz not null default now();
+
+create or replace function public.enforce_course_progress_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    new.completed_lessons := coalesce(
+        (
+            select array_agg(distinct idx order by idx)
+            from unnest(coalesce(new.completed_lessons, '{}'::int[])) as t(idx)
+            where idx >= 0
+        ),
+        '{}'::int[]
+    );
+    if tg_op = 'INSERT' then
+        new.enrolled_at := coalesce(new.enrolled_at, now());
+    elsif new.enrolled = true and coalesce(old.enrolled, false) = false then
+        new.enrolled_at := now();
+    else
+        new.enrolled_at := coalesce(old.enrolled_at, new.enrolled_at, now());
+    end if;
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_course_progress_invariants() from public, anon, authenticated;
+
+drop trigger if exists trg_course_progress_invariants on public.course_progress;
+create trigger trg_course_progress_invariants
+    before insert or update on public.course_progress
+    for each row execute procedure public.enforce_course_progress_invariants();
 
 alter table public.course_progress enable row level security;
 drop policy if exists "Users manage own course progress" on public.course_progress;
@@ -5901,6 +6065,30 @@ create policy "Users manage own course progress"
     to authenticated
     using ((select auth.uid()) = user_id)
     with check ((select auth.uid()) = user_id);
+
+revoke all on table public.course_progress from public, anon;
+grant select, insert, update, delete on table public.course_progress to authenticated;
+
+create or replace function public.get_course_enrollment_counts()
+returns table (
+    course_id text,
+    enrolled_count bigint
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select cp.course_id, count(*)::bigint as enrolled_count
+    from public.course_progress cp
+    join public.courses c on c.id = cp.course_id
+    where cp.enrolled = true
+      and c.is_published = true
+    group by cp.course_id;
+$$;
+
+revoke execute on function public.get_course_enrollment_counts() from public;
+grant execute on function public.get_course_enrollment_counts() to anon, authenticated;
 
 -- 13k. Stale device token cleanup (#47, #71)
 create or replace function public.cleanup_stale_device_tokens(p_days int default 60)

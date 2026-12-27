@@ -1,7 +1,11 @@
 # Product & Architecture Decisions
 
 ## Courses and Articles (#67)
-**Decision:** Keep courses and articles backed by Supabase tables (`public.courses`, `public.articles`, and `public.course_progress`) so content can be updated without an app release and learners can track completed lessons per account. Offline reads fall back to clearly labeled read-only cached/sample content.
+**Decision:** Keep courses and articles backed by Supabase tables (`public.courses`, `public.articles`, and `public.course_progress`) so content can be updated without an app release and learners can enroll and track completed lessons per account. Offline reads fall back to clearly labeled read-only cached/sample content.
+
+- **Content management (no app release required):** Admins can create, edit, publish/unpublish (`is_published`), and delete courses and articles directly from **Admin → Skills tab (Skills | Courses | Articles)** or via Supabase Dashboard. Write policies on `public.courses` and `public.articles` require `public.is_current_user_admin()`; non-admins and anonymous visitors only see published items.
+- **Real enrollment & lesson progress:** `public.course_progress` stores `enrolled`, `enrolled_at`, and normalized `completed_lessons int[]` per `(user_id, course_id)` protected by strict owner-only RLS. Aggregate enrollment counts are exposed via `public.get_course_enrollment_counts()` (no user IDs) and shown in Explore as `"N enrolled"` (or `"Self-paced"` when zero) instead of static marketing counts.
+- **Offline fallback:** Live courses and published articles are cached in `CachedPublicCatalog`. When offline with no cache, `SeedData.courses` and `SeedData.articles` are displayed strictly as read-only fallback content with an offline banner, and enrollment/lesson writes are disabled until reconnected.
 
 ## Premium Flag & Billing (#68)
 **Decision:** Keep `profiles.is_premium` and `profiles.selected_plan_id` strictly server-controlled (read-only on clients, enforced via column privileges and triggers). Do not show un-purchasable checkout buttons in production UI until Play Billing / StoreKit server-side receipt verification is wired. One-line benefit definition: *"Priority match placement, unlimited workshops, and verified host tools (server-verified entitlement)."*

@@ -1538,7 +1538,9 @@ begin
     if v_count = 0 then raise exception 'FAIL: anon could not read public.workshops'; end if;
     select count(*) into v_count from public.skills;
     if v_count = 0 then raise exception 'FAIL: anon could not read public.skills'; end if;
-    perform count(*) from public.articles;
+    select count(*) into v_count from public.articles;
+    if v_count = 0 then raise exception 'FAIL: anon could not read public.articles'; end if;
+    perform course_id, enrolled_count from public.get_course_enrollment_counts();
 
     -- Explicitly revoked private tables raise permission denied for anon
     begin perform 1 from public.mentor_contacts limit 1; raise exception 'FAIL: anon read mentor_contacts'; exception when insufficient_privilege then null; end;
@@ -3356,6 +3358,138 @@ begin
     end if;
 
     raise notice 'PASS: Real workshops create guards, host attendee list, FIFO waitlist, seat-open notifications, and backend credit rules verified';
+end $$;
+
+-- ==================== 25. COURSES, ARTICLES & PROGRESS (#67) ====================
+do $$
+declare
+    v_admin uuid := 'f6700000-0000-0000-0000-000000000001';
+    v_alice uuid := 'f6700000-0000-0000-0000-000000000002';
+    v_bob uuid := 'f6700000-0000-0000-0000-000000000003';
+    v_count int;
+    v_lessons int[];
+    v_enrolled_count bigint;
+begin
+    insert into auth.users (id, email) values
+        (v_admin, 'admin67@skillcircle.test'),
+        (v_alice, 'alice67@skillcircle.test'),
+        (v_bob, 'bob67@skillcircle.test')
+    on conflict (id) do nothing;
+
+    insert into public.user_roles (user_id, role)
+    values (v_admin, 'admin')
+    on conflict (user_id, role) do nothing;
+
+    -- Regular user (Alice) cannot insert/update/delete courses or articles
+    perform set_config('request.jwt.claims', '{"sub":"f6700000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    set local role authenticated;
+
+    begin
+        insert into public.courses (id, title, instructor, duration_label, category, summary, lessons)
+        values ('alice_hack_course', 'Unauthorized Course', 'Alice', '1 h', 'Coding', 'Should fail RLS check', '["Lesson 1"]'::jsonb);
+        raise exception 'FAIL: non-admin Alice inserted into public.courses';
+    exception when insufficient_privilege then null;
+    end;
+
+    begin
+        insert into public.articles (id, title, excerpt, full_body)
+        values ('alice_hack_article', 'Unauthorized Article', 'Should fail RLS', 'Should fail RLS insert policy check.');
+        raise exception 'FAIL: non-admin Alice inserted into public.articles';
+    exception when insufficient_privilege then null;
+    end;
+
+    -- Admin creates a live course, a draft course, a live article, and a draft article
+    perform set_config('request.jwt.claims', '{"sub":"f6700000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+    insert into public.courses (id, title, instructor, duration_label, category, summary, lessons, is_published)
+    values
+        ('course_67_live', 'Live Course 67', 'Admin Instructor', '2 h', 'Design', 'Live course editable without release.', '["1. Intro","2. Practice"]'::jsonb, true),
+        ('course_67_draft', 'Draft Course 67', 'Admin Instructor', '1 h', 'Design', 'Hidden draft course for admins.', '["1. Outline"]'::jsonb, false)
+    on conflict (id) do nothing;
+
+    insert into public.articles (id, title, excerpt, full_body, author_name, cover_key, is_featured, is_published)
+    values
+        ('article_67_live', 'Live Article 67', 'A live article published by admin.', 'Full body of the live article updated without an app release.', 'Admin', 'article_books', true, true),
+        ('article_67_draft', 'Draft Article 67', 'A hidden draft article.', 'Draft article body visible only to admins.', 'Admin', 'article_internships', false, false)
+    on conflict (id) do nothing;
+
+    -- Admin updates live article title without app release
+    update public.articles set title = 'Live Article 67 Updated' where id = 'article_67_live';
+
+    -- Admin sees both live and draft rows
+    select count(*) into v_count from public.courses where id in ('course_67_live', 'course_67_draft');
+    if v_count <> 2 then raise exception 'FAIL: Admin expected 2 courses (live+draft), got %', v_count; end if;
+    select count(*) into v_count from public.articles where id in ('article_67_live', 'article_67_draft');
+    if v_count <> 2 then raise exception 'FAIL: Admin expected 2 articles (live+draft), got %', v_count; end if;
+
+    -- Regular user (Alice) sees only live items and the updated title
+    perform set_config('request.jwt.claims', '{"sub":"f6700000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    select count(*) into v_count from public.courses where id in ('course_67_live', 'course_67_draft');
+    if v_count <> 1 then raise exception 'FAIL: Alice expected only 1 published course, got %', v_count; end if;
+    select count(*) into v_count from public.articles where id = 'article_67_live' and title = 'Live Article 67 Updated';
+    if v_count <> 1 then raise exception 'FAIL: Alice did not see updated live article title'; end if;
+    select count(*) into v_count from public.articles where id = 'article_67_draft';
+    if v_count <> 0 then raise exception 'FAIL: Alice saw unpublished draft article'; end if;
+
+    -- Alice enrolls and records lesson progress (duplicates & negative indices normalized by trigger)
+    insert into public.course_progress (user_id, course_id, enrolled, completed_lessons)
+    values (v_alice, 'course_67_live', true, array[-1, 1, 0, 1]);
+
+    select completed_lessons into v_lessons
+    from public.course_progress
+    where user_id = v_alice and course_id = 'course_67_live';
+    if v_lessons <> array[0, 1] then
+        raise exception 'FAIL: completed_lessons not normalized, got %', v_lessons;
+    end if;
+
+    -- Aggregate count RPC reports 1 enrolled learner for course_67_live
+    select enrolled_count into v_enrolled_count
+    from public.get_course_enrollment_counts()
+    where course_id = 'course_67_live';
+    if coalesce(v_enrolled_count, 0) <> 1 then
+        raise exception 'FAIL: expected enrolled_count=1 for course_67_live, got %', v_enrolled_count;
+    end if;
+
+    -- Bob cannot read or overwrite Alice's course_progress
+    perform set_config('request.jwt.claims', '{"sub":"f6700000-0000-0000-0000-000000000003","role":"authenticated"}', true);
+    select count(*) into v_count from public.course_progress where user_id = v_alice;
+    if v_count <> 0 then raise exception 'FAIL: Bob read Alice course_progress'; end if;
+    begin
+        update public.course_progress set completed_lessons = array[]::int[] where user_id = v_alice and course_id = 'course_67_live';
+        get diagnostics v_count = row_count;
+        if v_count <> 0 then raise exception 'FAIL: Bob modified Alice course_progress'; end if;
+    end;
+
+    -- Anon cannot read course_progress or unpublished drafts, but can read published content & aggregate counts
+    reset role;
+    set local role anon;
+    begin
+        perform 1 from public.course_progress limit 1;
+        raise exception 'FAIL: anon read public.course_progress';
+    exception when insufficient_privilege then null;
+    end;
+    select count(*) into v_count from public.courses where id = 'course_67_draft';
+    if v_count <> 0 then raise exception 'FAIL: anon saw draft course'; end if;
+    select count(*) into v_count from public.articles where id = 'article_67_draft';
+    if v_count <> 0 then raise exception 'FAIL: anon saw draft article'; end if;
+    select enrolled_count into v_enrolled_count
+    from public.get_course_enrollment_counts()
+    where course_id = 'course_67_live';
+    if coalesce(v_enrolled_count, 0) <> 1 then
+        raise exception 'FAIL: anon aggregate enrollment count mismatch: %', v_enrolled_count;
+    end if;
+
+    -- Admin deletes draft items cleanly
+    reset role;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', '{"sub":"f6700000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+    delete from public.courses where id = 'course_67_draft';
+    delete from public.articles where id = 'article_67_draft';
+    select count(*) into v_count from public.courses where id = 'course_67_draft';
+    if v_count <> 0 then raise exception 'FAIL: Admin could not delete draft course'; end if;
+    select count(*) into v_count from public.articles where id = 'article_67_draft';
+    if v_count <> 0 then raise exception 'FAIL: Admin could not delete draft article'; end if;
+
+    raise notice 'PASS: Courses/articles admin CMS RLS, draft isolation, course progress normalization, and aggregate count RPC verified';
 end $$;
 
 rollback;

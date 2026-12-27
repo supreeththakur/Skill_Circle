@@ -2426,3 +2426,111 @@ fun formatBlockedUserDisplayName(
     if (handle.isNotEmpty()) return "@$handle"
     return "Blocked member (${userId.take(8)})"
 }
+
+// ==================== COURSES, ARTICLES & PROGRESS (#67) ====================
+
+data class CourseProgressSummary(
+    val enrolled: Boolean,
+    val completedIndices: Set<Int>,
+    val completedCount: Int,
+    val totalCount: Int,
+    val fraction: Float,
+    val percent: Int,
+    val isCompleted: Boolean,
+    val statusLabel: String
+)
+
+fun normalizeCompletedLessonIndices(
+    indices: Collection<Int>,
+    totalLessons: Int
+): List<Int> {
+    if (totalLessons <= 0) return emptyList()
+    return indices.filter { it in 0 until totalLessons }.distinct().sorted()
+}
+
+fun computeCourseProgress(
+    totalLessons: Int,
+    completedLessons: Set<Int>,
+    enrolled: Boolean
+): CourseProgressSummary {
+    val safeTotal = totalLessons.coerceAtLeast(0)
+    val validCompleted = normalizeCompletedLessonIndices(completedLessons, safeTotal).toSet()
+    val completedCount = validCompleted.size
+    val fraction = if (safeTotal > 0) (completedCount.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f) else 0f
+    val percent = if (safeTotal > 0) ((completedCount * 100) / safeTotal).coerceIn(0, 100) else 0
+    val isCompleted = safeTotal > 0 && completedCount >= safeTotal
+    val statusLabel = when {
+        !enrolled && completedCount == 0 -> "Not enrolled"
+        isCompleted -> "Completed ($completedCount/$safeTotal)"
+        completedCount > 0 -> "$completedCount / $safeTotal lessons done ($percent%)"
+        enrolled -> "Enrolled · 0 / $safeTotal lessons done"
+        else -> "Not enrolled"
+    }
+    return CourseProgressSummary(
+        enrolled = enrolled,
+        completedIndices = validCompleted,
+        completedCount = completedCount,
+        totalCount = safeTotal,
+        fraction = fraction,
+        percent = percent,
+        isCompleted = isCompleted,
+        statusLabel = statusLabel
+    )
+}
+
+fun formatEnrollmentCountLabel(enrolledCount: Int): String = when {
+    enrolledCount <= 0 -> "Self-paced"
+    enrolledCount == 1 -> "1 enrolled"
+    else -> "$enrolledCount enrolled"
+}
+
+fun parseLessonsText(raw: String): List<String> = raw
+    .lineSequence()
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .toList()
+
+fun slugifyContentId(rawTitle: String, prefix: String): String {
+    val slug = rawTitle.lowercase()
+        .replace(Regex("[^a-z0-9]+"), "_")
+        .trim('_')
+        .take(40)
+    return if (slug.length >= 2) slug else "${prefix.trim('_')}_item"
+}
+
+fun validateCourseDraft(
+    title: String,
+    instructor: String,
+    category: String,
+    durationLabel: String,
+    summary: String,
+    lessons: List<String>
+): String? {
+    if (title.trim().length < 2) return "Course title must be at least 2 characters."
+    if (instructor.trim().isEmpty()) return "Instructor name is required."
+    if (category.trim().isEmpty()) return "Category is required."
+    if (durationLabel.trim().isEmpty()) return "Duration label is required (e.g. 2 h 30m)."
+    if (summary.trim().length < 10) return "Summary must be at least 10 characters."
+    if (lessons.isEmpty()) return "Add at least one lesson (one per line)."
+    return null
+}
+
+fun validateArticleDraft(
+    title: String,
+    excerpt: String,
+    fullBody: String
+): String? {
+    if (title.trim().length < 2) return "Article title must be at least 2 characters."
+    if (excerpt.trim().length < 10) return "Short excerpt must be at least 10 characters."
+    if (fullBody.trim().length < 20) return "Article body must be at least 20 characters."
+    return null
+}
+
+fun <A> resolveOfflineArticlesFallback(
+    cachedArticles: List<A>,
+    seedArticles: List<A>
+): Pair<List<A>, CatalogSource> = when {
+    cachedArticles.isNotEmpty() -> cachedArticles to CatalogSource.CACHED
+    seedArticles.isNotEmpty() -> seedArticles to CatalogSource.SEED_FALLBACK
+    else -> emptyList<A>() to CatalogSource.EMPTY
+}

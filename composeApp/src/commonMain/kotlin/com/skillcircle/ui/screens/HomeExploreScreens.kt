@@ -53,6 +53,7 @@ import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.Course
+import com.skillcircle.model.CourseProgressSummary
 import com.skillcircle.model.ExploreArticle
 import com.skillcircle.model.ExploreSortOption
 import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
@@ -67,6 +68,7 @@ import com.skillcircle.model.emptyExploreMessage
 import com.skillcircle.model.filterAndSortExploreMentors
 import com.skillcircle.model.findBookedSwapConflict
 import com.skillcircle.model.formatAvailabilitySummary
+import com.skillcircle.model.formatEnrollmentCountLabel
 import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatLocalSlotLabel
 import com.skillcircle.model.formatReviewCountLabel
@@ -103,6 +105,7 @@ import com.skillcircle.ui.icons.BellIcon
 import com.skillcircle.ui.icons.BookmarkRibbonIcon
 import com.skillcircle.ui.icons.CalendarIcon
 import com.skillcircle.ui.icons.ChatBubbleOutlineIcon
+import com.skillcircle.ui.icons.CheckIcon
 import com.skillcircle.ui.icons.CloseXIcon
 import com.skillcircle.ui.icons.FilterSlidersIcon
 import com.skillcircle.ui.icons.MoreDotsIcon
@@ -1192,8 +1195,12 @@ fun SearchExploreScreen(
         }
 
         // Free Learning Courses (full-bleed edge-to-edge scrolling)
-        if (store.courses.isNotEmpty() && query.isEmpty()) {
+        val visibleCourses = store.courses.filter { it.isPublished || store.isAdmin }
+        if (visibleCourses.isNotEmpty() && query.isEmpty()) {
             item {
+                // Read revision so progress badges update live when lessons/enrollment change.
+                @Suppress("UNUSED_VARIABLE")
+                val progressRev = store.courseProgressRevision
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -1208,21 +1215,42 @@ fun SearchExploreScreen(
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(store.courses, key = { _, course -> course.id }) { _, course ->
+                        itemsIndexed(visibleCourses, key = { _, course -> course.id }) { _, course ->
+                            val progress = store.courseProgressFor(course)
                             GlassCard(
-                                modifier = Modifier.width(230.dp),
+                                modifier = Modifier.width(244.dp),
                                 cornerRadius = 22.dp,
                                 contentPadding = PaddingValues(14.dp),
                                 onClick = { store.selectedCourseModal = course }
                             ) {
-                                Column {
-                                    Text(
-                                        text = course.category.uppercase(),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = SkillCircleColors.Accent
-                                    )
-                                    Spacer(Modifier.height(4.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = course.category.uppercase(),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SkillCircleColors.Accent
+                                        )
+                                        if (!course.isPublished) {
+                                            GlassTag(text = "Draft", dark = true)
+                                        } else if (progress.isCompleted) {
+                                            GlassTag(
+                                                text = "Done",
+                                                backgroundColor = SkillCircleColors.TagMintBg,
+                                                textColor = SkillCircleColors.TagMintText
+                                            )
+                                        } else if (progress.enrolled) {
+                                            GlassTag(
+                                                text = "${progress.completedCount}/${progress.totalCount}",
+                                                backgroundColor = SkillCircleColors.TagBlueBg,
+                                                textColor = SkillCircleColors.TagBlueText
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = course.title,
                                         fontSize = 15.sp,
@@ -1231,12 +1259,105 @@ fun SearchExploreScreen(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Spacer(Modifier.height(6.dp))
                                     Text(
-                                        text = "${course.instructor} · ${course.durationLabel}",
+                                        text = "${course.instructor} · ${course.durationLabel} · ${formatEnrollmentCountLabel(course.enrolledCount)}",
                                         fontSize = 12.sp,
                                         color = SkillCircleColors.Secondary,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (progress.enrolled || progress.completedCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(5.dp)
+                                                .clip(CircleShape)
+                                                .background(SkillCircleColors.Ink.copy(alpha = 0.08f))
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(progress.fraction)
+                                                    .height(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (progress.isCompleted) SkillCircleColors.Success
+                                                        else SkillCircleColors.Accent
+                                                    )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Reading & guides (backend-managed articles, #67)
+        val visibleArticles = store.articles.filter { it.isPublished || store.isAdmin }
+        if (visibleArticles.isNotEmpty() && query.isEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Reading & guides",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        itemsIndexed(visibleArticles, key = { _, article -> article.id }) { _, article ->
+                            GlassCard(
+                                modifier = Modifier.width(260.dp),
+                                cornerRadius = 22.dp,
+                                contentPadding = PaddingValues(14.dp),
+                                onClick = { store.selectedArticleModal = article }
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Image(
+                                        painter = painterResource(article.coverImage),
+                                        contentDescription = article.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(104.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (article.isFeatured) {
+                                            GlassTag(
+                                                text = "Featured",
+                                                backgroundColor = SkillCircleColors.TagPeachBg,
+                                                textColor = SkillCircleColors.TagPeachText
+                                            )
+                                        }
+                                        if (!article.isPublished) {
+                                            GlassTag(text = "Draft", dark = true)
+                                        }
+                                    }
+                                    Text(
+                                        text = article.title,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SkillCircleColors.Ink,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = article.excerpt,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        color = SkillCircleColors.Secondary,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -2264,8 +2385,13 @@ fun RequestSwapScreen(
 @Composable
 fun CourseDetailDialog(
     course: Course,
+    progress: CourseProgressSummary,
     isBookmarked: Boolean,
+    isSignedIn: Boolean,
+    isReadOnlyOffline: Boolean,
     onBookmark: () -> Unit,
+    onToggleEnroll: () -> Unit,
+    onToggleLesson: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -2295,19 +2421,38 @@ fun CourseDetailDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Image(
                     painter = painterResource(course.thumbnail),
                     contentDescription = course.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(132.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .border(1.dp, Color.White, RoundedCornerShape(16.dp))
                 )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassTag(text = course.category)
+                    if (!course.isPublished) {
+                        GlassTag(text = "Draft", dark = true)
+                    }
+                    if (progress.isCompleted) {
+                        GlassTag(
+                            text = "Completed",
+                            backgroundColor = SkillCircleColors.TagMintBg,
+                            textColor = SkillCircleColors.TagMintText
+                        )
+                    }
+                }
                 Text(
-                    text = "${course.instructor} · ${course.durationLabel} · ${course.studentsLabel}",
+                    text = "${course.instructor} · ${course.durationLabel} · ${formatEnrollmentCountLabel(course.enrolledCount)}",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SkillCircleColors.Secondary
@@ -2318,23 +2463,142 @@ fun CourseDetailDialog(
                     lineHeight = 20.sp,
                     color = SkillCircleColors.Ink
                 )
-                course.lessons.forEach { lesson ->
+                // Progress summary bar
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SkillCircleColors.White.copy(alpha = 0.65f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Your progress",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Text(
+                            text = progress.statusLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (progress.isCompleted) SkillCircleColors.Success else SkillCircleColors.Secondary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(CircleShape)
+                            .background(SkillCircleColors.Ink.copy(alpha = 0.1f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress.fraction)
+                                .height(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (progress.isCompleted) SkillCircleColors.Success
+                                    else SkillCircleColors.Accent
+                                )
+                        )
+                    }
+                }
+                if (isReadOnlyOffline) {
                     Text(
-                        text = "• $lesson",
-                        fontSize = 13.sp,
+                        text = "Offline read-only mode. Reconnect to enroll or save lesson progress.",
+                        fontSize = 12.sp,
+                        color = SkillCircleColors.Accent
+                    )
+                } else if (!isSignedIn) {
+                    Text(
+                        text = "Sign in to enroll and track completed lessons across devices.",
+                        fontSize = 12.sp,
                         color = SkillCircleColors.Secondary
                     )
+                }
+                Text(
+                    text = "Lessons (tap to mark complete)",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkillCircleColors.Ink
+                )
+                course.lessons.forEachIndexed { idx, lesson ->
+                    val done = idx in progress.completedIndices
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (done) SkillCircleColors.TagMintBg.copy(alpha = 0.8f)
+                                else SkillCircleColors.White.copy(alpha = 0.55f)
+                            )
+                            .clickable(enabled = !isReadOnlyOffline) { onToggleLesson(idx) }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(if (done) SkillCircleColors.Success else Color.Transparent)
+                                .border(
+                                    width = 1.5.dp,
+                                    color = if (done) SkillCircleColors.Success else SkillCircleColors.Faint,
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (done) {
+                                CheckIcon(tint = Color.White, size = 13.dp)
+                            }
+                        }
+                        Text(
+                            text = lesson,
+                            fontSize = 13.sp,
+                            fontWeight = if (done) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (done) SkillCircleColors.TagMintText else SkillCircleColors.Ink,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            PrimaryButton(
-                text = "Start learning",
-                height = 42.dp,
-                fontSize = 14,
-                onClick = onDismiss,
-                modifier = Modifier.width(140.dp)
-            )
+            if (!progress.enrolled && !isReadOnlyOffline) {
+                PrimaryButton(
+                    text = if (isSignedIn) "Enroll" else "Close",
+                    height = 42.dp,
+                    fontSize = 14,
+                    onClick = { if (isSignedIn) onToggleEnroll() else onDismiss() },
+                    modifier = Modifier.width(120.dp)
+                )
+            } else {
+                PrimaryButton(
+                    text = "Done",
+                    height = 42.dp,
+                    fontSize = 14,
+                    onClick = onDismiss,
+                    modifier = Modifier.width(104.dp)
+                )
+            }
+        },
+        dismissButton = {
+            if (progress.enrolled && !isReadOnlyOffline) {
+                TextButton(onClick = onToggleEnroll) {
+                    Text("Unenroll", color = SkillCircleColors.Secondary)
+                }
+            } else if (!progress.enrolled && isSignedIn && !isReadOnlyOffline) {
+                TextButton(onClick = onDismiss) {
+                    Text("Close", color = SkillCircleColors.Secondary)
+                }
+            }
         }
     )
 }
@@ -2349,12 +2613,17 @@ fun ArticleDetailDialog(
         containerColor = SkillCircleColors.Base,
         shape = RoundedCornerShape(26.dp),
         title = {
-            Text(
-                text = article.title,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = SkillCircleColors.Ink
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = article.title,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = SkillCircleColors.Ink
+                )
+                if (!article.isPublished) {
+                    GlassTag(text = "Draft", dark = true)
+                }
+            }
         },
         text = {
             Column(

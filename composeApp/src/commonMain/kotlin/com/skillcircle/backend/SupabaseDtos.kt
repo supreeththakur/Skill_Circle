@@ -194,12 +194,13 @@ data class CourseRow(
     val id: String,
     val title: String,
     val instructor: String,
-    @SerialName("students_label") val studentsLabel: String,
+    @SerialName("students_label") val studentsLabel: String = "",
     @SerialName("duration_label") val durationLabel: String,
     @SerialName("thumbnail_key") val thumbnailKey: String = "course_ux_designer",
     val category: String,
     val summary: String,
-    val lessons: List<String> = emptyList()
+    val lessons: List<String> = emptyList(),
+    @SerialName("is_published") val isPublished: Boolean = true
 )
 
 @Serializable
@@ -222,6 +223,7 @@ data class CachedPublicCatalog(
     val mentors: List<MentorRow> = emptyList(),
     val courses: List<CourseRow> = emptyList(),
     val communities: List<CommunityRow> = emptyList(),
+    val articles: List<ArticleRow> = emptyList(),
     @SerialName("cached_at_epoch_ms") val cachedAtEpochMs: Long = 0L
 )
 
