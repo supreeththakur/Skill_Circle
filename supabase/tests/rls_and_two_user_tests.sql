@@ -476,6 +476,9 @@ end $$;
 -- Restore Alice JWT for subsequent checks
 set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
 
+-- Withdraw test_ntf_swap so later two-user swap tests do not collide with the active COUNTER_PROPOSED index (#58)
+delete from public.swap_requests where id = 'test_ntf_swap';
+
 -- 8. Verify forged credit history insert is blocked
 do $$
 begin
