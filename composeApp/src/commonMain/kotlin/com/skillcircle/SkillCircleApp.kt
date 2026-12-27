@@ -78,6 +78,9 @@ import com.skillcircle.backend.BackendStatus
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.MAX_REPORT_DETAILS_LENGTH
+import com.skillcircle.model.REPORT_REASONS
+import com.skillcircle.model.isUuid
 import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.bindAuthDeepLinkCallback
 import com.skillcircle.platform.bindNativeAppleTabCallbacks
@@ -630,57 +633,136 @@ fun SkillCircleApp() {
         // Report User dialog (#61)
         val reportTarget = store.reportTargetMentor
         if (reportTarget != null) {
-            val reasons = listOf("Spam or scam", "Harassment", "No-show", "Inappropriate content", "Other")
-            var selectedReason by remember(reportTarget.id) { mutableStateOf(reasons.first()) }
+            var selectedReason by remember(reportTarget.id) { mutableStateOf(REPORT_REASONS.first()) }
             var reportDetails by remember(reportTarget.id) { mutableStateOf("") }
+            val submittedName = store.reportSubmittedTargetName
+            val submittedReason = store.reportSubmittedReason
+            val submissionError = store.reportSubmissionError
+            val isSubmitting = store.isSubmittingReport
+            val isConfirmed = submittedName != null
+            val canBlockTarget = reportTarget.id != store.currentUserId &&
+                !store.isUserBlocked(reportTarget.id) &&
+                isUuid(reportTarget.id)
             AlertDialog(
-                onDismissRequest = { store.reportTargetMentor = null },
+                onDismissRequest = { if (!isSubmitting) store.dismissReportDialog() },
                 containerColor = SkillCircleColors.Base,
                 shape = RoundedCornerShape(26.dp),
-                title = { Text("Report ${reportTarget.name}", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
+                title = {
+                    Text(
+                        text = if (isConfirmed) "Report submitted" else "Report ${reportTarget.name}",
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        reasons.forEach { reason ->
-                            val selected = selectedReason == reason
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) SkillCircleColors.Ink else Color.White.copy(alpha = 0.78f))
-                                    .clickable { selectedReason = reason }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
+                    if (isConfirmed) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Your report against $submittedName for \"$submittedReason\" has been saved for moderation review.",
+                                color = SkillCircleColors.Ink,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "Our team will review it. If you want to stop seeing or hearing from this member immediately, you can also block them.",
+                                color = SkillCircleColors.Secondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Select a reason for reporting this member.",
+                                color = SkillCircleColors.Secondary,
+                                fontSize = 13.sp
+                            )
+                            REPORT_REASONS.forEach { reason ->
+                                val selected = selectedReason == reason
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) SkillCircleColors.Ink else Color.White.copy(alpha = 0.78f))
+                                        .clickable(enabled = !isSubmitting) {
+                                            selectedReason = reason
+                                            store.reportSubmissionError = null
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = reason,
+                                        color = if (selected) Color.White else SkillCircleColors.Ink,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                            com.skillcircle.ui.components.GlassTextField(
+                                value = reportDetails,
+                                onValueChange = {
+                                    if (it.length <= MAX_REPORT_DETAILS_LENGTH) {
+                                        reportDetails = it
+                                        store.reportSubmissionError = null
+                                    }
+                                },
+                                placeholder = if (selectedReason == "Other") {
+                                    "Describe the issue (required for Other)..."
+                                } else {
+                                    "Optional details for moderators..."
+                                },
+                                height = 74.dp,
+                                singleLine = false
+                            )
+                            if (!submissionError.isNullOrBlank()) {
                                 Text(
-                                    text = reason,
-                                    color = if (selected) Color.White else SkillCircleColors.Ink,
-                                    fontSize = 14.sp
+                                    text = submissionError,
+                                    color = SkillCircleColors.Accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
-                        com.skillcircle.ui.components.GlassTextField(
-                            value = reportDetails,
-                            onValueChange = { if (it.length <= 500) reportDetails = it },
-                            placeholder = "Optional details for moderators...",
-                            height = 68.dp,
-                            singleLine = false
-                        )
                     }
                 },
                 confirmButton = {
-                    PrimaryButton(
-                        text = "Submit report",
-                        height = 42.dp,
-                        fontSize = 14,
-                        onClick = {
-                            store.submitUserReport(reportTarget, selectedReason, reportDetails)
-                            store.reportTargetMentor = null
-                        },
-                        modifier = Modifier.width(142.dp)
-                    )
+                    if (isConfirmed) {
+                        PrimaryButton(
+                            text = "Done",
+                            height = 42.dp,
+                            fontSize = 14,
+                            onClick = { store.dismissReportDialog() },
+                            modifier = Modifier.width(120.dp)
+                        )
+                    } else {
+                        PrimaryButton(
+                            text = if (isSubmitting) "Submitting..." else "Submit report",
+                            height = 42.dp,
+                            fontSize = 14,
+                            enabled = !isSubmitting,
+                            onClick = {
+                                store.submitUserReport(reportTarget, selectedReason, reportDetails)
+                            },
+                            modifier = Modifier.width(148.dp)
+                        )
+                    }
                 },
                 dismissButton = {
-                    TextButton(onClick = { store.reportTargetMentor = null }) {
-                        Text("Cancel", color = SkillCircleColors.Secondary)
+                    if (isConfirmed && canBlockTarget) {
+                        TextButton(
+                            onClick = {
+                                val targetId = reportTarget.id
+                                val targetName = reportTarget.name
+                                store.dismissReportDialog()
+                                store.blockUser(targetId, targetName)
+                            }
+                        ) {
+                            Text("Block user", color = SkillCircleColors.Accent)
+                        }
+                    } else if (!isConfirmed) {
+                        TextButton(
+                            enabled = !isSubmitting,
+                            onClick = { store.dismissReportDialog() }
+                        ) {
+                            Text("Cancel", color = SkillCircleColors.Secondary)
+                        }
                     }
                 }
             )

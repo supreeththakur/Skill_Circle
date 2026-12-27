@@ -1300,6 +1300,31 @@ fun MentorProfileScreen(
         }
         return
     }
+    if (store.isUserBlocked(mentor.id)) {
+        Column(modifier = modifier.fillMaxSize()) {
+            GlassTopBar(title = "Profile", onBack = { store.navigateBack() })
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                GlassCard(cornerRadius = 24.dp, contentPadding = PaddingValues(22.dp)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("You blocked ${mentor.name}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                        Text(
+                            text = "Unblock this member to view their profile, swap skills, or message them.",
+                            fontSize = 14.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SecondaryButton(text = "Go back", height = 42.dp, onClick = { store.navigateBack() }, modifier = Modifier.width(120.dp))
+                            PrimaryButton(text = "Unblock", height = 42.dp, onClick = { store.unblockUser(mentor.id) }, modifier = Modifier.width(120.dp))
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     LaunchedEffect(mentor.id) {
         store.loadReviewsFor(mentor.id)
         store.loadAvailabilityFor(mentor.id)
@@ -1352,20 +1377,22 @@ fun MentorProfileScreen(
                                     store.navigate(AppRoute.ScheduleClass())
                                 }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Report user issue") },
-                                onClick = {
-                                    showMenu = false
-                                    store.reportTargetMentor = mentor
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Block user") },
-                                onClick = {
-                                    showMenu = false
-                                    store.blockUser(mentor.id, mentor.name)
-                                }
-                            )
+                            if (mentor.id != store.currentUserId) {
+                                DropdownMenuItem(
+                                    text = { Text("Report user issue") },
+                                    onClick = {
+                                        showMenu = false
+                                        store.openReportDialog(mentor)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Block user") },
+                                    onClick = {
+                                        showMenu = false
+                                        store.blockUser(mentor.id, mentor.name)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1676,6 +1703,31 @@ fun RequestSwapScreen(
                     Text("Member not found", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
                     Text("Cannot create a swap request without a valid member profile.", fontSize = 14.sp, color = SkillCircleColors.Secondary)
                     SecondaryButton(text = "Go back", height = 44.dp, onClick = { store.navigateBack() }, modifier = Modifier.width(150.dp))
+                }
+            }
+        }
+        return
+    }
+    if (store.isUserBlocked(mentor.id)) {
+        Column(modifier = modifier.fillMaxSize()) {
+            GlassTopBar(title = "Request a swap", onBack = { store.navigateBack() })
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                GlassCard(cornerRadius = 24.dp, contentPadding = PaddingValues(22.dp)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("You blocked ${mentor.name}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                        Text(
+                            text = "Unblock this member to view their profile, swap skills, or message them.",
+                            fontSize = 14.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SecondaryButton(text = "Go back", height = 42.dp, onClick = { store.navigateBack() }, modifier = Modifier.width(120.dp))
+                            PrimaryButton(text = "Unblock", height = 42.dp, onClick = { store.unblockUser(mentor.id) }, modifier = Modifier.width(120.dp))
+                        }
+                    }
                 }
             }
         }

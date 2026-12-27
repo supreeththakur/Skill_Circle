@@ -1540,8 +1540,12 @@ begin
     if v_count <> 0 then raise exception 'FAIL: anon read % scheduled_classes', v_count; end if;
     select count(*) into v_count from public.notifications;
     if v_count <> 0 then raise exception 'FAIL: anon read % notifications', v_count; end if;
-    select count(*) into v_count from public.reports;
-    if v_count <> 0 then raise exception 'FAIL: anon read % reports', v_count; end if;
+    begin
+        select count(*) into v_count from public.reports;
+        if v_count <> 0 then raise exception 'FAIL: anon read % reports', v_count; end if;
+    exception when insufficient_privilege then
+        null;
+    end;
     select count(*) into v_count from public.history_logs;
     if v_count <> 0 then raise exception 'FAIL: anon read % history_logs', v_count; end if;
 
@@ -2470,6 +2474,167 @@ begin
     end if;
 
     raise notice 'PASS: Real reviews table, RLS, class completion persistence, directory aggregates, and cleanup verified';
+end $$;
+
+-- 31. Verify hardened reports & blocks RLS, search exclusion, and moderation resolution (#61)
+reset role;
+insert into auth.users (id, email) values
+    ('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'admin.test@example.com')
+on conflict (id) do nothing;
+insert into public.user_roles (user_id, role) values
+    ('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'admin')
+on conflict (user_id, role) do nothing;
+update public.profiles
+   set username = 'mod_alice', first_name = 'Alice', last_name = 'Mod'
+ where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+update public.profiles
+   set username = 'mod_bob', first_name = 'Bob', last_name = 'Mod'
+ where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+update public.profiles
+   set username = 'mod_charlie', first_name = 'Charlie', last_name = 'Mod'
+ where id = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+-- Anon cannot read blocks or call get_my_blocked_users()
+set local role anon;
+do $$
+declare
+    v_count int;
+begin
+    begin
+        select count(*) into v_count from public.blocks;
+        if v_count <> 0 then
+            raise exception 'FAIL: anon read % blocks', v_count;
+        end if;
+    exception when insufficient_privilege then
+        null;
+    end;
+    begin
+        perform * from public.get_my_blocked_users();
+        raise exception 'FAIL: anon invoked get_my_blocked_users()';
+    exception when insufficient_privilege then
+        null;
+    end;
+    raise notice 'PASS: anon denied from blocks and get_my_blocked_users()';
+end $$;
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_alice uuid := 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    v_bob uuid := 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    v_admin uuid := 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+    v_count int;
+    v_row public.reports%rowtype;
+begin
+    -- Self-block rejected (by RLS with check or table check constraint)
+    begin
+        insert into public.blocks (blocker_id, blocked_user_id) values (v_alice, v_alice);
+        raise exception 'FAIL: Self-block allowed';
+    exception when insufficient_privilege or check_violation then
+        null;
+    end;
+
+    -- Cross-user spoofed block rejected
+    begin
+        insert into public.blocks (blocker_id, blocked_user_id) values (v_bob, v_alice);
+        raise exception 'FAIL: Alice inserted block on behalf of Bob';
+    exception when insufficient_privilege then
+        null;
+    end;
+
+    -- Alice blocks Bob
+    insert into public.blocks (blocker_id, blocked_user_id) values (v_alice, v_bob)
+    on conflict (blocker_id, blocked_user_id) do nothing;
+
+    -- Alice sees Bob in get_my_blocked_users(), NOT in search_members()
+    select count(*) into v_count from public.get_my_blocked_users() where blocked_user_id = v_bob;
+    if v_count <> 1 then
+        raise exception 'FAIL: Alice get_my_blocked_users missing Bob';
+    end if;
+    select count(*) into v_count from public.search_members('mod_bob', 20, 0) where id = v_bob;
+    if v_count <> 0 then
+        raise exception 'FAIL: Blocked user Bob still appeared in Alice search_members()';
+    end if;
+
+    -- Bob cannot see or delete Alice's block row
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select count(*) into v_count from public.blocks where blocker_id = v_alice and blocked_user_id = v_bob;
+    if v_count <> 0 then
+        raise exception 'FAIL: Bob saw Alice block row';
+    end if;
+    delete from public.blocks where blocker_id = v_alice and blocked_user_id = v_bob;
+    get diagnostics v_count = row_count;
+    if v_count <> 0 then
+        raise exception 'FAIL: Bob deleted Alice block row';
+    end if;
+
+    -- Charlie still sees Bob in search_members()
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    select count(*) into v_count from public.search_members('mod_bob', 20, 0) where id = v_bob;
+    if v_count <> 1 then
+        raise exception 'FAIL: Third user Charlie could not see Bob in search_members()';
+    end if;
+
+    -- Alice unblocks Bob -> Bob reappears in search_members()
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    delete from public.blocks where blocker_id = v_alice and blocked_user_id = v_bob;
+    select count(*) into v_count from public.search_members('mod_bob', 20, 0) where id = v_bob;
+    if v_count <> 1 then
+        raise exception 'FAIL: Unblocked Bob did not reappear in Alice search_members()';
+    end if;
+
+    -- Self-report rejected
+    begin
+        insert into public.reports (id, reporter_id, reported_user_id, reported_name, reason)
+        values ('test_mod_self', v_alice, v_alice, 'Alice', 'Self report attempt');
+        raise exception 'FAIL: Self-report allowed';
+    exception when others then
+        if sqlerrm not ilike '%check%' and sqlerrm not ilike '%policy%' and sqlerrm not ilike '%yourself%' then
+            raise exception 'FAIL: Unexpected self-report error: %', sqlerrm;
+        end if;
+    end;
+
+    -- Forged pre-resolved report on insert rejected
+    begin
+        insert into public.reports (id, reporter_id, reported_user_id, reported_name, reason, status)
+        values ('test_mod_forged', v_alice, v_bob, 'Bob', 'Forged status', 'reviewed');
+        raise exception 'FAIL: Reporter inserted pre-reviewed report';
+    exception when others then
+        if sqlerrm not ilike '%policy%' and sqlerrm not ilike '%open%' then
+            raise exception 'FAIL: Unexpected forged report error: %', sqlerrm;
+        end if;
+    end;
+
+    -- Legitimate open report inserted by Alice
+    insert into public.reports (id, reporter_id, reported_user_id, reported_name, reason, details)
+    values ('test_mod_open_1', v_alice, v_bob, 'Bob', 'Harassment', 'Repeated rude messages');
+
+    -- Admin resolves report -> sets resolved_by, resolved_at, status, resolution_note
+    perform set_config('request.jwt.claims', '{"sub":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee","role":"authenticated"}', true);
+    update public.reports
+       set status = 'dismissed',
+           resolution_note = 'Reviewed transcript; no violation'
+     where id = 'test_mod_open_1';
+    select * into v_row from public.reports where id = 'test_mod_open_1';
+    if v_row.status <> 'dismissed'
+       or v_row.resolution_note <> 'Reviewed transcript; no violation'
+       or v_row.resolved_by is distinct from v_admin
+       or v_row.resolved_at is null then
+        raise exception 'FAIL: Admin resolution metadata missing on report (%)', v_row;
+    end if;
+
+    -- Admin cannot tamper with immutable reason
+    begin
+        update public.reports set reason = 'Tampered reason' where id = 'test_mod_open_1';
+        raise exception 'FAIL: Admin mutated immutable report reason';
+    exception when others then
+        if sqlerrm not ilike '%immutable%' then
+            raise exception 'FAIL: Unexpected immutable error: %', sqlerrm;
+        end if;
+    end;
+
+    raise notice 'PASS: Hardened reports & blocks RLS, search exclusion, and admin resolution metadata verified';
 end $$;
 
 rollback;

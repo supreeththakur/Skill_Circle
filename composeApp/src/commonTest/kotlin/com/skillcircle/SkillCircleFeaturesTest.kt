@@ -6,9 +6,25 @@ import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.ReviewRow
 import com.skillcircle.backend.SupabaseBackend
+import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AvailabilitySlot
+import com.skillcircle.model.ChatThread
 import com.skillcircle.model.DEFAULT_SWAP_EXPIRY_MILLIS
+import com.skillcircle.model.MAX_REPORT_DETAILS_LENGTH
+import com.skillcircle.model.MAX_REPORT_REASON_LENGTH
+import com.skillcircle.model.REPORT_REASONS
+import com.skillcircle.model.REPORT_STATUS_DISMISSED
+import com.skillcircle.model.REPORT_STATUS_OPEN
+import com.skillcircle.model.REPORT_STATUS_REVIEWED
+import com.skillcircle.model.filterAdminReportsByStatus
+import com.skillcircle.model.filterBlockedSwaps
+import com.skillcircle.model.filterBlockedThreads
+import com.skillcircle.model.formatBlockedUserDisplayName
+import com.skillcircle.model.isPartnerBlocked
+import com.skillcircle.model.isReportOpen
+import com.skillcircle.model.normalizeReportStatus
+import com.skillcircle.model.validateReportSubmission
 import com.skillcircle.model.canAcceptOrDeclineSwap
 import com.skillcircle.model.canCounterProposeSwap
 import com.skillcircle.model.canWithdrawPendingSwap
@@ -1902,5 +1918,145 @@ class SkillCircleFeaturesTest {
         )
         assertEquals(setOf(day, otherDay), datesWithTimetableClassesInWeek(all, week, statusFilter = null))
         assertEquals(setOf(otherDay), datesWithTimetableClassesInWeek(all, week, statusFilter = ScheduledClassStatus.COMPLETED))
+    }
+
+    @Test
+    fun reportValidationAndAdminModerationQueueFiltering() {
+        assertTrue(REPORT_REASONS.contains("Spam or scam"))
+        assertTrue(REPORT_REASONS.contains("Harassment"))
+        assertTrue(REPORT_REASONS.contains("Other"))
+
+        // Reason validation
+        assertNotNull(validateReportSubmission("", ""))
+        assertNotNull(validateReportSubmission("Hi", ""))
+        assertNotNull(validateReportSubmission("a".repeat(MAX_REPORT_REASON_LENGTH + 1), ""))
+        assertNotNull(validateReportSubmission("Other", ""))
+        assertNotNull(validateReportSubmission("Other", "no"))
+        assertNotNull(validateReportSubmission("Spam or scam", "x".repeat(MAX_REPORT_DETAILS_LENGTH + 1)))
+        assertNull(validateReportSubmission("Spam or scam", ""))
+        assertNull(validateReportSubmission("Other", "Repeated scam links in chat"))
+
+        // Status normalization
+        assertEquals(REPORT_STATUS_OPEN, normalizeReportStatus("open"))
+        assertEquals(REPORT_STATUS_OPEN, normalizeReportStatus("unknown"))
+        assertEquals(REPORT_STATUS_REVIEWED, normalizeReportStatus("REVIEWED"))
+        assertEquals(REPORT_STATUS_DISMISSED, normalizeReportStatus(" Dismissed "))
+        assertTrue(isReportOpen("open"))
+        assertFalse(isReportOpen("reviewed"))
+        assertFalse(isReportOpen("dismissed"))
+
+        // Queue filtering
+        val rOpen = AdminReportItem(
+            id = "rpt_1",
+            initials = "AB",
+            name = "Alice B",
+            reason = "Spam or scam",
+            resolved = false,
+            details = "Sent phishing link",
+            status = REPORT_STATUS_OPEN,
+            createdAt = "2026-12-27T10:00:00Z"
+        )
+        val rReviewed = AdminReportItem(
+            id = "rpt_2",
+            initials = "CD",
+            name = "Charlie D",
+            reason = "Harassment",
+            resolved = true,
+            status = REPORT_STATUS_REVIEWED,
+            resolutionNote = "Warned user"
+        )
+        val rDismissed = AdminReportItem(
+            id = "rpt_3",
+            initials = "EF",
+            name = "Eve F",
+            reason = "No-show",
+            resolved = true,
+            status = REPORT_STATUS_DISMISSED,
+            resolutionNote = "Verified rescheduled"
+        )
+        val all = listOf(rOpen, rReviewed, rDismissed)
+
+        assertEquals(listOf("rpt_1"), filterAdminReportsByStatus(all, REPORT_STATUS_OPEN).map { it.id })
+        assertEquals(listOf("rpt_2"), filterAdminReportsByStatus(all, REPORT_STATUS_REVIEWED).map { it.id })
+        assertEquals(listOf("rpt_3"), filterAdminReportsByStatus(all, REPORT_STATUS_DISMISSED).map { it.id })
+        assertEquals(listOf("rpt_1", "rpt_2", "rpt_3"), filterAdminReportsByStatus(all, "all").map { it.id })
+    }
+
+    @Test
+    fun blockingFiltersSwapsThreadsAndFormatsNames() {
+        val me = "11111111-1111-1111-1111-111111111111"
+        val bob = "22222222-2222-2222-2222-222222222222"
+        val charlie = "33333333-3333-3333-3333-333333333333"
+        val blocked = setOf(bob)
+
+        assertTrue(isPartnerBlocked(bob, blocked))
+        assertFalse(isPartnerBlocked(charlie, blocked))
+        assertFalse(isPartnerBlocked(null, blocked))
+
+        val swaps = listOf(
+            SwapEntry(
+                id = "sw_bob_in",
+                mentorId = bob,
+                isSentByMe = false,
+                status = SwapStatus.PENDING,
+                senderId = bob,
+                recipientId = me
+            ),
+            SwapEntry(
+                id = "sw_bob_out",
+                mentorId = bob,
+                isSentByMe = true,
+                status = SwapStatus.PENDING,
+                senderId = me,
+                recipientId = bob
+            ),
+            SwapEntry(
+                id = "sw_charlie",
+                mentorId = charlie,
+                isSentByMe = false,
+                status = SwapStatus.ACCEPTED,
+                senderId = charlie,
+                recipientId = me
+            )
+        )
+        assertEquals(listOf("sw_charlie"), filterBlockedSwaps(swaps, blocked, me).map { it.id })
+        assertEquals(listOf("sw_bob_in", "sw_bob_out", "sw_charlie"), filterBlockedSwaps(swaps, emptySet(), me).map { it.id })
+
+        val threads = listOf(
+            ChatThread(
+                id = "th_bob",
+                mentorId = bob,
+                title = "Bob",
+                subtitlePreview = "Hi",
+                timeLabel = "10:00",
+                avatar = Res.drawable.avatar_james,
+                isOnline = true,
+                hasUnread = true,
+                messages = emptyList(),
+                creatorId = bob,
+                peerId = me
+            ),
+            ChatThread(
+                id = "th_charlie",
+                mentorId = charlie,
+                title = "Charlie",
+                subtitlePreview = "Hello",
+                timeLabel = "11:00",
+                avatar = Res.drawable.avatar_james,
+                isOnline = true,
+                hasUnread = false,
+                messages = emptyList(),
+                creatorId = me,
+                peerId = charlie
+            )
+        )
+        assertEquals(listOf("th_charlie"), filterBlockedThreads(threads, blocked, me).map { it.id })
+        assertEquals(listOf("th_bob", "th_charlie"), filterBlockedThreads(threads, emptySet(), me).map { it.id })
+
+        // Display name resolution priority
+        assertEquals("Bob Jones", formatBlockedUserDisplayName(bob, "Bob", "Jones", "bobj", "Fallback"))
+        assertEquals("Fallback Name", formatBlockedUserDisplayName(bob, "", "", "bobj", "Fallback Name"))
+        assertEquals("@bobj", formatBlockedUserDisplayName(bob, "", "", "@bobj", ""))
+        assertEquals("Blocked member (22222222)", formatBlockedUserDisplayName(bob, "", "", "", ""))
     }
 }

@@ -5541,3 +5541,249 @@ begin
     alter publication supabase_realtime add table public.notifications;
 exception when duplicate_object then null;
 end $$;
+
+-- 13n. Hardened Reports, Blocks RLS, Blocked-User Search Exclusion & Blocked-List RPC (#61)
+alter table public.reports enable row level security;
+revoke all on table public.reports from public, anon;
+revoke delete, truncate on table public.reports from authenticated;
+grant select, insert, update on table public.reports to authenticated;
+
+drop policy if exists "Users insert own reports" on public.reports;
+create policy "Users insert own reports"
+    on public.reports for insert
+    to authenticated
+    with check (
+        (select auth.uid()) = reporter_id
+        and (reported_user_id is null or reported_user_id <> reporter_id)
+        and status = 'open'
+        and resolution_note = ''
+        and resolved_by is null
+        and resolved_at is null
+    );
+
+drop policy if exists "Reporters and admins read reports" on public.reports;
+create policy "Reporters and admins read reports"
+    on public.reports for select
+    to authenticated
+    using ((select auth.uid()) = reporter_id or public.is_current_user_admin());
+
+drop policy if exists "Admins update reports" on public.reports;
+create policy "Admins update reports"
+    on public.reports for update
+    to authenticated
+    using (public.is_current_user_admin())
+    with check (public.is_current_user_admin());
+
+create or replace function public.enforce_report_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' then
+        new.reason := btrim(coalesce(new.reason, ''));
+        new.details := btrim(coalesce(new.details, ''));
+        new.reported_name := btrim(coalesce(new.reported_name, ''));
+        if char_length(new.reason) < 3 then
+            raise exception 'Report reason must be at least 3 characters';
+        end if;
+        if new.reported_user_id is not null and new.reported_user_id = new.reporter_id then
+            raise exception 'Cannot report yourself';
+        end if;
+        if new.status <> 'open' or new.resolved_by is not null or new.resolved_at is not null then
+            raise exception 'New reports must start as open with no resolution metadata';
+        end if;
+        new.resolution_note := '';
+        return new;
+    end if;
+
+    if current_user in ('anon', 'authenticated') then
+        if new.reporter_id is distinct from old.reporter_id
+           or new.reported_user_id is distinct from old.reported_user_id
+           or new.reported_name is distinct from old.reported_name
+           or new.reason is distinct from old.reason
+           or new.details is distinct from old.details
+           or new.created_at is distinct from old.created_at then
+            raise exception 'Report details are immutable';
+        end if;
+        if not public.is_current_user_admin() then
+            raise exception 'Only admins can update reports';
+        end if;
+    end if;
+
+    new.resolution_note := btrim(coalesce(new.resolution_note, ''));
+    if new.status in ('reviewed', 'dismissed') then
+        if old.status = 'open' or new.resolved_at is null then
+            new.resolved_at := now();
+        end if;
+        if current_user = 'authenticated' and (old.status = 'open' or new.resolved_by is null) then
+            new.resolved_by := (select auth.uid());
+        end if;
+    elsif new.status = 'open' then
+        new.resolved_by := null;
+        new.resolved_at := null;
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_report_invariants() from public, anon, authenticated;
+
+drop trigger if exists trg_reports_invariants on public.reports;
+create trigger trg_reports_invariants
+    before insert or update on public.reports
+    for each row execute procedure public.enforce_report_invariants();
+
+alter table public.blocks enable row level security;
+revoke all on table public.blocks from public, anon;
+revoke update, truncate on table public.blocks from authenticated;
+grant select, insert, delete on table public.blocks to authenticated;
+
+create index if not exists idx_blocks_blocked_user_id on public.blocks (blocked_user_id);
+
+drop policy if exists "Users manage own blocks" on public.blocks;
+drop policy if exists "Users read own blocks" on public.blocks;
+create policy "Users read own blocks"
+    on public.blocks for select
+    to authenticated
+    using ((select auth.uid()) = blocker_id);
+
+drop policy if exists "Users insert own blocks" on public.blocks;
+create policy "Users insert own blocks"
+    on public.blocks for insert
+    to authenticated
+    with check ((select auth.uid()) = blocker_id and blocker_id <> blocked_user_id);
+
+drop policy if exists "Users delete own blocks" on public.blocks;
+create policy "Users delete own blocks"
+    on public.blocks for delete
+    to authenticated
+    using ((select auth.uid()) = blocker_id);
+
+-- Privacy-safe RPC returning only users blocked by the caller (for the block list UI).
+create or replace function public.get_my_blocked_users()
+returns table (
+    blocked_user_id uuid,
+    username text,
+    first_name text,
+    last_name text,
+    created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select
+        b.blocked_user_id,
+        coalesce(p.username, '') as username,
+        coalesce(p.first_name, '') as first_name,
+        coalesce(p.last_name, '') as last_name,
+        b.created_at
+    from public.blocks b
+    left join public.profiles p on p.id = b.blocked_user_id
+    where b.blocker_id = (select auth.uid())
+    order by b.created_at desc, b.blocked_user_id asc;
+$$;
+
+revoke execute on function public.get_my_blocked_users() from public, anon;
+grant execute on function public.get_my_blocked_users() to authenticated;
+
+-- Update search_members so users blocked by the caller never appear in directory search (#61)
+drop function if exists public.search_members(text, int, int);
+create or replace function public.search_members(
+    search_query text default '',
+    page_limit int default 25,
+    page_offset int default 0
+)
+returns table (
+    id uuid,
+    username text,
+    first_name text,
+    last_name text,
+    occupation text,
+    skill_owned text,
+    experience_years int,
+    location text,
+    work_link text,
+    description text,
+    achievements text,
+    avatar_url text,
+    swaps_count int,
+    likes_count int,
+    language text,
+    preferred_swap_mode text,
+    free_days int[],
+    rating double precision,
+    reviews_count int
+)
+language sql
+security definer
+set search_path = ''
+as $$
+    select
+        p.id,
+        p.username,
+        p.first_name,
+        p.last_name,
+        p.occupation,
+        p.skill_owned,
+        p.experience_years,
+        p.location,
+        p.work_link,
+        p.description,
+        p.achievements,
+        p.avatar_url,
+        p.swaps_count,
+        p.likes_count,
+        p.language,
+        p.preferred_swap_mode,
+        p.free_days,
+        coalesce(rv.avg_rating, 0)::double precision as rating,
+        coalesce(rv.review_count, 0)::int as reviews_count
+    from public.profiles p
+    left join lateral (
+        select
+            round(avg(r.stars)::numeric, 1)::double precision as avg_rating,
+            count(*)::int as review_count
+        from public.reviews r
+        where r.reviewee_id = p.id
+    ) rv on true
+    where (
+        btrim(coalesce(search_query, '')) = ''
+        or (
+            ltrim(btrim(search_query), '@') <> ''
+            and lower(p.username) like '%' || public.escape_like_pattern(lower(ltrim(btrim(search_query), '@'))) || '%' escape '\'
+        )
+        or lower(trim(p.first_name || ' ' || p.last_name)) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+        or lower(p.occupation) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+        or lower(p.skill_owned) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+    )
+    and (btrim(p.username) <> '' or btrim(p.first_name) <> '')
+    and (
+        p.id is distinct from (select auth.uid())
+        or (
+            btrim(p.username) <> ''
+            and lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@'))
+        )
+    )
+    and not exists (
+        select 1 from public.blocks b
+        where b.blocker_id = (select auth.uid())
+          and b.blocked_user_id = p.id
+    )
+    order by
+        case
+            when ltrim(btrim(search_query), '@') <> ''
+                 and lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@'))
+            then 0
+            else 1
+        end,
+        p.updated_at desc,
+        p.id asc
+    limit least(greatest(coalesce(page_limit, 25), 1), 50)
+    offset greatest(coalesce(page_offset, 0), 0);
+$$;
+
+revoke execute on function public.search_members(text, int, int) from public, anon;
+grant execute on function public.search_members(text, int, int) to authenticated;

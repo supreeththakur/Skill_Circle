@@ -1688,3 +1688,118 @@ fun resolveAccountDeletionErrorMessage(httpStatus: Int, responseBody: String): S
         .orEmpty()
     return rawError.ifEmpty { "Could not delete your account right now. Please try again." }
 }
+
+// ==================== REPORTS, BLOCKING & MODERATION QUEUE (#61) ====================
+
+const val REPORT_STATUS_OPEN = "open"
+const val REPORT_STATUS_REVIEWED = "reviewed"
+const val REPORT_STATUS_DISMISSED = "dismissed"
+
+val REPORT_REASONS: List<String> = listOf(
+    "Spam or scam",
+    "Harassment",
+    "No-show",
+    "Inappropriate content",
+    "Other"
+)
+
+fun normalizeReportStatus(raw: String): String = when (raw.trim().lowercase()) {
+    REPORT_STATUS_REVIEWED -> REPORT_STATUS_REVIEWED
+    REPORT_STATUS_DISMISSED -> REPORT_STATUS_DISMISSED
+    else -> REPORT_STATUS_OPEN
+}
+
+fun isReportOpen(status: String): Boolean =
+    normalizeReportStatus(status) == REPORT_STATUS_OPEN
+
+fun validateReportSubmission(reason: String, details: String): String? {
+    val cleanReason = reason.trim()
+    val cleanDetails = details.trim()
+    if (cleanReason.length < 3) {
+        return "Please select or enter a reason for reporting."
+    }
+    validateTextLength(cleanReason, "Reason", MAX_REPORT_REASON_LENGTH, required = true)?.let {
+        return it
+    }
+    if (cleanReason.equals("Other", ignoreCase = true) && cleanDetails.length < 3) {
+        return "Please briefly describe the issue in details."
+    }
+    validateTextLength(cleanDetails, "Details", MAX_REPORT_DETAILS_LENGTH, required = false)?.let {
+        return it
+    }
+    return null
+}
+
+fun filterAdminReportsByStatus(
+    reports: List<AdminReportItem>,
+    statusFilter: String
+): List<AdminReportItem> = when (statusFilter.trim().lowercase()) {
+    "all" -> reports
+    REPORT_STATUS_OPEN -> reports.filter { isReportOpen(it.status) && !it.resolved }
+    REPORT_STATUS_REVIEWED -> reports.filter { normalizeReportStatus(it.status) == REPORT_STATUS_REVIEWED }
+    REPORT_STATUS_DISMISSED -> reports.filter { normalizeReportStatus(it.status) == REPORT_STATUS_DISMISSED }
+    else -> reports
+}
+
+fun isPartnerBlocked(partnerId: String?, blockedUserIds: Set<String>): Boolean =
+    !partnerId.isNullOrBlank() && partnerId in blockedUserIds
+
+fun filterBlockedSwaps(
+    swaps: List<SwapEntry>,
+    blockedUserIds: Set<String>,
+    currentUserId: String? = null
+): List<SwapEntry> {
+    if (blockedUserIds.isEmpty()) return swaps
+    return swaps.filterNot { entry ->
+        val partnerId = if (!currentUserId.isNullOrBlank() && !entry.senderId.isNullOrBlank()) {
+            resolveSwapPartnerId(
+                currentUserId = currentUserId,
+                swapUserId = entry.senderId,
+                swapRecipientId = entry.recipientId,
+                swapMentorId = entry.mentorId
+            )
+        } else {
+            entry.mentorId
+        }
+        isPartnerBlocked(partnerId, blockedUserIds) ||
+            isPartnerBlocked(entry.mentorId, blockedUserIds)
+    }
+}
+
+fun filterBlockedThreads(
+    threads: List<ChatThread>,
+    blockedUserIds: Set<String>,
+    currentUserId: String? = null
+): List<ChatThread> {
+    if (blockedUserIds.isEmpty()) return threads
+    return threads.filterNot { thread ->
+        val partnerId = if (!currentUserId.isNullOrBlank() && !thread.creatorId.isNullOrBlank()) {
+            resolveThreadPartnerId(
+                currentUserId = currentUserId,
+                threadUserId = thread.creatorId,
+                threadPeerId = thread.peerId,
+                threadMentorId = thread.mentorId
+            )
+        } else {
+            thread.mentorId ?: thread.peerId
+        }
+        isPartnerBlocked(partnerId, blockedUserIds) ||
+            isPartnerBlocked(thread.mentorId, blockedUserIds)
+    }
+}
+
+fun formatBlockedUserDisplayName(
+    userId: String,
+    firstName: String,
+    lastName: String,
+    username: String,
+    fallbackName: String = ""
+): String {
+    val fullName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+    if (fullName.isNotEmpty()) return fullName
+    val cleanFallback = fallbackName.trim()
+    if (cleanFallback.isNotEmpty()) return cleanFallback
+    val handle = normalizeUsername(username)
+    if (handle.isNotEmpty()) return "@$handle"
+    return "Blocked member (${userId.take(8)})"
+}

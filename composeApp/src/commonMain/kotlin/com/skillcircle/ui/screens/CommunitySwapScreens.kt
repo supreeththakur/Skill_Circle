@@ -547,8 +547,11 @@ fun SwapScreen(
         store.onSwapTabViewed(selectedTab)
     }
 
-    val receivedList = store.swaps.filter { !it.isSentByMe }
-    val sentList = store.swaps.filter { it.isSentByMe }
+    val visibleSwaps = remember(store.swaps.toList(), store.blockedUserIds.toList(), store.currentUserId) {
+        store.visibleSwaps
+    }
+    val receivedList = visibleSwaps.filter { !it.isSentByMe }
+    val sentList = visibleSwaps.filter { it.isSentByMe }
     val shownList = if (selectedTab == SwapTab.RECEIVED) receivedList else sentList
     val userMainTeach = store.parsedTeachSkills().firstOrNull()?.name
         ?: store.userProfile.skillOwned.ifBlank { "Python Basics" }

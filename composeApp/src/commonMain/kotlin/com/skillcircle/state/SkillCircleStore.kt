@@ -37,8 +37,19 @@ import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.AvailabilitySlot
 import com.skillcircle.model.BackDismissalTarget
+import com.skillcircle.model.BlockedUserItem
 import com.skillcircle.model.BookedSlot
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.REPORT_STATUS_DISMISSED
+import com.skillcircle.model.REPORT_STATUS_OPEN
+import com.skillcircle.model.REPORT_STATUS_REVIEWED
+import com.skillcircle.model.filterBlockedSwaps
+import com.skillcircle.model.filterBlockedThreads
+import com.skillcircle.model.formatBlockedUserDisplayName
+import com.skillcircle.model.isPartnerBlocked
+import com.skillcircle.model.isReportOpen
+import com.skillcircle.model.normalizeReportStatus
+import com.skillcircle.model.validateReportSubmission
 import com.skillcircle.model.DEFAULT_AVAILABILITY_END_HOUR
 import com.skillcircle.model.DEFAULT_AVAILABILITY_START_HOUR
 import com.skillcircle.model.DEFAULT_SWAP_EXPIRY_MILLIS
@@ -72,7 +83,6 @@ import com.skillcircle.model.MAX_MESSAGE_LENGTH
 import com.skillcircle.model.MAX_NAME_LENGTH
 import com.skillcircle.model.MAX_POST_LENGTH
 import com.skillcircle.model.MAX_PROFILE_SKILLS_LENGTH
-import com.skillcircle.model.MAX_REPORT_DETAILS_LENGTH
 import com.skillcircle.model.MAX_REPORT_REASON_LENGTH
 import com.skillcircle.model.MAX_REVIEW_LENGTH
 import com.skillcircle.model.MAX_SKILL_NAME_LENGTH
@@ -458,6 +468,7 @@ class SkillCircleStore {
 
     // Blocked users, reviews, posts, taxonomy, course progress (#60, #61, #63, #65, #67)
     val blockedUserIds = mutableStateListOf<String>()
+    val blockedUsers = mutableStateListOf<BlockedUserItem>()
     val reviewsByUserId = mutableMapOf<String, List<UserReview>>()
     val availabilityByUserId = mutableMapOf<String, List<AvailabilitySlot>>()
     val bookedSlotsByUserId = mutableMapOf<String, List<BookedSlot>>()
@@ -465,6 +476,10 @@ class SkillCircleStore {
     val skillTaxonomy = mutableStateListOf<SkillTaxonomyRow>()
     val completedCourseLessons = mutableMapOf<String, Set<Int>>()
     var reportTargetMentor by mutableStateOf<Mentor?>(null)
+    var isSubmittingReport by mutableStateOf(false)
+    var reportSubmissionError by mutableStateOf<String?>(null)
+    var reportSubmittedTargetName by mutableStateOf<String?>(null)
+    var reportSubmittedReason by mutableStateOf<String?>(null)
 
     // Time credits (authoritative server ledger), Sunday rollout countdown & onboarding skill state
     var starterCredits by mutableStateOf(WEEKLY_CREDITS_ALLOWANCE)
@@ -501,6 +516,8 @@ class SkillCircleStore {
     val workshops = mutableStateListOf<WorkshopItem>().apply { addAll(SeedData.defaultWorkshops) }
     val notifications = mutableStateListOf<UiNotification>()
     val adminReports = mutableStateListOf<AdminReportItem>()
+    var isLoadingAdminReports by mutableStateOf(false)
+    var adminReportsError by mutableStateOf<String?>(null)
     var hasSyncedNotifications by mutableStateOf(false)
     var reviewsRevision by mutableStateOf(0)
     var availabilityRevision by mutableStateOf(0)
@@ -529,16 +546,22 @@ class SkillCircleStore {
             rpcIsAdmin = backendIsAdmin
         )
 
+    val visibleSwaps: List<SwapEntry>
+        get() = filterBlockedSwaps(swaps, blockedUserIds.toSet(), currentUserId)
+
+    val visibleThreads: List<ChatThread>
+        get() = filterBlockedThreads(threads, blockedUserIds.toSet(), currentUserId)
+
     val unreadNotificationsCount: Int
         get() = notifications.count { it.unread }
 
     val unreadMessagesCount: Int
-        get() = threads.count { it.hasUnread }
+        get() = visibleThreads.count { it.hasUnread }
 
     val pendingReceivedSwapsCount: Int
         get() {
             val uid = currentUserId
-            return swaps.count { entry ->
+            return visibleSwaps.count { entry ->
                 when (entry.status) {
                     SwapStatus.PENDING, SwapStatus.SEEN -> !entry.isSentByMe
                     SwapStatus.COUNTER_PROPOSED -> uid != null && canAcceptOrDeclineSwap(
@@ -1113,6 +1136,7 @@ class SkillCircleStore {
         notificationsMutationSeq = 0L
         directoryUsers.clear()
         blockedUserIds.clear()
+        blockedUsers.clear()
         reviewsByUserId.clear()
         availabilityByUserId.clear()
         bookedSlotsByUserId.clear()
@@ -1124,6 +1148,10 @@ class SkillCircleStore {
         postsRevision += 1
         courseProgressRevision += 1
         reportTargetMentor = null
+        isSubmittingReport = false
+        reportSubmissionError = null
+        reportSubmittedTargetName = null
+        reportSubmittedReason = null
         // Reset user-scoped preferences & filters so the next account starts clean (#35)
         freeDays.clear()
         myAvailabilitySlots.clear()
@@ -1152,6 +1180,8 @@ class SkillCircleStore {
         showDeleteAccountConfirm = false
         isDeletingAccount = false
         adminReports.clear()
+        isLoadingAdminReports = false
+        adminReportsError = null
         val resetCommunities = resetUserScopedCommunities(communities.toList())
         communities.clear()
         communities.addAll(resetCommunities)
@@ -1565,6 +1595,7 @@ class SkillCircleStore {
     }
 
     private fun notifyIncomingSwap(uid: String, row: SwapRequestRow, entry: SwapEntry) {
+        if (isUserBlocked(entry.mentorId)) return
         val partnerName = resolveSwapPartnerName(
             currentUserId = uid,
             swapUserId = row.effectiveSenderId,
@@ -1588,6 +1619,7 @@ class SkillCircleStore {
     }
 
     private fun notifySwapStatusChanged(uid: String, row: SwapRequestRow, entry: SwapEntry) {
+        if (isUserBlocked(entry.mentorId)) return
         val partnerName = resolveSwapPartnerName(
             currentUserId = uid,
             swapUserId = row.effectiveSenderId,
@@ -1746,12 +1778,21 @@ class SkillCircleStore {
             )
         }
         val viewingThisThread = isAppInForeground() && currentRoute == AppRoute.ChatThread(thread.id)
-        val shouldMarkUnread = isBrandNew && !senderIsMe && !mapped.isWelcomeBanner && !viewingThisThread
+        val partnerIdForBlock = resolveThreadPartnerId(
+            currentUserId = uid,
+            threadUserId = threadCreatorId,
+            threadPeerId = thread.peerId,
+            threadMentorId = thread.mentorId
+        )
+        val isBlockedPartner = isPartnerBlocked(partnerIdForBlock, blockedUserIds.toSet()) ||
+            isPartnerBlocked(thread.mentorId, blockedUserIds.toSet())
+        val shouldMarkUnread = !isBlockedPartner && isBrandNew && !senderIsMe && !mapped.isWelcomeBanner && !viewingThisThread
         val updatedThread = thread.copy(
             messages = nextMessages,
             subtitlePreview = if (!mapped.isWelcomeBanner) mapped.text else thread.subtitlePreview,
             timeLabel = mapped.timestamp.ifBlank { thread.timeLabel },
             hasUnread = when {
+                isBlockedPartner -> false
                 viewingThisThread -> false
                 shouldMarkUnread -> true
                 else -> thread.hasUnread
@@ -1760,7 +1801,7 @@ class SkillCircleStore {
         threads.removeAt(existingIdx)
         threads.add(0, updatedThread)
 
-        if (isBrandNew && !senderIsMe && !mapped.isWelcomeBanner) {
+        if (!isBlockedPartner && isBrandNew && !senderIsMe && !mapped.isWelcomeBanner) {
             val senderLabel = mapped.senderName.ifBlank { updatedThread.title }.ifBlank { "SkillCircle" }
             notifyIncomingMessage(
                 threadId = updatedThread.id,
@@ -1858,7 +1899,8 @@ class SkillCircleStore {
             )
             remoteMsgs.forEach { msg ->
                 val isNew = knownMessageIds.add(msg.id)
-                if (notifyNewMessages && hasHydratedInitialChat && isNew && !msg.senderIsMe && !msg.isWelcomeBanner) {
+                val isBlockedPartner = isPartnerBlocked(partnerId, blockedUserIds.toSet())
+                if (!isBlockedPartner && notifyNewMessages && hasHydratedInitialChat && isNew && !msg.senderIsMe && !msg.isWelcomeBanner) {
                     val senderLabel = msg.senderName.ifBlank { displayTitle }.ifBlank { "SkillCircle" }
                     newlyIncoming.add(Triple(chatThread, msg, senderLabel))
                 }
@@ -2141,13 +2183,20 @@ class SkillCircleStore {
             hasSyncedNotifications = false
             notificationsMutationSeq = 0L
             blockedUserIds.clear()
+            blockedUsers.clear()
             reviewsByUserId.clear()
             availabilityByUserId.clear()
             bookedSlotsByUserId.clear()
             communityPostsById.clear()
             completedCourseLessons.clear()
             adminReports.clear()
+            isLoadingAdminReports = false
+            adminReportsError = null
             reportTargetMentor = null
+            isSubmittingReport = false
+            reportSubmissionError = null
+            reportSubmittedTargetName = null
+            reportSubmittedReason = null
             freeDays.clear()
             myAvailabilitySlots.clear()
             defaultAvailabilityStartHour = DEFAULT_AVAILABILITY_START_HOUR
@@ -2515,7 +2564,7 @@ class SkillCircleStore {
             true
         }
         BackDismissalTarget.REPORT_DIALOG -> {
-            reportTargetMentor = null
+            dismissReportDialog()
             true
         }
         BackDismissalTarget.PASSWORD_RESET_MODAL -> {
@@ -2908,6 +2957,7 @@ class SkillCircleStore {
         val ownHandle = normalizeUsername(userProfile.username)
         val mapped = found
             .filter { it.id !in mentorIds }
+            .filterNot { isUserBlocked(it.id) }
             .filter { it.username.isNotBlank() || it.firstName.isNotBlank() }
             .filter { member ->
                 shouldDisplayMemberInExplore(
@@ -3423,6 +3473,10 @@ class SkillCircleStore {
                 }
             }
         } else {
+            if (isUserBlocked(mentorId)) {
+                showToast("Unblock this user before sending a swap request.")
+                return
+            }
             val recipientId = mentorId.takeIf { isUuid(it) && !it.equals(uid, ignoreCase = true) }
             val guard = evaluateSwapRequestGuard(
                 currentUserId = uid,
@@ -3599,6 +3653,10 @@ class SkillCircleStore {
     fun openChatWithSwapPartner(entry: SwapEntry) {
         if (entry.mentorId.isBlank()) {
             showToast("Member not found")
+            return
+        }
+        if (isUserBlocked(entry.mentorId)) {
+            showToast("Unblock this user before messaging them.")
             return
         }
         openChatWithMentor(swapPartnerMentor(entry))
@@ -3821,6 +3879,10 @@ class SkillCircleStore {
             showToast("Member not found")
             return ""
         }
+        if (isUserBlocked(mentor.id)) {
+            showToast("Unblock this user before messaging them.")
+            return ""
+        }
         val isDirectUser = isUuid(mentor.id) && mentor.id != uid
         val peerId = if (isDirectUser) mentor.id else null
         val canonicalId = if (isDirectUser) {
@@ -4027,6 +4089,10 @@ class SkillCircleStore {
             return
         }
         val recipientId = resolveChatRecipientId(uid, creatorId, peerId, thread.mentorId)
+        if (isPartnerBlocked(recipientId, blockedUserIds.toSet()) || isPartnerBlocked(thread.mentorId, blockedUserIds.toSet())) {
+            showToast("Unblock this user before sending messages.")
+            return
+        }
         val myDisplayName = userProfile.fullName
         val now = currentTimestampLabel()
         val outgoing = ChatMessage(
@@ -4144,6 +4210,10 @@ class SkillCircleStore {
             return
         }
         val recipientId = resolveChatRecipientId(uid, creatorId, peerId, thread.mentorId)
+        if (isPartnerBlocked(recipientId, blockedUserIds.toSet()) || isPartnerBlocked(thread.mentorId, blockedUserIds.toSet())) {
+            showToast("Unblock this user before sending messages.")
+            return
+        }
         if (recipientId.isNullOrBlank()) {
             showToast("Schedule invites can only be sent in a chat with another member")
             onResult?.invoke(false)
@@ -4786,6 +4856,10 @@ class SkillCircleStore {
             return
         }
         val cleanMentorId = mentorId.trim()
+        if (isUserBlocked(cleanMentorId)) {
+            showToast("Unblock this user before sending a swap request.")
+            return
+        }
         val mentor = getMentor(cleanMentorId) ?: swapPartnerMentorById(cleanMentorId)
         if (cleanMentorId.isEmpty() || mentor == null) {
             showToast("Member not found. Cannot send swap request.")
@@ -5384,18 +5458,87 @@ class SkillCircleStore {
         }
     }
 
-    fun resolveAdminReport(reportId: String) {
+    private fun mapReportRowToAdminItem(r: ReportRow): AdminReportItem {
+        val normalizedStatus = normalizeReportStatus(r.status)
+        val displayName = r.reportedName.ifBlank { "Member" }
+        val initials = displayName.split(" ")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercase() }
+            .ifBlank { "US" }
+        return AdminReportItem(
+            id = r.id,
+            initials = initials,
+            name = displayName,
+            reason = r.reason,
+            resolved = !isReportOpen(normalizedStatus),
+            details = r.details,
+            status = normalizedStatus,
+            resolutionNote = r.resolutionNote,
+            reportedUserId = r.reportedUserId,
+            reporterId = r.reporterId,
+            resolvedBy = r.resolvedBy,
+            resolvedAt = r.resolvedAt,
+            createdAt = r.createdAt.orEmpty()
+        )
+    }
+
+    fun refreshAdminReports() {
+        val uid = currentUserId ?: return
+        if (!isAdmin) return
+        if (isLoadingAdminReports) return
+        isLoadingAdminReports = true
+        adminReportsError = null
+        backendScope.launch {
+            try {
+                supabase.fetchAdminReports()
+                    .onSuccess { reports ->
+                        if (currentUserId != uid) return@onSuccess
+                        adminReports.clear()
+                        adminReports.addAll(reports.map(::mapReportRowToAdminItem))
+                        adminReportsError = null
+                    }
+                    .onFailure { err ->
+                        if (currentUserId != uid) return@onFailure
+                        adminReportsError = friendlyBackendError(err)
+                    }
+            } finally {
+                if (currentUserId == uid) {
+                    isLoadingAdminReports = false
+                }
+            }
+        }
+    }
+
+    fun resolveAdminReport(
+        reportId: String,
+        status: String = REPORT_STATUS_REVIEWED,
+        note: String = ""
+    ) {
         if (!isAdmin) {
             showToast("Admin access is restricted.")
             return
         }
+        val cleanStatus = normalizeReportStatus(status)
+        val cleanNote = note.trim()
         val idx = adminReports.indexOfFirst { it.id == reportId }
         if (idx >= 0) {
             val prev = adminReports[idx]
-            adminReports[idx] = prev.copy(resolved = true)
+            adminReports[idx] = prev.copy(
+                resolved = !isReportOpen(cleanStatus),
+                status = cleanStatus,
+                resolutionNote = cleanNote
+            )
             backendScope.launch {
-                supabase.resolveReport(reportId, status = "reviewed")
-                    .onSuccess { showToast("Report marked reviewed") }
+                supabase.resolveReport(reportId, status = cleanStatus, note = cleanNote)
+                    .onSuccess { updatedRow ->
+                        val cur = adminReports.indexOfFirst { r -> r.id == reportId }
+                        if (cur >= 0) {
+                            adminReports[cur] = mapReportRowToAdminItem(updatedRow)
+                        }
+                        val label = if (cleanStatus == REPORT_STATUS_DISMISSED) "dismissed" else "reviewed"
+                        showToast("Report marked $label.")
+                    }
                     .onFailure {
                         val cur = adminReports.indexOfFirst { r -> r.id == reportId }
                         if (cur >= 0) adminReports[cur] = prev
@@ -5407,15 +5550,44 @@ class SkillCircleStore {
 
     // ==================== NEW FEATURE ACTIONS (#31, #44, #55–#71) ====================
 
+    private fun refreshBlockedUsers(uid: String) {
+        backendScope.launch {
+            supabase.fetchBlockedUsers(uid)
+                .onSuccess { rows ->
+                    if (currentUserId != uid) return@onSuccess
+                    val existingNames = blockedUsers.associateBy { it.userId }
+                    val mapped = rows.map { row ->
+                        val fallback = existingNames[row.blockedUserId]?.name
+                            ?.takeIf { it.isNotBlank() && !it.startsWith("Blocked member") }
+                            ?: getMentor(row.blockedUserId)?.name
+                            ?: swapPartnerMentorById(row.blockedUserId)?.name
+                            ?: threads.firstOrNull { it.mentorId == row.blockedUserId || it.peerId == row.blockedUserId }?.title
+                            .orEmpty()
+                        BlockedUserItem(
+                            userId = row.blockedUserId,
+                            name = formatBlockedUserDisplayName(
+                                userId = row.blockedUserId,
+                                firstName = row.firstName,
+                                lastName = row.lastName,
+                                username = row.username,
+                                fallbackName = fallback
+                            ),
+                            username = normalizeUsername(row.username),
+                            createdAt = row.createdAt.orEmpty()
+                        )
+                    }
+                    blockedUsers.clear()
+                    blockedUsers.addAll(mapped.distinctBy { it.userId })
+                    blockedUserIds.clear()
+                    blockedUserIds.addAll(mapped.map { it.userId }.distinct())
+                    syncBadgeCount()
+                }
+        }
+    }
+
     private fun refreshSecondaryFeatures(uid: String) {
         refreshNotifications(uid)
-        backendScope.launch {
-            val blocked = supabase.fetchBlockedUserIds(uid)
-            if (currentUserId == uid) {
-                blockedUserIds.clear()
-                blockedUserIds.addAll(blocked)
-            }
-        }
+        refreshBlockedUsers(uid)
         refreshWorkshops(uid)
         backendScope.launch {
             val progress = supabase.fetchCourseProgress(uid)
@@ -5434,24 +5606,7 @@ class SkillCircleStore {
         }
         expireLocalSwapsAndSync(uid)
         if (isAdmin) {
-            backendScope.launch {
-                val reports = supabase.fetchAdminReports()
-                if (currentUserId == uid) {
-                    adminReports.clear()
-                    adminReports.addAll(
-                        reports.map { r ->
-                            AdminReportItem(
-                                id = r.id,
-                                initials = r.reportedName.split(" ").filter { it.isNotBlank() }.take(2)
-                                    .joinToString("") { it.first().uppercase() }.ifBlank { "US" },
-                                name = r.reportedName.ifBlank { "Member" },
-                                reason = r.reason,
-                                resolved = r.status != "open"
-                            )
-                        }
-                    )
-                }
-            }
+            refreshAdminReports()
         }
     }
 
@@ -5558,20 +5713,35 @@ class SkillCircleStore {
     fun realRatingFor(userId: String, fallback: Float = 0f): Float =
         resolveDisplayedRating(reviewsByUserId[userId], fallback)
 
+    fun openReportDialog(target: Mentor) {
+        reportSubmissionError = null
+        reportSubmittedTargetName = null
+        reportSubmittedReason = null
+        isSubmittingReport = false
+        reportTargetMentor = target
+    }
+
+    fun dismissReportDialog() {
+        if (isSubmittingReport) return
+        reportTargetMentor = null
+        reportSubmissionError = null
+        reportSubmittedTargetName = null
+        reportSubmittedReason = null
+    }
+
     fun submitUserReport(target: Mentor, reason: String, details: String) {
         val uid = requireSignedInUser() ?: return
+        if (isSubmittingReport) return
+        if (isUuid(target.id) && target.id == uid) {
+            reportSubmissionError = "You cannot report your own profile."
+            showToast("You cannot report your own profile.")
+            return
+        }
         val cleanReason = reason.trim()
-        if (cleanReason.length < 3) {
-            showToast("Please select or enter a reason for reporting.")
-            return
-        }
-        validateTextLength(cleanReason, "Reason", MAX_REPORT_REASON_LENGTH, required = true)?.let {
-            showToast(it)
-            return
-        }
         val cleanDetails = details.trim()
-        validateTextLength(cleanDetails, "Details", MAX_REPORT_DETAILS_LENGTH, required = false)?.let {
-            showToast(it)
+        validateReportSubmission(cleanReason, cleanDetails)?.let { msg ->
+            reportSubmissionError = msg
+            showToast(msg)
             return
         }
         val row = ReportRow(
@@ -5582,28 +5752,80 @@ class SkillCircleStore {
             reason = cleanReason,
             details = cleanDetails
         )
+        isSubmittingReport = true
+        reportSubmissionError = null
         backendScope.launch {
-            supabase.submitReport(row)
-                .onSuccess { showToast("Report submitted to moderation team.") }
-                .onFailure { reportBackendError("Submit report", it) }
+            try {
+                supabase.submitReport(row)
+                    .onSuccess {
+                        if (currentUserId != uid) return@onSuccess
+                        reportSubmittedTargetName = target.name
+                        reportSubmittedReason = cleanReason
+                        showToast("Report submitted to moderation team.")
+                        if (isAdmin) {
+                            refreshAdminReports()
+                        }
+                    }
+                    .onFailure { err ->
+                        if (currentUserId != uid) return@onFailure
+                        reportSubmissionError = friendlyBackendError(err)
+                        reportBackendError("Submit report", err)
+                    }
+            } finally {
+                if (currentUserId == uid) {
+                    isSubmittingReport = false
+                }
+            }
         }
     }
 
-    fun blockUser(targetId: String, targetName: String) {
+    fun blockUser(targetId: String, targetName: String, navigateBackOnSuccess: Boolean = true) {
         val uid = requireSignedInUser() ?: return
         if (!isUuid(targetId) || targetId == uid) {
             showToast("Cannot block this profile.")
             return
         }
+        val prevIds = blockedUserIds.toList()
+        val prevUsers = blockedUsers.toList()
+        val cleanName = targetName.trim().ifBlank { "Blocked member (${targetId.take(8)})" }
+        val username = getMentor(targetId)?.effectiveUsername.orEmpty()
         if (targetId !in blockedUserIds) blockedUserIds.add(targetId)
+        val existingIdx = blockedUsers.indexOfFirst { it.userId == targetId }
+        val item = BlockedUserItem(
+            userId = targetId,
+            name = cleanName,
+            username = username
+        )
+        if (existingIdx >= 0) {
+            blockedUsers[existingIdx] = item
+        } else {
+            blockedUsers.add(0, item)
+        }
+        val blockedThreadIds = threads
+            .filter {
+                val p = resolveThreadPartnerId(uid, it.creatorId ?: uid, it.peerId, it.mentorId)
+                p == targetId || it.mentorId == targetId
+            }
+            .mapTo(mutableSetOf()) { it.id }
+        selectedRecipientThreadIds.removeAll { it in blockedThreadIds }
+        blockedThreadIds.forEach { cancelSystemNotificationForThread(it) }
+        syncBadgeCount()
         backendScope.launch {
             supabase.setUserBlocked(uid, targetId, blocked = true)
                 .onSuccess {
-                    showToast("$targetName blocked.")
-                    navigateBack()
+                    if (currentUserId != uid) return@onSuccess
+                    showToast("$cleanName blocked.")
+                    if (navigateBackOnSuccess) {
+                        navigateBack()
+                    }
                 }
                 .onFailure {
-                    blockedUserIds.remove(targetId)
+                    if (currentUserId != uid) return@onFailure
+                    blockedUserIds.clear()
+                    blockedUserIds.addAll(prevIds)
+                    blockedUsers.clear()
+                    blockedUsers.addAll(prevUsers)
+                    syncBadgeCount()
                     reportBackendError("Block user", it)
                 }
         }
@@ -5611,11 +5833,27 @@ class SkillCircleStore {
 
     fun unblockUser(targetId: String) {
         val uid = requireSignedInUser() ?: return
+        val prevIds = blockedUserIds.toList()
+        val prevUsers = blockedUsers.toList()
+        val unblockedName = blockedUsers.firstOrNull { it.userId == targetId }?.name
+            ?: getMentor(targetId)?.name
+            ?: "Member"
         blockedUserIds.remove(targetId)
+        blockedUsers.removeAll { it.userId == targetId }
+        syncBadgeCount()
         backendScope.launch {
             supabase.setUserBlocked(uid, targetId, blocked = false)
+                .onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    showToast("$unblockedName unblocked.")
+                }
                 .onFailure {
-                    if (targetId !in blockedUserIds) blockedUserIds.add(targetId)
+                    if (currentUserId != uid) return@onFailure
+                    blockedUserIds.clear()
+                    blockedUserIds.addAll(prevIds)
+                    blockedUsers.clear()
+                    blockedUsers.addAll(prevUsers)
+                    syncBadgeCount()
                     reportBackendError("Unblock user", it)
                 }
         }

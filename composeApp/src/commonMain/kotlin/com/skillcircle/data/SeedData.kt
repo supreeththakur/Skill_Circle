@@ -1,6 +1,5 @@
 package com.skillcircle.data
 
-import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.CommunityGroup
@@ -628,9 +627,4 @@ object SeedData {
     )
 
     val adminMonthlyClasses = listOf(38, 46, 44, 62, 55, 76, 68, 84, 92, 98, 108, 124)
-
-    val defaultAdminReports = listOf(
-        AdminReportItem("rep_1", "RM", "Rakesh M", "Missed 3 classes"),
-        AdminReportItem("rep_2", "UU", "Unknown user", "Spam messages")
-    )
 }

@@ -38,6 +38,8 @@ data class ReportRow(
     val details: String = "",
     val status: String = "open",
     @SerialName("resolution_note") val resolutionNote: String = "",
+    @SerialName("resolved_by") val resolvedBy: String? = null,
+    @SerialName("resolved_at") val resolvedAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null
 )
 
@@ -45,6 +47,15 @@ data class ReportRow(
 data class BlockRow(
     @SerialName("blocker_id") val blockerId: String,
     @SerialName("blocked_user_id") val blockedUserId: String,
+    @SerialName("created_at") val createdAt: String? = null
+)
+
+@Serializable
+data class BlockedUserRow(
+    @SerialName("blocked_user_id") val blockedUserId: String,
+    val username: String = "",
+    @SerialName("first_name") val firstName: String = "",
+    @SerialName("last_name") val lastName: String = "",
     @SerialName("created_at") val createdAt: String? = null
 )
 

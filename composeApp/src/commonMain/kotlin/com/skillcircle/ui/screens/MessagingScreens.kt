@@ -62,11 +62,13 @@ import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.MAX_COMMUNITY_NAME_LENGTH
 import com.skillcircle.model.MAX_MESSAGE_LENGTH
+import com.skillcircle.model.Mentor
 import com.skillcircle.model.ScheduleInviteState
 import com.skillcircle.model.formatScheduleProposalSummary
 import com.skillcircle.model.isScheduleInviteSender
 import com.skillcircle.model.resolveScheduleInviteAcceptanceLabel
 import com.skillcircle.model.resolveThreadById
+import com.skillcircle.model.resolveThreadPartnerId
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.state.SkillCircleStore
@@ -97,10 +99,13 @@ fun MessagesInboxScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
 
-    val filteredThreads = remember(searchQuery, store.threads.toList()) {
+    val visibleThreads = remember(store.threads.toList(), store.blockedUserIds.toList(), store.currentUserId) {
+        store.visibleThreads
+    }
+    val filteredThreads = remember(searchQuery, visibleThreads) {
         val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) store.threads.toList()
-        else store.threads.filter {
+        if (q.isEmpty()) visibleThreads
+        else visibleThreads.filter {
             it.title.lowercase().contains(q) || it.subtitlePreview.lowercase().contains(q)
         }
     }
@@ -306,6 +311,53 @@ fun ChatThreadScreen(
         return
     }
 
+    val chatPartnerId = resolveThreadPartnerId(
+        currentUserId = store.currentUserId.orEmpty(),
+        threadUserId = thread.creatorId.orEmpty(),
+        threadPeerId = thread.peerId,
+        threadMentorId = thread.mentorId
+    )
+    if (!chatPartnerId.isNullOrBlank() && store.isUserBlocked(chatPartnerId)) {
+        Column(modifier = modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.White.copy(alpha = 0.65f))
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassIconButton(onClick = { store.navigateBack() }) {
+                    ChevronBackIcon(tint = SkillCircleColors.Ink, size = 20.dp)
+                }
+                Spacer(Modifier.width(12.dp))
+                Text("Chats", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+            }
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("You blocked ${thread.title}", color = SkillCircleColors.Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("Unblock this member to view or resume this conversation.", color = SkillCircleColors.Secondary, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SecondaryButton(
+                            text = "Go back",
+                            height = 44.dp,
+                            onClick = { store.navigateBack() },
+                            modifier = Modifier.width(120.dp)
+                        )
+                        PrimaryButton(
+                            text = "Unblock",
+                            height = 44.dp,
+                            onClick = { store.unblockUser(chatPartnerId) },
+                            modifier = Modifier.width(120.dp)
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+    val canModeratePartner = !chatPartnerId.isNullOrBlank() && chatPartnerId != store.currentUserId
+
     var messageInput by remember { mutableStateOf("") }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showEmojiTray by remember { mutableStateOf(false) }
@@ -420,6 +472,41 @@ fun ChatThreadScreen(
                                 showAddCommunityDialog = true
                             }
                         )
+                        if (canModeratePartner && chatPartnerId != null) {
+                            DropdownMenuItem(
+                                text = { Text("Report user") },
+                                onClick = {
+                                    showMoreMenu = false
+                                    val target = store.getMentor(chatPartnerId)
+                                        ?: store.swapPartnerMentorById(chatPartnerId)
+                                        ?: Mentor(
+                                            id = chatPartnerId,
+                                            name = thread.title,
+                                            role = "SkillCircle Member",
+                                            rating = 0f,
+                                            experienceYears = 0,
+                                            likesLabel = "0",
+                                            swapsLabel = "0",
+                                            reviewsCount = 0,
+                                            avatar = thread.avatar,
+                                            phone = "",
+                                            email = "",
+                                            linkedInUrl = "",
+                                            description = "",
+                                            achievements = emptyList(),
+                                            categoryTags = emptyList()
+                                        )
+                                    store.openReportDialog(target)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Block user") },
+                                onClick = {
+                                    showMoreMenu = false
+                                    store.blockUser(chatPartnerId, thread.title)
+                                }
+                            )
+                        }
                     }
                 }
             }

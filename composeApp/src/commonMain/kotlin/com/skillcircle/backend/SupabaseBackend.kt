@@ -1802,27 +1802,35 @@ class SupabaseBackend {
 
     suspend fun submitReport(row: ReportRow): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["reports"].insert(row)
+        val payload = encodeWithoutNulls(
+            backendJson.encodeToJsonElement(ReportRow.serializer(), row).jsonObject,
+            dropKeys = setOf("created_at", "resolved_by", "resolved_at")
+        )
+        c.postgrest["reports"].insert(payload)
     }
 
-    suspend fun fetchAdminReports(): List<ReportRow> {
-        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
-        return runCatching {
-            c.postgrest["reports"].select().decodeList<ReportRow>()
-                .sortedByDescending { it.createdAt.orEmpty() }
-        }.getOrDefault(emptyList())
-    }
-
-    suspend fun resolveReport(reportId: String, status: String = "reviewed", note: String = ""): Result<Unit> = runCatching {
+    suspend fun fetchAdminReports(): Result<List<ReportRow>> = runCatching {
         val c = ensureClient()
-        c.postgrest["reports"].update(
+        c.postgrest["reports"].select().decodeList<ReportRow>()
+            .sortedByDescending { it.createdAt.orEmpty() }
+    }
+
+    suspend fun resolveReport(reportId: String, status: String = "reviewed", note: String = ""): Result<ReportRow> = runCatching {
+        val c = ensureClient()
+        val cleanStatus = status.trim().lowercase()
+        require(cleanStatus == "reviewed" || cleanStatus == "dismissed" || cleanStatus == "open") {
+            "Invalid report status."
+        }
+        val updated = c.postgrest["reports"].update(
             buildJsonObject {
-                put("status", status)
+                put("status", cleanStatus)
                 put("resolution_note", note.trim())
             }
         ) {
             filter { eq("id", reportId) }
-        }
+            select()
+        }.decodeList<ReportRow>()
+        updated.firstOrNull() ?: error("Report could not be updated. Check admin permissions.")
     }
 
     suspend fun fetchBlockedUserIds(userId: String): Set<String> {
@@ -1836,10 +1844,34 @@ class SupabaseBackend {
         }.getOrDefault(emptySet())
     }
 
+    suspend fun fetchBlockedUsers(userId: String): Result<List<BlockedUserRow>> = runCatching {
+        val c = ensureClient()
+        runCatching {
+            c.postgrest.rpc("get_my_blocked_users").decodeList<BlockedUserRow>()
+        }.getOrElse {
+            c.postgrest["blocks"].select {
+                filter { eq("blocker_id", userId) }
+            }.decodeList<BlockRow>()
+                .map {
+                    BlockedUserRow(
+                        blockedUserId = it.blockedUserId,
+                        createdAt = it.createdAt
+                    )
+                }
+        }
+    }
+
     suspend fun setUserBlocked(blockerId: String, targetUserId: String, blocked: Boolean): Result<Unit> = runCatching {
         val c = ensureClient()
         if (blocked) {
-            c.postgrest["blocks"].upsert(BlockRow(blockerId = blockerId, blockedUserId = targetUserId))
+            val payload = buildJsonObject {
+                put("blocker_id", blockerId)
+                put("blocked_user_id", targetUserId)
+            }
+            c.postgrest["blocks"].upsert(payload) {
+                onConflict = "blocker_id,blocked_user_id"
+                ignoreDuplicates = true
+            }
         } else {
             c.postgrest["blocks"].delete {
                 filter {

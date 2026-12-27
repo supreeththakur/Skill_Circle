@@ -539,7 +539,22 @@ data class AdminReportItem(
     val initials: String,
     val name: String,
     val reason: String,
-    val resolved: Boolean = false
+    val resolved: Boolean = false,
+    val details: String = "",
+    val status: String = if (resolved) REPORT_STATUS_REVIEWED else REPORT_STATUS_OPEN,
+    val resolutionNote: String = "",
+    val reportedUserId: String? = null,
+    val reporterId: String = "",
+    val resolvedBy: String? = null,
+    val resolvedAt: String? = null,
+    val createdAt: String = ""
+)
+
+data class BlockedUserItem(
+    val userId: String,
+    val name: String,
+    val username: String = "",
+    val createdAt: String = ""
 )
 
 fun normalizeUsername(raw: String): String =

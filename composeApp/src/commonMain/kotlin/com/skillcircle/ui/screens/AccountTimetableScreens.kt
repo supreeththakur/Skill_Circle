@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
+import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CalendarDate
@@ -69,11 +70,15 @@ import com.skillcircle.model.MAX_BIO_LENGTH
 import com.skillcircle.model.MAX_CLASS_TOPIC_LENGTH
 import com.skillcircle.model.MAX_EMAIL_LENGTH
 import com.skillcircle.model.MAX_PASSWORD_LENGTH
+import com.skillcircle.model.MAX_REPORT_DETAILS_LENGTH
 import com.skillcircle.model.MAX_REPORT_REASON_LENGTH
 import com.skillcircle.model.MAX_REVIEW_LENGTH
 import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
 import com.skillcircle.model.MAX_WORK_LINK_LENGTH
 import com.skillcircle.model.MONTH_NAMES
+import com.skillcircle.model.REPORT_STATUS_DISMISSED
+import com.skillcircle.model.REPORT_STATUS_OPEN
+import com.skillcircle.model.REPORT_STATUS_REVIEWED
 import com.skillcircle.model.SESSION_COMPLETION_TIMEOUT_HOURS
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
@@ -87,6 +92,7 @@ import com.skillcircle.model.canRescheduleScheduledClass
 import com.skillcircle.model.currentWeekDates
 import com.skillcircle.model.datesWithTimetableClassesInWeek
 import com.skillcircle.model.daysInGregorianMonth
+import com.skillcircle.model.filterAdminReportsByStatus
 import com.skillcircle.model.filterClassesForTimetableDate
 import com.skillcircle.model.formatCompletionTimeoutLabel
 import com.skillcircle.model.formatReviewCountLabel
@@ -97,6 +103,8 @@ import com.skillcircle.model.isActiveScheduledClass
 import com.skillcircle.model.isClassCompletionTimedOut
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
+import com.skillcircle.model.isReportOpen
+import com.skillcircle.model.normalizeReportStatus
 import com.skillcircle.model.parseStartTimeMinutes
 import com.skillcircle.model.resolveScheduledClassDate
 import com.skillcircle.model.resolveSessionReasonSummary
@@ -2040,7 +2048,20 @@ fun AdminScreen(
         return
     }
 
-    val openReports = store.adminReports.count { !it.resolved }
+    LaunchedEffect(store.isAdmin, store.currentUserId) {
+        if (store.isAdmin) {
+            store.refreshAdminReports()
+        }
+    }
+
+    var reportStatusFilter by remember { mutableStateOf(REPORT_STATUS_OPEN) }
+    var activeReportToResolve by remember { mutableStateOf<AdminReportItem?>(null) }
+
+    val openReportsList = filterAdminReportsByStatus(store.adminReports, REPORT_STATUS_OPEN)
+    val reviewedReportsList = filterAdminReportsByStatus(store.adminReports, REPORT_STATUS_REVIEWED)
+    val dismissedReportsList = filterAdminReportsByStatus(store.adminReports, REPORT_STATUS_DISMISSED)
+    val openReports = openReportsList.size
+    val filteredAdminReports = filterAdminReportsByStatus(store.adminReports, reportStatusFilter)
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -2211,14 +2232,35 @@ fun AdminScreen(
                         }
                     }
 
-                    items(store.adminReports, key = { it.id }) { report ->
-                        AdminReportGlassRow(
-                            initials = report.initials,
-                            name = report.name,
-                            reason = report.reason,
-                            resolved = report.resolved,
-                            onReview = { store.resolveAdminReport(report.id) }
-                        )
+                    if (store.isLoadingAdminReports && store.adminReports.isEmpty()) {
+                        item {
+                            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                                Text("Loading moderation reports...", fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                            }
+                        }
+                    } else if (!store.adminReportsError.isNullOrBlank() && store.adminReports.isEmpty()) {
+                        item {
+                            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Could not load reports", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                    Text(store.adminReportsError.orEmpty(), fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                    SecondaryButton(text = "Retry", height = 40.dp, onClick = { store.refreshAdminReports() }, modifier = Modifier.width(120.dp))
+                                }
+                            }
+                        }
+                    } else if (openReportsList.isEmpty()) {
+                        item {
+                            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                                Text("No open reports right now.", fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                            }
+                        }
+                    } else {
+                        items(openReportsList.take(5), key = { it.id }) { report ->
+                            AdminReportGlassRow(
+                                report = report,
+                                onReview = { activeReportToResolve = report }
+                            )
+                        }
                     }
                 }
 
@@ -2255,21 +2297,97 @@ fun AdminScreen(
 
                 2 -> {
                     item {
-                        Text(
-                            text = "Reports",
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SkillCircleColors.Ink
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Reports",
+                                fontSize = 32.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkillCircleColors.Ink
+                            )
+                            TextButton(
+                                enabled = !store.isLoadingAdminReports,
+                                onClick = { store.refreshAdminReports() }
+                            ) {
+                                Text(
+                                    text = if (store.isLoadingAdminReports) "Refreshing..." else "Refresh",
+                                    color = SkillCircleColors.Accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
-                    items(store.adminReports, key = { it.id }) { report ->
-                        AdminReportGlassRow(
-                            initials = report.initials,
-                            name = report.name,
-                            reason = report.reason,
-                            resolved = report.resolved,
-                            onReview = { store.resolveAdminReport(report.id) }
-                        )
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GlassChip(
+                                label = "Open ($openReports)",
+                                selected = reportStatusFilter == REPORT_STATUS_OPEN,
+                                onClick = { reportStatusFilter = REPORT_STATUS_OPEN }
+                            )
+                            GlassChip(
+                                label = "Reviewed (${reviewedReportsList.size})",
+                                selected = reportStatusFilter == REPORT_STATUS_REVIEWED,
+                                onClick = { reportStatusFilter = REPORT_STATUS_REVIEWED }
+                            )
+                            GlassChip(
+                                label = "Dismissed (${dismissedReportsList.size})",
+                                selected = reportStatusFilter == REPORT_STATUS_DISMISSED,
+                                onClick = { reportStatusFilter = REPORT_STATUS_DISMISSED }
+                            )
+                            GlassChip(
+                                label = "All (${store.adminReports.size})",
+                                selected = reportStatusFilter == "all",
+                                onClick = { reportStatusFilter = "all" }
+                            )
+                        }
+                    }
+                    if (!store.adminReportsError.isNullOrBlank()) {
+                        item {
+                            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Could not load reports", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                                    Text(store.adminReportsError.orEmpty(), fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                    SecondaryButton(text = "Retry", height = 40.dp, onClick = { store.refreshAdminReports() }, modifier = Modifier.width(120.dp))
+                                }
+                            }
+                        }
+                    }
+                    if (store.isLoadingAdminReports && store.adminReports.isEmpty()) {
+                        item {
+                            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                                Text("Loading moderation queue...", fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                            }
+                        }
+                    } else if (filteredAdminReports.isEmpty() && store.adminReportsError.isNullOrBlank()) {
+                        item {
+                            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                                Text(
+                                    text = when (reportStatusFilter) {
+                                        REPORT_STATUS_OPEN -> "No open reports right now."
+                                        REPORT_STATUS_REVIEWED -> "No reviewed reports yet."
+                                        REPORT_STATUS_DISMISSED -> "No dismissed reports yet."
+                                        else -> "No reports found."
+                                    },
+                                    fontSize = 14.sp,
+                                    color = SkillCircleColors.Secondary
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredAdminReports, key = { it.id }) { report ->
+                            AdminReportGlassRow(
+                                report = report,
+                                onReview = { activeReportToResolve = report }
+                            )
+                        }
                     }
                 }
 
@@ -2313,42 +2431,147 @@ fun AdminScreen(
             )
         }
     }
+
+    activeReportToResolve?.let { targetReport ->
+        var resolutionNote by remember(targetReport.id) { mutableStateOf(targetReport.resolutionNote) }
+        AlertDialog(
+            onDismissRequest = { activeReportToResolve = null },
+            containerColor = SkillCircleColors.Base,
+            shape = RoundedCornerShape(26.dp),
+            title = {
+                Text(
+                    text = "Review report: ${targetReport.name}",
+                    fontWeight = FontWeight.Bold,
+                    color = SkillCircleColors.Ink
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Reason: ${targetReport.reason}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkillCircleColors.Ink
+                    )
+                    if (targetReport.details.isNotBlank()) {
+                        Text(
+                            text = targetReport.details,
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                    GlassTextField(
+                        value = resolutionNote,
+                        onValueChange = { if (it.length <= MAX_REPORT_DETAILS_LENGTH) resolutionNote = it },
+                        placeholder = "Optional resolution note...",
+                        height = 72.dp,
+                        singleLine = false
+                    )
+                }
+            },
+            confirmButton = {
+                PrimaryButton(
+                    text = "Mark reviewed",
+                    height = 42.dp,
+                    fontSize = 14,
+                    onClick = {
+                        store.resolveAdminReport(
+                            reportId = targetReport.id,
+                            status = REPORT_STATUS_REVIEWED,
+                            note = resolutionNote
+                        )
+                        activeReportToResolve = null
+                    },
+                    modifier = Modifier.width(142.dp)
+                )
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            store.resolveAdminReport(
+                                reportId = targetReport.id,
+                                status = REPORT_STATUS_DISMISSED,
+                                note = resolutionNote
+                            )
+                            activeReportToResolve = null
+                        }
+                    ) {
+                        Text("Dismiss", color = SkillCircleColors.Accent)
+                    }
+                    TextButton(onClick = { activeReportToResolve = null }) {
+                        Text("Cancel", color = SkillCircleColors.Secondary)
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun AdminReportGlassRow(
-    initials: String,
-    name: String,
-    reason: String,
-    resolved: Boolean,
+    report: AdminReportItem,
     onReview: () -> Unit
 ) {
+    val status = normalizeReportStatus(report.status)
+    val isOpen = isReportOpen(status) && !report.resolved
+    val statusLabel = when {
+        isOpen -> "Open"
+        status == REPORT_STATUS_DISMISSED -> "Dismissed"
+        else -> "Reviewed"
+    }
+    val createdDate = report.createdAt.take(10).takeIf { it.length == 10 }
     GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(16.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            GlassAvatar(initials = initials, size = 44.dp, toneSeed = name)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
-                Spacer(Modifier.height(2.dp))
-                Text(reason, fontSize = 13.sp, color = SkillCircleColors.Secondary)
-            }
-            Spacer(Modifier.width(10.dp))
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (resolved) SkillCircleColors.Success else SkillCircleColors.Ink)
-                    .clickable(enabled = !resolved, onClick = onReview)
-                    .padding(horizontal = 18.dp, vertical = 9.dp),
-                contentAlignment = Alignment.Center
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                GlassAvatar(initials = report.initials, size = 44.dp, toneSeed = report.name)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(report.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                    Spacer(Modifier.height(2.dp))
+                    Text(report.reason, fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                    if (createdDate != null) {
+                        Text(createdDate, fontSize = 11.sp, color = SkillCircleColors.Faint)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                isOpen -> SkillCircleColors.Ink
+                                status == REPORT_STATUS_DISMISSED -> SkillCircleColors.Secondary
+                                else -> SkillCircleColors.Success
+                            }
+                        )
+                        .clickable(enabled = isOpen, onClick = onReview)
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isOpen) "Review" else statusLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            }
+            if (report.details.isNotBlank()) {
                 Text(
-                    text = if (resolved) "Reviewed" else "Review",
+                    text = report.details,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
+                    color = SkillCircleColors.Ink.copy(alpha = 0.85f)
+                )
+            }
+            if (report.resolutionNote.isNotBlank()) {
+                Text(
+                    text = "Note: ${report.resolutionNote}",
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Secondary
                 )
             }
         }
@@ -2643,7 +2866,10 @@ fun ScheduleRecipientsScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(store.threads, key = { it.id }) { thread ->
+            val visibleThreads = remember(store.threads.toList(), store.blockedUserIds.toList(), store.currentUserId) {
+                store.visibleThreads
+            }
+            items(visibleThreads, key = { it.id }) { thread ->
                 val isSelected = thread.id in store.selectedRecipientThreadIds
                 GlassCard(
                     cornerRadius = 22.dp,
@@ -2735,7 +2961,7 @@ fun BookmarksScreen(
     store: SkillCircleStore,
     modifier: Modifier = Modifier
 ) {
-    val savedMentors = store.mentors.filter { it.id in store.bookmarkedMentorIds }
+    val savedMentors = store.mentors.filter { it.id in store.bookmarkedMentorIds && !store.isUserBlocked(it.id) }
     val savedCourses = store.courses.filter { it.id in store.bookmarkedCourseIds }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -3035,6 +3261,79 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+            }
+
+            // Blocked users (#61)
+            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (store.blockedUsers.isEmpty()) {
+                            "Blocked users"
+                        } else {
+                            "Blocked users (${store.blockedUsers.size})"
+                        },
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                    Text(
+                        text = "Blocked members are hidden from Explore, Search, Swaps, and Chat.",
+                        fontSize = 13.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                    if (store.blockedUsers.isEmpty()) {
+                        Text(
+                            text = "You haven't blocked anyone yet.",
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Faint
+                        )
+                    } else {
+                        store.blockedUsers.forEachIndexed { idx, blocked ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = SkillCircleColors.Hairline)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GlassAvatar(
+                                    initials = initialsFromName(blocked.name),
+                                    size = 38.dp,
+                                    toneSeed = blocked.userId
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = blocked.name,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SkillCircleColors.Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (blocked.username.isNotBlank()) {
+                                        Text(
+                                            text = "@${blocked.username}",
+                                            fontSize = 12.sp,
+                                            color = SkillCircleColors.Secondary
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(onClick = { store.unblockUser(blocked.userId) }) {
+                                    Text(
+                                        text = "Unblock",
+                                        color = SkillCircleColors.Accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
