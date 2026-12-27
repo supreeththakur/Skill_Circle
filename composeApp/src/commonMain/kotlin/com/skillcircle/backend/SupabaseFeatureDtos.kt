@@ -79,7 +79,9 @@ data class BookedSlotRow(
 data class SkillTaxonomyRow(
     val id: String,
     val name: String,
-    val category: String
+    val category: String,
+    @SerialName("is_custom") val isCustom: Boolean = false,
+    val status: String = "approved"
 )
 
 @Serializable
@@ -87,6 +89,14 @@ data class UserSkillRow(
     @SerialName("user_id") val userId: String,
     @SerialName("skill_id") val skillId: String,
     val kind: String, // "teach" or "want"
+    val level: String = "Intermediate"
+)
+
+@Serializable
+data class StructuredSkillEntry(
+    @SerialName("skill_id") val skillId: String = "",
+    val name: String,
+    val category: String = "",
     val level: String = "Intermediate"
 )
 

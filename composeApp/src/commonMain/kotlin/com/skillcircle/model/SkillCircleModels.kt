@@ -233,7 +233,13 @@ data class Mentor(
     val freeDays: List<Int> = emptyList(),
     val teachSkills: List<String> = emptyList(),
     val wantSkills: List<String> = emptyList(),
-    val teachSkillLevels: Map<String, String> = emptyMap()
+    val teachSkillLevels: Map<String, String> = emptyMap(),
+    val wantSkillLevels: Map<String, String> = emptyMap(),
+    val teachSkillCategories: Set<String> = emptySet(),
+    val teachSkillIds: Set<String> = emptySet(),
+    val wantSkillIds: Set<String> = emptySet(),
+    val structuredTeachSkills: List<StructuredSkillMatchInput> = emptyList(),
+    val structuredWantSkills: List<StructuredSkillMatchInput> = emptyList()
 ) {
     val effectiveUsername: String
         get() = normalizeUsername(username)
@@ -453,7 +459,23 @@ data class UserProfile(
 // UI-only models supporting Liquid Glass screens (time credits, no money)
 data class TeachSkillEntry(
     val name: String,
-    val level: String = "Intermediate"
+    val level: String = "Intermediate",
+    val skillId: String = "",
+    val category: String = ""
+)
+
+data class SkillCatalogOption(
+    val id: String,
+    val name: String,
+    val category: String,
+    val isCustom: Boolean = false
+)
+
+data class StructuredSkillMatchInput(
+    val skillId: String = "",
+    val name: String,
+    val category: String = "",
+    val level: String = ""
 )
 
 data class UiNotification(

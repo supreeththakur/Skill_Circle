@@ -1,5 +1,6 @@
 package com.skillcircle.data
 
+import com.skillcircle.backend.SkillTaxonomyRow
 import com.skillcircle.model.ChatMessage
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.CommunityGroup
@@ -590,6 +591,52 @@ object SeedData {
     val skillLevels = listOf("Beginner", "Intermediate", "Advanced")
 
     val quickLearnChips = listOf("Guitar", "Cooking", "Photography", "Kannada", "Python", "UI/UX")
+
+    val defaultSkillTaxonomy: List<SkillTaxonomyRow> = listOf(
+        SkillTaxonomyRow("guitar", "Guitar", "Music"),
+        SkillTaxonomyRow("piano", "Piano", "Music"),
+        SkillTaxonomyRow("vocals", "Vocals", "Music"),
+        SkillTaxonomyRow("songwriting", "Songwriting", "Music"),
+        SkillTaxonomyRow("audio_production", "Audio Production", "Music"),
+        SkillTaxonomyRow("drums", "Drums", "Music"),
+        SkillTaxonomyRow("python", "Python Basics", "Coding"),
+        SkillTaxonomyRow("mobile_ui", "Mobile UI", "Coding"),
+        SkillTaxonomyRow("web_dev", "Web Development", "Coding"),
+        SkillTaxonomyRow("kotlin", "Kotlin", "Coding"),
+        SkillTaxonomyRow("javascript", "JavaScript", "Coding"),
+        SkillTaxonomyRow("swift", "Swift", "Coding"),
+        SkillTaxonomyRow("rust", "Rust", "Coding"),
+        SkillTaxonomyRow("sql", "SQL", "Coding"),
+        SkillTaxonomyRow("data_science", "Data Science", "Coding"),
+        SkillTaxonomyRow("figma", "Figma", "Design"),
+        SkillTaxonomyRow("ui_ux", "UI/UX Design", "Design"),
+        SkillTaxonomyRow("graphic_design", "Graphic Design", "Design"),
+        SkillTaxonomyRow("illustration", "Illustration", "Design"),
+        SkillTaxonomyRow("branding", "Branding", "Design"),
+        SkillTaxonomyRow("photography", "Photography", "Creative"),
+        SkillTaxonomyRow("video_editing", "Video Editing", "Creative"),
+        SkillTaxonomyRow("chess", "Chess", "Creative"),
+        SkillTaxonomyRow("writing", "Creative Writing", "Creative"),
+        SkillTaxonomyRow("public_speaking", "Public Speaking", "Communication"),
+        SkillTaxonomyRow("english", "Spoken English", "Languages"),
+        SkillTaxonomyRow("hindi", "Hindi", "Languages"),
+        SkillTaxonomyRow("kannada", "Kannada", "Languages"),
+        SkillTaxonomyRow("spanish", "Spanish", "Languages"),
+        SkillTaxonomyRow("french", "French", "Languages"),
+        SkillTaxonomyRow("german", "German", "Languages"),
+        SkillTaxonomyRow("japanese", "Japanese", "Languages"),
+        SkillTaxonomyRow("cooking", "Home Cooking", "Cooking"),
+        SkillTaxonomyRow("baking", "Baking", "Cooking"),
+        SkillTaxonomyRow("south_indian_cooking", "South Indian Cooking", "Cooking"),
+        SkillTaxonomyRow("yoga", "Yoga & Mobility", "Fitness"),
+        SkillTaxonomyRow("strength_training", "Strength Training", "Fitness"),
+        SkillTaxonomyRow("running", "Running", "Fitness"),
+        SkillTaxonomyRow("pilates", "Pilates", "Fitness"),
+        SkillTaxonomyRow("salsa", "Salsa", "Dance"),
+        SkillTaxonomyRow("hip_hop_dance", "Hip Hop Dance", "Dance"),
+        SkillTaxonomyRow("contemporary_dance", "Contemporary Dance", "Dance"),
+        SkillTaxonomyRow("finance", "Personal Finance", "Finance")
+    )
 
     val quickRateTags = listOf("Patient", "Clear", "On time", "Friendly")
 

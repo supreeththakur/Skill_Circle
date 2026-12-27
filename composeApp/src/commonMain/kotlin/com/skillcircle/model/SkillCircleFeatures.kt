@@ -82,7 +82,9 @@ fun matchesMemberSearchLiterally(
     lastName: String,
     occupation: String,
     skillOwned: String,
-    rawQuery: String
+    rawQuery: String,
+    skillNames: List<String> = emptyList(),
+    skillCategories: List<String> = emptyList()
 ): Boolean {
     val trimmed = rawQuery.trim()
     if (trimmed.isEmpty()) return true
@@ -92,7 +94,9 @@ fun matchesMemberSearchLiterally(
     return (handleNeedle.isNotEmpty() && username.lowercase().contains(handleNeedle)) ||
         fullName.contains(needle) ||
         occupation.lowercase().contains(needle) ||
-        skillOwned.lowercase().contains(needle)
+        skillNames.any { it.lowercase().contains(needle) } ||
+        skillCategories.any { it.lowercase().contains(needle) } ||
+        (skillNames.isEmpty() && skillOwned.lowercase().contains(needle))
 }
 
 /**
@@ -773,9 +777,84 @@ fun hasScheduleConflict(
     }
 }
 
-// ==================== SKILL PARSING & RECIPROCAL MATCHING (#36, #56, #62) ====================
+// ==================== SKILL PARSING, TAXONOMY & RECIPROCAL MATCHING (#36, #56, #62, #63) ====================
+
+const val SKILL_KIND_TEACH = "teach"
+const val SKILL_KIND_WANT = "want"
 
 val DEFAULT_SKILL_LEVELS: List<String> = listOf("Beginner", "Intermediate", "Advanced")
+
+val SKILL_TAXONOMY_CATEGORIES: List<String> = listOf(
+    "Music",
+    "Coding",
+    "Design",
+    "Languages",
+    "Cooking",
+    "Fitness",
+    "Dance",
+    "Creative",
+    "Communication",
+    "Finance",
+    "Other"
+)
+
+fun normalizeSkillLevel(level: String?, fallback: String = "Intermediate"): String =
+    when (level?.trim()?.lowercase()) {
+        "beginner" -> "Beginner"
+        "intermediate" -> "Intermediate"
+        "advanced" -> "Advanced"
+        else -> fallback
+    }
+
+fun normalizeSkillCategory(category: String?): String {
+    val clean = category?.trim().orEmpty()
+    if (clean.isEmpty()) return "Other"
+    return SKILL_TAXONOMY_CATEGORIES.firstOrNull { it.equals(clean, ignoreCase = true) } ?: "Other"
+}
+
+fun slugifySkillId(rawName: String): String {
+    val clean = rawName.trim().lowercase()
+    val sb = StringBuilder()
+    var lastUnderscore = true
+    for (c in clean) {
+        if ((c in 'a'..'z') || (c in '0'..'9')) {
+            sb.append(c)
+            lastUnderscore = false
+        } else if (!lastUnderscore) {
+            sb.append('_')
+            lastUnderscore = true
+        }
+    }
+    val trimmed = sb.toString().trim('_').take(48)
+    return trimmed.ifEmpty { "skill_${clean.hashCode().toUInt().toString(16)}" }
+}
+
+fun filterSkillCatalog(
+    catalog: List<SkillCatalogOption>,
+    query: String,
+    category: String = "All"
+): List<SkillCatalogOption> {
+    val needle = query.trim().lowercase()
+    val cat = category.trim()
+    return catalog
+        .filter { option ->
+            val catOk = cat.isEmpty() || cat.equals("All", ignoreCase = true) ||
+                option.category.equals(cat, ignoreCase = true)
+            val queryOk = needle.isEmpty() ||
+                option.name.lowercase().contains(needle) ||
+                option.category.lowercase().contains(needle)
+            catOk && queryOk
+        }
+        .sortedWith(compareBy<SkillCatalogOption> { it.category.lowercase() }.thenBy { it.name.lowercase() })
+}
+
+fun hasExactSkillCatalogMatch(catalog: List<SkillCatalogOption>, rawName: String): Boolean {
+    val needle = rawName.trim().lowercase()
+    if (needle.isEmpty()) return true
+    return catalog.any {
+        it.name.trim().lowercase() == needle || it.id.trim().lowercase() == needle
+    }
+}
 
 fun parseTeachSkillEntries(
     raw: String,
@@ -963,6 +1042,9 @@ private val EXPLORE_CATEGORY_KEYWORDS: Map<String, List<String>> = mapOf(
 fun matchesExploreCategory(mentor: Mentor, category: String): Boolean {
     val target = category.trim()
     if (target.isEmpty() || target.equals("All", ignoreCase = true)) return true
+    if (mentor.teachSkillCategories.any { it.trim().equals(target, ignoreCase = true) }) {
+        return true
+    }
     val searchableFields = buildList {
         add(mentor.role)
         add(mentor.description)
@@ -1117,6 +1199,83 @@ private fun resolveSkillLevelRank(
     return skillLevelRank(inferLevelLabelFromExperience(experienceYears))
 }
 
+fun computeStructuredReciprocalMatch(
+    myTeachSkills: List<StructuredSkillMatchInput>,
+    myWantSkills: List<StructuredSkillMatchInput>,
+    myLanguage: String,
+    myMode: String,
+    myFreeDays: Set<Int>,
+    candidateTeachSkills: List<StructuredSkillMatchInput>,
+    candidateWantSkills: List<StructuredSkillMatchInput>,
+    candidateLanguage: String = "",
+    candidateMode: String = "",
+    candidateFreeDays: Set<Int> = emptySet(),
+    myExperienceYears: Int = 0,
+    candidateExperienceYears: Int = 0
+): ReciprocalMatchResult {
+    val cleanMyTeach = myTeachSkills.filter { it.name.isNotBlank() || it.skillId.isNotBlank() }
+    val cleanMyWant = myWantSkills.filter { it.name.isNotBlank() || it.skillId.isNotBlank() }
+    val cleanCandTeach = candidateTeachSkills.filter { it.name.isNotBlank() || it.skillId.isNotBlank() }
+    val cleanCandWant = candidateWantSkills.filter { it.name.isNotBlank() || it.skillId.isNotBlank() }
+
+    val teachesIWant = cleanCandTeach.filter { cand ->
+        cleanMyWant.any { want ->
+            val idMatch = cand.skillId.isNotBlank() && want.skillId.isNotBlank() &&
+                cand.skillId.equals(want.skillId, ignoreCase = true)
+            idMatch || (
+                (cand.skillId.isBlank() || want.skillId.isBlank()) &&
+                    skillTokensMatch(cand.name, want.name)
+                )
+        }
+    }.distinctBy { (it.skillId.ifBlank { it.name }).lowercase() }
+
+    val wantsITeach = cleanCandWant.filter { cand ->
+        cleanMyTeach.any { teach ->
+            val idMatch = cand.skillId.isNotBlank() && teach.skillId.isNotBlank() &&
+                cand.skillId.equals(teach.skillId, ignoreCase = true)
+            idMatch || (
+                (cand.skillId.isBlank() || teach.skillId.isBlank()) &&
+                    skillTokensMatch(cand.name, teach.name)
+                )
+        }
+    }.distinctBy { (it.skillId.ifBlank { it.name }).lowercase() }
+
+    val myLevels = buildMap {
+        cleanMyTeach.forEach { entry ->
+            if (entry.level.isNotBlank()) {
+                if (entry.name.isNotBlank()) put(entry.name.trim().lowercase(), entry.level)
+                if (entry.skillId.isNotBlank()) put(entry.skillId.trim().lowercase(), entry.level)
+            }
+        }
+    }
+    val candLevels = buildMap {
+        cleanCandTeach.forEach { entry ->
+            if (entry.level.isNotBlank()) {
+                if (entry.name.isNotBlank()) put(entry.name.trim().lowercase(), entry.level)
+                if (entry.skillId.isNotBlank()) put(entry.skillId.trim().lowercase(), entry.level)
+            }
+        }
+    }
+
+    return scoreReciprocalMatch(
+        teachesIWant = teachesIWant.map { it.name.ifBlank { it.skillId } },
+        wantsITeach = wantsITeach.map { it.name.ifBlank { it.skillId } },
+        fallbackCandidateTeach = cleanCandTeach.map { it.name.ifBlank { it.skillId } },
+        myLanguage = myLanguage,
+        myMode = myMode,
+        myFreeDays = myFreeDays,
+        candidateLanguage = candidateLanguage,
+        candidateMode = candidateMode,
+        candidateFreeDays = candidateFreeDays,
+        myLevel = "",
+        candidateLevel = "",
+        myTeachSkillLevels = myLevels,
+        candidateTeachSkillLevels = candLevels,
+        myExperienceYears = myExperienceYears,
+        candidateExperienceYears = candidateExperienceYears
+    )
+}
+
 fun computeReciprocalMatch(
     myTeachSkills: List<String>,
     myWantSkills: List<String>,
@@ -1147,10 +1306,46 @@ fun computeReciprocalMatch(
         cleanMyTeach.any { teach -> skillTokensMatch(cand, teach) }
     }.distinctBy { it.lowercase() }
 
+    return scoreReciprocalMatch(
+        teachesIWant = teachesIWant,
+        wantsITeach = wantsITeach,
+        fallbackCandidateTeach = cleanCandidateTeach,
+        myLanguage = myLanguage,
+        myMode = myMode,
+        myFreeDays = myFreeDays,
+        candidateLanguage = candidateLanguage,
+        candidateMode = candidateMode,
+        candidateFreeDays = candidateFreeDays,
+        myLevel = myLevel,
+        candidateLevel = candidateLevel,
+        myTeachSkillLevels = myTeachSkillLevels,
+        candidateTeachSkillLevels = candidateTeachSkillLevels,
+        myExperienceYears = myExperienceYears,
+        candidateExperienceYears = candidateExperienceYears
+    )
+}
+
+private fun scoreReciprocalMatch(
+    teachesIWant: List<String>,
+    wantsITeach: List<String>,
+    fallbackCandidateTeach: List<String>,
+    myLanguage: String,
+    myMode: String,
+    myFreeDays: Set<Int>,
+    candidateLanguage: String,
+    candidateMode: String,
+    candidateFreeDays: Set<Int>,
+    myLevel: String,
+    candidateLevel: String,
+    myTeachSkillLevels: Map<String, String>,
+    candidateTeachSkillLevels: Map<String, String>,
+    myExperienceYears: Int,
+    candidateExperienceYears: Int
+): ReciprocalMatchResult {
     if (teachesIWant.isEmpty() && wantsITeach.isEmpty()) {
         return ReciprocalMatchResult(
             score = 0,
-            reason = if (cleanCandidateTeach.isNotEmpty()) "Teaches ${cleanCandidateTeach.first()}" else "SkillCircle member",
+            reason = if (fallbackCandidateTeach.isNotEmpty()) "Teaches ${fallbackCandidateTeach.first()}" else "SkillCircle member",
             teachesWhatIWant = emptyList(),
             wantsWhatITeach = emptyList()
         )

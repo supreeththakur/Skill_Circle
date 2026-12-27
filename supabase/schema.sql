@@ -4683,12 +4683,48 @@ create table if not exists public.skills (
     created_at timestamptz not null default now()
 );
 
+alter table public.skills add column if not exists is_custom boolean not null default false;
+alter table public.skills add column if not exists suggested_by uuid references auth.users(id) on delete set null;
+alter table public.skills add column if not exists status text not null default 'approved';
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'skills_status_check'
+          and conrelid = 'public.skills'::regclass
+    ) then
+        alter table public.skills
+            add constraint skills_status_check
+            check (status in ('approved', 'pending', 'rejected'));
+    end if;
+end $$;
+
+create unique index if not exists idx_skills_name_lower_unique
+    on public.skills (lower(btrim(name)));
+
 alter table public.skills enable row level security;
+revoke insert, update, delete, truncate on table public.skills from public, anon, authenticated;
+grant select on table public.skills to anon, authenticated;
+
 drop policy if exists "Skills readable by everyone" on public.skills;
-create policy "Skills readable by everyone"
+drop policy if exists "Approved skills readable by everyone" on public.skills;
+create policy "Approved skills readable by everyone"
     on public.skills for select
     to anon, authenticated
-    using (true);
+    using (status = 'approved');
+
+drop policy if exists "Users can view own suggested skills" on public.skills;
+create policy "Users can view own suggested skills"
+    on public.skills for select
+    to authenticated
+    using ((select auth.uid()) = suggested_by);
+
+drop policy if exists "Admins can view all skills" on public.skills;
+create policy "Admins can view all skills"
+    on public.skills for select
+    to authenticated
+    using (public.is_current_user_admin());
 
 create table if not exists public.user_skills (
     user_id uuid not null references auth.users(id) on delete cascade,
@@ -4699,7 +4735,13 @@ create table if not exists public.user_skills (
     primary key (user_id, skill_id, kind)
 );
 
+create index if not exists idx_user_skills_skill_kind on public.user_skills (skill_id, kind);
+create index if not exists idx_user_skills_user_kind on public.user_skills (user_id, kind);
+
 alter table public.user_skills enable row level security;
+revoke all on table public.user_skills from public, anon;
+grant select, insert, update, delete on table public.user_skills to authenticated;
+
 drop policy if exists "User skills readable by authenticated users" on public.user_skills;
 create policy "User skills readable by authenticated users"
     on public.user_skills for select
@@ -4716,19 +4758,47 @@ insert into public.skills (id, name, category) values
 ('guitar', 'Guitar', 'Music'),
 ('piano', 'Piano', 'Music'),
 ('vocals', 'Vocals', 'Music'),
+('songwriting', 'Songwriting', 'Music'),
+('audio_production', 'Audio Production', 'Music'),
+('drums', 'Drums', 'Music'),
 ('python', 'Python Basics', 'Coding'),
 ('mobile_ui', 'Mobile UI', 'Coding'),
 ('web_dev', 'Web Development', 'Coding'),
+('kotlin', 'Kotlin', 'Coding'),
+('javascript', 'JavaScript', 'Coding'),
+('swift', 'Swift', 'Coding'),
+('rust', 'Rust', 'Coding'),
+('sql', 'SQL', 'Coding'),
+('data_science', 'Data Science', 'Coding'),
 ('figma', 'Figma', 'Design'),
 ('ui_ux', 'UI/UX Design', 'Design'),
+('graphic_design', 'Graphic Design', 'Design'),
+('illustration', 'Illustration', 'Design'),
+('branding', 'Branding', 'Design'),
 ('photography', 'Photography', 'Creative'),
 ('video_editing', 'Video Editing', 'Creative'),
+('chess', 'Chess', 'Creative'),
+('writing', 'Creative Writing', 'Creative'),
 ('public_speaking', 'Public Speaking', 'Communication'),
+('english', 'Spoken English', 'Languages'),
+('hindi', 'Hindi', 'Languages'),
+('kannada', 'Kannada', 'Languages'),
 ('spanish', 'Spanish', 'Languages'),
 ('french', 'French', 'Languages'),
+('german', 'German', 'Languages'),
+('japanese', 'Japanese', 'Languages'),
+('cooking', 'Home Cooking', 'Cooking'),
+('baking', 'Baking', 'Cooking'),
+('south_indian_cooking', 'South Indian Cooking', 'Cooking'),
 ('yoga', 'Yoga & Mobility', 'Fitness'),
+('strength_training', 'Strength Training', 'Fitness'),
+('running', 'Running', 'Fitness'),
+('pilates', 'Pilates', 'Fitness'),
+('salsa', 'Salsa', 'Dance'),
+('hip_hop_dance', 'Hip Hop Dance', 'Dance'),
+('contemporary_dance', 'Contemporary Dance', 'Dance'),
 ('finance', 'Personal Finance', 'Finance')
-on conflict (id) do nothing;
+on conflict do nothing;
 
 -- 13h. Community Posts & Comments (#65)
 create table if not exists public.community_posts (
@@ -5689,7 +5759,308 @@ $$;
 revoke execute on function public.get_my_blocked_users() from public, anon;
 grant execute on function public.get_my_blocked_users() to authenticated;
 
--- Update search_members so users blocked by the caller never appear in directory search (#61)
+-- 13k. Skill Taxonomy Helpers, Legacy Text Migration & Structured Search (#63)
+create or replace function public.slugify_skill_id(raw_name text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+    select coalesce(
+        nullif(
+            left(
+                trim(both '_' from regexp_replace(lower(btrim(coalesce(raw_name, ''))), '[^a-z0-9]+', '_', 'g')),
+                48
+            ),
+            ''
+        ),
+        'skill_' || substr(md5(coalesce(raw_name, '')), 1, 10)
+    );
+$$;
+
+revoke execute on function public.slugify_skill_id(text) from public, anon, authenticated;
+
+create or replace function public.resolve_skill_id_alias(raw_name text)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    v_clean text := lower(btrim(coalesce(raw_name, '')));
+    v_id text;
+    v_alias text;
+begin
+    if v_clean = '' then
+        return null;
+    end if;
+
+    -- 1. Exact case-insensitive match on canonical skill name
+    select s.id into v_id
+    from public.skills s
+    where lower(btrim(s.name)) = v_clean
+    limit 1;
+    if v_id is not null then
+        return v_id;
+    end if;
+
+    -- 2. Exact match on canonical skill id
+    select s.id into v_id
+    from public.skills s
+    where lower(s.id) = v_clean
+    limit 1;
+    if v_id is not null then
+        return v_id;
+    end if;
+
+    -- 3. Common spelling/shorthand variants
+    v_alias := case v_clean
+        when 'py' then 'python'
+        when 'python' then 'python'
+        when 'python programming' then 'python'
+        when 'ui/ux' then 'ui_ux'
+        when 'ui ux' then 'ui_ux'
+        when 'ux' then 'ui_ux'
+        when 'ux design' then 'ui_ux'
+        when 'ui design' then 'ui_ux'
+        when 'web dev' then 'web_dev'
+        when 'web' then 'web_dev'
+        when 'cooking' then 'cooking'
+        when 'culinary' then 'cooking'
+        when 'english' then 'english'
+        when 'yoga' then 'yoga'
+        when 'finance' then 'finance'
+        when 'singing' then 'vocals'
+        when 'vocal' then 'vocals'
+        when 'hip hop' then 'hip_hop_dance'
+        when 'contemporary' then 'contemporary_dance'
+        when 'strength' then 'strength_training'
+        when 'writing' then 'writing'
+        when 'south indian' then 'south_indian_cooking'
+        when 'audio' then 'audio_production'
+        when 'video' then 'video_editing'
+        when 'speaking' then 'public_speaking'
+        else null
+    end;
+
+    if v_alias is not null then
+        select s.id into v_id
+        from public.skills s
+        where s.id = v_alias
+        limit 1;
+        if v_id is not null then
+            return v_id;
+        end if;
+    end if;
+
+    return null;
+end;
+$$;
+
+revoke execute on function public.resolve_skill_id_alias(text) from public, anon, authenticated;
+
+create or replace function public.suggest_skill(
+    p_name text,
+    p_category text default 'Other'
+)
+returns table (
+    id text,
+    name text,
+    category text,
+    is_custom boolean,
+    status text
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_name text := btrim(coalesce(p_name, ''));
+    v_norm_cat text;
+    v_existing_id text;
+    v_candidate_id text;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if char_length(v_clean_name) < 1 or char_length(v_clean_name) > 60 then
+        raise exception 'Skill name must be between 1 and 60 characters';
+    end if;
+
+    v_norm_cat := case lower(btrim(coalesce(p_category, '')))
+        when 'music' then 'Music'
+        when 'coding' then 'Coding'
+        when 'design' then 'Design'
+        when 'languages' then 'Languages'
+        when 'cooking' then 'Cooking'
+        when 'fitness' then 'Fitness'
+        when 'dance' then 'Dance'
+        when 'creative' then 'Creative'
+        when 'communication' then 'Communication'
+        when 'finance' then 'Finance'
+        else 'Other'
+    end;
+
+    select s.id into v_existing_id
+    from public.skills s
+    where lower(btrim(s.name)) = lower(v_clean_name)
+    limit 1;
+
+    if v_existing_id is not null then
+        return query
+            select s.id, s.name, s.category, s.is_custom, s.status
+            from public.skills s
+            where s.id = v_existing_id;
+        return;
+    end if;
+
+    v_candidate_id := 'custom_' || public.slugify_skill_id(v_clean_name);
+    if exists (
+        select 1 from public.skills s
+        where s.id = v_candidate_id
+          and lower(btrim(s.name)) <> lower(v_clean_name)
+    ) then
+        v_candidate_id := left(v_candidate_id, 46) || '_' || substr(md5(lower(v_clean_name)), 1, 8);
+    end if;
+
+    insert into public.skills (id, name, category, is_custom, suggested_by, status)
+    values (v_candidate_id, v_clean_name, v_norm_cat, true, v_uid, 'pending')
+    on conflict do nothing;
+
+    return query
+        select s.id, s.name, s.category, s.is_custom, s.status
+        from public.skills s
+        where lower(btrim(s.name)) = lower(v_clean_name)
+        limit 1;
+end;
+$$;
+
+revoke execute on function public.suggest_skill(text, text) from public, anon;
+grant execute on function public.suggest_skill(text, text) to authenticated;
+
+create or replace function public.migrate_profile_skills_to_user_skills()
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_prof record;
+    v_chunk text;
+    v_level_match text;
+    v_name text;
+    v_level text;
+    v_skill_id text;
+    v_candidate_id text;
+    v_inserted int := 0;
+    v_row_count int;
+begin
+    for v_prof in
+        select id, skill_owned, achievements
+        from public.profiles
+        where btrim(coalesce(skill_owned, '')) <> ''
+           or btrim(coalesce(achievements, '')) <> ''
+    loop
+        -- Migrate teach skills from profiles.skill_owned
+        if btrim(coalesce(v_prof.skill_owned, '')) <> '' then
+            for v_chunk in
+                select btrim(tok)
+                from regexp_split_to_table(v_prof.skill_owned, ',') as tok
+                where btrim(tok) <> ''
+            loop
+                v_level_match := (regexp_match(v_chunk, '\(\s*(beginner|intermediate|advanced)\s*\)\s*$', 'i'))[1];
+                v_level := case when v_level_match is not null then initcap(lower(v_level_match)) else 'Intermediate' end;
+                v_name := left(btrim(regexp_replace(v_chunk, '\(\s*(beginner|intermediate|advanced)\s*\)\s*$', '', 'i')), 60);
+                if v_name = '' then
+                    continue;
+                end if;
+
+                v_skill_id := public.resolve_skill_id_alias(v_name);
+                if v_skill_id is null then
+                    v_candidate_id := 'custom_' || public.slugify_skill_id(v_name);
+                    if exists (
+                        select 1 from public.skills s
+                        where s.id = v_candidate_id
+                          and lower(btrim(s.name)) <> lower(v_name)
+                    ) then
+                        v_candidate_id := left(v_candidate_id, 46) || '_' || substr(md5(lower(v_name)), 1, 8);
+                    end if;
+                    insert into public.skills (id, name, category, is_custom, suggested_by, status)
+                    values (v_candidate_id, v_name, 'Other', true, v_prof.id, 'pending')
+                    on conflict do nothing;
+                    select s.id into v_skill_id
+                    from public.skills s
+                    where lower(btrim(s.name)) = lower(v_name)
+                    limit 1;
+                end if;
+
+                if v_skill_id is not null then
+                    insert into public.user_skills (user_id, skill_id, kind, level)
+                    values (v_prof.id, v_skill_id, 'teach', v_level)
+                    on conflict (user_id, skill_id, kind) do nothing;
+                    get diagnostics v_row_count = row_count;
+                    v_inserted := v_inserted + v_row_count;
+                end if;
+            end loop;
+        end if;
+
+        -- Migrate want skills from profiles.achievements
+        if btrim(coalesce(v_prof.achievements, '')) <> '' then
+            for v_chunk in
+                select btrim(tok)
+                from regexp_split_to_table(v_prof.achievements, ',') as tok
+                where btrim(tok) <> ''
+            loop
+                v_level_match := (regexp_match(v_chunk, '\(\s*(beginner|intermediate|advanced)\s*\)\s*$', 'i'))[1];
+                v_level := case when v_level_match is not null then initcap(lower(v_level_match)) else 'Beginner' end;
+                v_name := left(btrim(regexp_replace(v_chunk, '\(\s*(beginner|intermediate|advanced)\s*\)\s*$', '', 'i')), 60);
+                if v_name = '' then
+                    continue;
+                end if;
+
+                v_skill_id := public.resolve_skill_id_alias(v_name);
+                if v_skill_id is null then
+                    v_candidate_id := 'custom_' || public.slugify_skill_id(v_name);
+                    if exists (
+                        select 1 from public.skills s
+                        where s.id = v_candidate_id
+                          and lower(btrim(s.name)) <> lower(v_name)
+                    ) then
+                        v_candidate_id := left(v_candidate_id, 46) || '_' || substr(md5(lower(v_name)), 1, 8);
+                    end if;
+                    insert into public.skills (id, name, category, is_custom, suggested_by, status)
+                    values (v_candidate_id, v_name, 'Other', true, v_prof.id, 'pending')
+                    on conflict do nothing;
+                    select s.id into v_skill_id
+                    from public.skills s
+                    where lower(btrim(s.name)) = lower(v_name)
+                    limit 1;
+                end if;
+
+                if v_skill_id is not null then
+                    insert into public.user_skills (user_id, skill_id, kind, level)
+                    values (v_prof.id, v_skill_id, 'want', v_level)
+                    on conflict (user_id, skill_id, kind) do nothing;
+                    get diagnostics v_row_count = row_count;
+                    v_inserted := v_inserted + v_row_count;
+                end if;
+            end loop;
+        end if;
+    end loop;
+
+    return v_inserted;
+end;
+$$;
+
+revoke execute on function public.migrate_profile_skills_to_user_skills() from public, anon, authenticated;
+
+-- Idempotently migrate any existing comma-text profile skills into public.user_skills
+select public.migrate_profile_skills_to_user_skills();
+
+-- Update search_members so skill search queries public.user_skills/public.skills (not text parsing),
+-- returns structured teach_skills/want_skills JSONB arrays, and excludes blocked users (#61, #63)
 drop function if exists public.search_members(text, int, int);
 create or replace function public.search_members(
     search_query text default '',
@@ -5715,7 +6086,9 @@ returns table (
     preferred_swap_mode text,
     free_days int[],
     rating double precision,
-    reviews_count int
+    reviews_count int,
+    teach_skills jsonb,
+    want_skills jsonb
 )
 language sql
 security definer
@@ -5740,7 +6113,9 @@ as $$
         p.preferred_swap_mode,
         p.free_days,
         coalesce(rv.avg_rating, 0)::double precision as rating,
-        coalesce(rv.review_count, 0)::int as reviews_count
+        coalesce(rv.review_count, 0)::int as reviews_count,
+        coalesce(us_teach.items, '[]'::jsonb) as teach_skills,
+        coalesce(us_want.items, '[]'::jsonb) as want_skills
     from public.profiles p
     left join lateral (
         select
@@ -5749,6 +6124,36 @@ as $$
         from public.reviews r
         where r.reviewee_id = p.id
     ) rv on true
+    left join lateral (
+        select jsonb_agg(
+            jsonb_build_object(
+                'skill_id', s.id,
+                'name', s.name,
+                'category', s.category,
+                'level', us.level
+            )
+            order by s.category, s.name
+        ) as items
+        from public.user_skills us
+        join public.skills s on s.id = us.skill_id
+        where us.user_id = p.id
+          and us.kind = 'teach'
+    ) us_teach on true
+    left join lateral (
+        select jsonb_agg(
+            jsonb_build_object(
+                'skill_id', s.id,
+                'name', s.name,
+                'category', s.category,
+                'level', us.level
+            )
+            order by s.category, s.name
+        ) as items
+        from public.user_skills us
+        join public.skills s on s.id = us.skill_id
+        where us.user_id = p.id
+          and us.kind = 'want'
+    ) us_want on true
     where (
         btrim(coalesce(search_query, '')) = ''
         or (
@@ -5757,7 +6162,17 @@ as $$
         )
         or lower(trim(p.first_name || ' ' || p.last_name)) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
         or lower(p.occupation) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
-        or lower(p.skill_owned) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+        or exists (
+            select 1
+            from public.user_skills us
+            join public.skills s on s.id = us.skill_id
+            where us.user_id = p.id
+              and us.kind = 'teach'
+              and (
+                  lower(s.name) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+                  or lower(s.category) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+              )
+        )
     )
     and (btrim(p.username) <> '' or btrim(p.first_name) <> '')
     and (

@@ -505,6 +505,7 @@ fun HomeScreen(
                         store.currentUserId,
                         store.userProfile.skillOwned,
                         store.userProfile.achievements,
+                        store.userSkillsRevision,
                         store.userProfile.experienceYears,
                         store.selectedLanguage,
                         store.preferredSwapMode,
@@ -869,6 +870,7 @@ fun SearchExploreScreen(
         store.userProfile.username,
         store.userProfile.skillOwned,
         store.userProfile.achievements,
+        store.userSkillsRevision,
         store.userProfile.experienceYears,
         store.selectedLanguage,
         store.preferredSwapMode,
@@ -1781,7 +1783,7 @@ fun RequestSwapScreen(
     val learnOptions = remember(mentor.id) {
         (listOf(mentor.role) + mentor.categoryTags).distinct()
     }
-    val teachOptions = remember(store.userProfile.skillOwned) {
+    val teachOptions = remember(store.userProfile.skillOwned, store.userSkillsRevision) {
         store.parsedTeachSkills().map { it.name }.ifEmpty {
             listOf(store.userProfile.occupation.ifBlank { "General Mentoring" })
         }

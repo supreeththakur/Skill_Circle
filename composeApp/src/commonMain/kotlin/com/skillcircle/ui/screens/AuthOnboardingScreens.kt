@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -54,6 +56,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,9 +72,15 @@ import com.skillcircle.model.MAX_NAME_LENGTH
 import com.skillcircle.model.MAX_PASSWORD_LENGTH
 import com.skillcircle.model.MAX_PHONE_INPUT_LENGTH
 import com.skillcircle.model.MAX_SKILL_NAME_LENGTH
+import com.skillcircle.model.SKILL_KIND_TEACH
+import com.skillcircle.model.SKILL_KIND_WANT
+import com.skillcircle.model.SKILL_TAXONOMY_CATEGORIES
+import com.skillcircle.model.SkillCatalogOption
 import com.skillcircle.model.daysInGregorianMonth
 import com.skillcircle.model.dobBounds
+import com.skillcircle.model.filterSkillCatalog
 import com.skillcircle.model.formatHour12
+import com.skillcircle.model.hasExactSkillCatalogMatch
 import com.skillcircle.model.validateEmail
 import com.skillcircle.model.validatePasswordStrength
 import com.skillcircle.model.validatePhone
@@ -855,12 +864,23 @@ fun PersonalDobScreen(store: SkillCircleStore, fromAccount: Boolean) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
-    val teachSkills = store.parsedTeachSkills()
-    val wantSkills = store.parsedWantSkills()
+    val teachSkills = remember(store.userSkillsRevision, store.userProfile.skillOwned) {
+        store.parsedTeachSkills()
+    }
+    val wantSkillEntries = remember(store.userSkillsRevision, store.userProfile.achievements) {
+        store.parsedWantSkillEntries()
+    }
+    val taxonomyCatalog = remember(store.userSkillsRevision, store.skillTaxonomy.size) {
+        store.availableSkillCatalogOptions()
+    }
     var showAddTeachDialog by remember { mutableStateOf(false) }
     var showAddWantDialog by remember { mutableStateOf(false) }
     val dayLetters = listOf("M", "T", "W", "T", "F", "S", "S")
-    val availableWantChips = (SeedData.quickLearnChips.take(4) + wantSkills).distinct()
+    val quickTaxonomyOptions = remember(taxonomyCatalog) {
+        val preferredIds = listOf("guitar", "cooking", "photography", "kannada", "python", "ui_ux")
+        val preferred = preferredIds.mapNotNull { pid -> taxonomyCatalog.firstOrNull { it.id == pid } }
+        (preferred + taxonomyCatalog).distinctBy { it.id }.take(6)
+    }
 
     Column(
         modifier = Modifier
@@ -886,7 +906,7 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "This helps us find the right people for you.",
+            text = "Pick structured skills, categories, and levels so we match you accurately.",
             fontSize = 15.sp,
             color = SkillCircleColors.Secondary
         )
@@ -917,6 +937,10 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
                 )
             }
             teachSkills.forEach { entry ->
+                val nextLevel = SeedData.skillLevels[
+                    (SeedData.skillLevels.indexOfFirst { it.equals(entry.level, ignoreCase = true) } + 1)
+                        .mod(SeedData.skillLevels.size)
+                ]
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -927,23 +951,53 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = entry.name,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SkillCircleColors.Ink,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = entry.level,
-                        fontSize = 13.sp,
-                        color = SkillCircleColors.Secondary
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.name,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (entry.category.isNotBlank()) {
+                            Text(
+                                text = entry.category,
+                                fontSize = 11.sp,
+                                color = SkillCircleColors.Faint
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SkillCircleColors.Base)
+                            .border(0.8.dp, SkillCircleColors.Hairline, RoundedCornerShape(10.dp))
+                            .clickable {
+                                store.updateSkillLevel(
+                                    kind = SKILL_KIND_TEACH,
+                                    skillId = entry.skillId,
+                                    name = entry.name,
+                                    newLevel = nextLevel
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = entry.level,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
                     Spacer(Modifier.width(10.dp))
                     CloseXIcon(
                         tint = SkillCircleColors.Faint,
                         size = 14.dp,
-                        modifier = Modifier.clickable { store.removeTeachSkill(entry.name) }
+                        modifier = Modifier.clickable {
+                            store.removeTeachSkill(entry.name, entry.skillId)
+                        }
                     )
                 }
             }
@@ -962,26 +1016,126 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
 
         // I want to learn card
         GlassCard(cornerRadius = 24.dp, contentPadding = PaddingValues(16.dp)) {
-            Text("I want to learn", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
-            Spacer(Modifier.height(12.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                availableWantChips.forEach { skill ->
-                    val selected = wantSkills.any { it.equals(skill, ignoreCase = true) }
-                    GlassChip(
-                        label = skill,
-                        selected = selected,
-                        onClick = { store.toggleWantSkill(skill) }
-                    )
-                }
-                GlassChip(
-                    label = "+ Add",
-                    selected = false,
-                    onClick = { showAddWantDialog = true }
+                Text("I want to learn", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                Text(
+                    text = "${wantSkillEntries.size} added",
+                    fontSize = 13.sp,
+                    color = SkillCircleColors.Faint
                 )
             }
+            Spacer(Modifier.height(12.dp))
+            wantSkillEntries.forEach { entry ->
+                val nextLevel = SeedData.skillLevels[
+                    (SeedData.skillLevels.indexOfFirst { it.equals(entry.level, ignoreCase = true) } + 1)
+                        .mod(SeedData.skillLevels.size)
+                ]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White.copy(alpha = 0.80f))
+                        .border(0.8.dp, Color.White, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.name,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (entry.category.isNotBlank()) {
+                            Text(
+                                text = entry.category,
+                                fontSize = 11.sp,
+                                color = SkillCircleColors.Faint
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SkillCircleColors.Base)
+                            .border(0.8.dp, SkillCircleColors.Hairline, RoundedCornerShape(10.dp))
+                            .clickable {
+                                store.updateSkillLevel(
+                                    kind = SKILL_KIND_WANT,
+                                    skillId = entry.skillId,
+                                    name = entry.name,
+                                    newLevel = nextLevel
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = entry.level,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    CloseXIcon(
+                        tint = SkillCircleColors.Faint,
+                        size = 14.dp,
+                        modifier = Modifier.clickable {
+                            store.removeWantSkill(entry.name, entry.skillId)
+                        }
+                    )
+                }
+            }
+            if (quickTaxonomyOptions.isNotEmpty()) {
+                Text(
+                    text = "Popular skills",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = SkillCircleColors.Faint
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    quickTaxonomyOptions.forEach { option ->
+                        val selected = wantSkillEntries.any {
+                            it.skillId.equals(option.id, ignoreCase = true) ||
+                                it.name.equals(option.name, ignoreCase = true)
+                        }
+                        GlassChip(
+                            label = option.name,
+                            selected = selected,
+                            onClick = {
+                                store.toggleWantSkill(
+                                    skill = option.name,
+                                    level = "Beginner",
+                                    skillId = option.id,
+                                    category = option.category
+                                )
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+            Text(
+                text = "+ Browse or suggest skill",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SkillCircleColors.Accent,
+                modifier = Modifier
+                    .clickable { showAddWantDialog = true }
+                    .padding(vertical = 4.dp)
+            )
         }
 
         Spacer(Modifier.height(14.dp))
@@ -1190,90 +1344,218 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
     }
 
     if (showAddTeachDialog) {
-        PlatformBackHandler(enabled = true) { showAddTeachDialog = false }
-        var newSkillName by remember { mutableStateOf("") }
-        var newLevel by remember { mutableStateOf("Intermediate") }
-        AlertDialog(
-            onDismissRequest = { showAddTeachDialog = false },
-            containerColor = SkillCircleColors.Base,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("Add a skill you teach", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    GlassTextField(
-                        value = newSkillName,
-                        onValueChange = { if (it.length <= MAX_SKILL_NAME_LENGTH) newSkillName = it },
-                        placeholder = "e.g. Python Basics"
+        SkillTaxonomyPickerDialog(
+            title = "Add a skill you teach",
+            catalog = taxonomyCatalog,
+            defaultLevel = "Intermediate",
+            onDismiss = { showAddTeachDialog = false },
+            onConfirm = { option, customName, category, level ->
+                val targetName = option?.name ?: customName
+                val err = validateTextLength(targetName, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
+                if (err != null) {
+                    store.showToast(err)
+                } else if (
+                    store.addTeachSkill(
+                        name = targetName,
+                        level = level,
+                        skillId = option?.id.orEmpty(),
+                        category = option?.category ?: category
                     )
-                    Text(
-                        text = "${newSkillName.length}/$MAX_SKILL_NAME_LENGTH",
-                        fontSize = 11.sp,
-                        color = SkillCircleColors.Faint
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SeedData.skillLevels.forEach { lvl ->
-                            GlassChip(
-                                label = lvl,
-                                selected = newLevel == lvl,
-                                onClick = { newLevel = lvl }
-                            )
-                        }
-                    }
+                ) {
+                    showAddTeachDialog = false
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val err = validateTextLength(newSkillName, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
-                    if (err != null) {
-                        store.showToast(err)
-                    } else if (store.addTeachSkill(newSkillName, newLevel)) {
-                        showAddTeachDialog = false
-                    }
-                }) { Text("Add", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddTeachDialog = false }) { Text("Cancel", color = SkillCircleColors.Secondary) }
             }
         )
     }
 
     if (showAddWantDialog) {
-        PlatformBackHandler(enabled = true) { showAddWantDialog = false }
-        var wantInput by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddWantDialog = false },
-            containerColor = SkillCircleColors.Base,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("Add a skill to learn", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GlassTextField(
-                        value = wantInput,
-                        onValueChange = { if (it.length <= MAX_SKILL_NAME_LENGTH) wantInput = it },
-                        placeholder = "e.g. Classical Guitar"
+        SkillTaxonomyPickerDialog(
+            title = "Add a skill to learn",
+            catalog = taxonomyCatalog,
+            defaultLevel = "Beginner",
+            onDismiss = { showAddWantDialog = false },
+            onConfirm = { option, customName, category, level ->
+                val targetName = option?.name ?: customName
+                val err = validateTextLength(targetName, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
+                if (err != null) {
+                    store.showToast(err)
+                } else if (
+                    store.addWantSkill(
+                        name = targetName,
+                        level = level,
+                        skillId = option?.id.orEmpty(),
+                        category = option?.category ?: category
                     )
-                    Text(
-                        text = "${wantInput.length}/$MAX_SKILL_NAME_LENGTH",
-                        fontSize = 11.sp,
-                        color = SkillCircleColors.Faint
-                    )
+                ) {
+                    showAddWantDialog = false
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val err = validateTextLength(wantInput, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
-                    if (err != null) {
-                        store.showToast(err)
-                    } else if (store.toggleWantSkill(wantInput)) {
-                        showAddWantDialog = false
-                    }
-                }) { Text("Add", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddWantDialog = false }) { Text("Cancel", color = SkillCircleColors.Secondary) }
             }
         )
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkillTaxonomyPickerDialog(
+    title: String,
+    catalog: List<SkillCatalogOption>,
+    defaultLevel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (selectedOption: SkillCatalogOption?, customName: String, category: String, level: String) -> Unit
+) {
+    PlatformBackHandler(enabled = true) { onDismiss() }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategoryFilter by remember { mutableStateOf("All") }
+    var customCategory by remember { mutableStateOf("Other") }
+    var selectedOption by remember { mutableStateOf<SkillCatalogOption?>(null) }
+    var selectedLevel by remember { mutableStateOf(defaultLevel) }
+    val filteredOptions = remember(catalog, searchQuery, selectedCategoryFilter) {
+        filterSkillCatalog(catalog, searchQuery, selectedCategoryFilter)
+    }
+    val hasExactMatch = remember(catalog, searchQuery) {
+        hasExactSkillCatalogMatch(catalog, searchQuery)
+    }
+    val trimmedQuery = searchQuery.trim()
+    val suggestMode = selectedOption == null && trimmedQuery.isNotEmpty() && !hasExactMatch
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                GlassTextField(
+                    value = searchQuery,
+                    onValueChange = { raw ->
+                        if (raw.length <= MAX_SKILL_NAME_LENGTH) {
+                            searchQuery = raw
+                            if (selectedOption != null && !selectedOption!!.name.equals(raw.trim(), ignoreCase = true)) {
+                                selectedOption = null
+                            }
+                        }
+                    },
+                    placeholder = "Search skills or suggest your own..."
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    (listOf("All") + SKILL_TAXONOMY_CATEGORIES.filter { it != "Other" }).forEach { cat ->
+                        GlassChip(
+                            label = cat,
+                            selected = selectedCategoryFilter == cat,
+                            onClick = {
+                                selectedCategoryFilter = cat
+                                if (cat != "All") customCategory = cat
+                            }
+                        )
+                    }
+                }
+                Text(
+                    text = "Level",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkillCircleColors.Secondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SeedData.skillLevels.forEach { lvl ->
+                        GlassChip(
+                            label = lvl,
+                            selected = selectedLevel == lvl,
+                            onClick = { selectedLevel = lvl }
+                        )
+                    }
+                }
+                if (filteredOptions.isNotEmpty()) {
+                    Text(
+                        text = "Choose from catalog",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkillCircleColors.Secondary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        filteredOptions.take(24).forEach { option ->
+                            val isSelected = selectedOption?.id == option.id
+                            GlassChip(
+                                label = option.name,
+                                selected = isSelected,
+                                onClick = {
+                                    selectedOption = option
+                                    searchQuery = option.name
+                                    customCategory = option.category
+                                }
+                            )
+                        }
+                    }
+                }
+                if (suggestMode) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.80f))
+                            .border(0.8.dp, SkillCircleColors.Hairline, RoundedCornerShape(14.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Not listed? Suggest \"$trimmedQuery\" as a custom skill",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Text(
+                            text = "Pick a category (${trimmedQuery.length}/$MAX_SKILL_NAME_LENGTH chars)",
+                            fontSize = 11.sp,
+                            color = SkillCircleColors.Faint
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SKILL_TAXONOMY_CATEGORIES.forEach { cat ->
+                                GlassChip(
+                                    label = cat,
+                                    selected = customCategory == cat,
+                                    onClick = { customCategory = cat }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val matched = selectedOption ?: catalog.firstOrNull {
+                    it.name.equals(trimmedQuery, ignoreCase = true) ||
+                        it.id.equals(trimmedQuery, ignoreCase = true)
+                }
+                onConfirm(matched, trimmedQuery, customCategory, selectedLevel)
+            }) {
+                Text(
+                    text = if (suggestMode) "Suggest & add" else "Add",
+                    fontWeight = FontWeight.Bold,
+                    color = SkillCircleColors.Ink
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SkillCircleColors.Secondary)
+            }
+        }
+    )
 }
 
 @Composable

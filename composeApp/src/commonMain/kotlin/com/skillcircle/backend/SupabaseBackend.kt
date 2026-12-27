@@ -19,8 +19,12 @@ import com.skillcircle.model.isDuplicateUsernameError
 import com.skillcircle.model.isSelfSwapTarget
 import com.skillcircle.model.matchesMemberSearchLiterally
 import com.skillcircle.model.normalizeSearchPage
+import com.skillcircle.model.normalizeSkillCategory
+import com.skillcircle.model.normalizeSkillLevel
 import com.skillcircle.model.normalizeTrustedRoles
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.model.SKILL_KIND_TEACH
+import com.skillcircle.model.SKILL_KIND_WANT
 import com.skillcircle.model.requireValidAvatarUpload
 import com.skillcircle.model.resolveAccountDeletionErrorMessage
 import com.skillcircle.model.resolveHasAdminRole
@@ -112,6 +116,9 @@ data class RemoteSnapshot(
     val joinedWorkshopIds: Set<String> = emptySet(),
     val members: List<MemberDirectoryRow> = emptyList(),
     val availability: List<AvailabilityRow> = emptyList(),
+    val skillTaxonomy: List<SkillTaxonomyRow> = emptyList(),
+    val userSkills: List<UserSkillRow> = emptyList(),
+    val userSkillsLoaded: Boolean = false,
     val userRoles: Set<String> = emptySet(),
     val isBackendAdmin: Boolean = false
 )
@@ -549,13 +556,17 @@ class SupabaseBackend {
         val members = deduplicateCatalogItems(
             runCatching { searchMembers("") }.getOrDefault(emptyList())
         ) { it.id }
+        val skillTaxonomy = deduplicateCatalogItems(
+            runCatching { fetchSkillTaxonomy() }.getOrDefault(emptyList())
+        ) { it.id }
 
         val snapshot = if (userId == null) {
             RemoteSnapshot(
                 mentors = mentors,
                 courses = courses,
                 communities = communities,
-                members = members
+                members = members,
+                skillTaxonomy = skillTaxonomy
             )
         } else {
             val profile = fetchProfile(userId)
@@ -583,6 +594,9 @@ class SupabaseBackend {
             val creditLedger = runCatching { fetchCreditLedger(userId) }.getOrDefault(emptyList())
             val joinedWorkshops = runCatching { fetchJoinedWorkshopIds(userId) }.getOrDefault(emptySet())
             val availability = runCatching { fetchAvailability(userId) }.getOrDefault(emptyList())
+            val userSkillsResult = fetchUserSkillsResult(userId)
+            val userSkills = userSkillsResult.getOrDefault(emptyList())
+            val userSkillsLoaded = userSkillsResult.isSuccess
             val (userRoles, isBackendAdmin) = fetchUserRoleStatus(userId)
 
             RemoteSnapshot(
@@ -603,6 +617,9 @@ class SupabaseBackend {
                 joinedWorkshopIds = joinedWorkshops,
                 members = members,
                 availability = availability,
+                skillTaxonomy = skillTaxonomy,
+                userSkills = userSkills,
+                userSkillsLoaded = userSkillsLoaded,
                 userRoles = userRoles,
                 isBackendAdmin = isBackendAdmin
             )
@@ -750,7 +767,9 @@ class SupabaseBackend {
                     lastName = row.lastName,
                     occupation = row.occupation,
                     skillOwned = row.skillOwned,
-                    rawQuery = cleaned
+                    rawQuery = cleaned,
+                    skillNames = row.teachSkills.map { it.name },
+                    skillCategories = row.teachSkills.map { it.category }
                 )
             }
             if (safeOffset >= filtered.size) emptyList()
@@ -2081,6 +2100,63 @@ class SupabaseBackend {
         return runCatching {
             c.postgrest["skills"].select().decodeList<SkillTaxonomyRow>()
         }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchUserSkillsResult(userId: String): Result<List<UserSkillRow>> = runCatching {
+        val c = ensureClient()
+        c.postgrest["user_skills"].select {
+            filter { eq("user_id", userId) }
+        }.decodeList<UserSkillRow>()
+    }
+
+    suspend fun fetchUserSkills(userId: String): List<UserSkillRow> =
+        fetchUserSkillsResult(userId).getOrDefault(emptyList())
+
+    suspend fun suggestSkill(name: String, category: String): Result<SkillTaxonomyRow> = runCatching {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Skill name is required." }
+        val cleanCategory = normalizeSkillCategory(category)
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "suggest_skill",
+            buildJsonObject {
+                put("p_name", cleanName)
+                put("p_category", cleanCategory)
+            }
+        ).decodeList<SkillTaxonomyRow>().firstOrNull()
+            ?: throw IllegalStateException("Could not save custom skill suggestion.")
+    }
+
+    suspend fun upsertUserSkill(row: UserSkillRow): Result<Unit> = runCatching {
+        val c = ensureClient()
+        val normalizedKind = if (row.kind.equals(SKILL_KIND_WANT, ignoreCase = true)) {
+            SKILL_KIND_WANT
+        } else {
+            SKILL_KIND_TEACH
+        }
+        val normalizedLevel = normalizeSkillLevel(
+            row.level,
+            fallback = if (normalizedKind == SKILL_KIND_WANT) "Beginner" else "Intermediate"
+        )
+        c.postgrest["user_skills"].upsert(
+            row.copy(kind = normalizedKind, level = normalizedLevel)
+        )
+    }
+
+    suspend fun deleteUserSkill(userId: String, skillId: String, kind: String): Result<Unit> = runCatching {
+        val c = ensureClient()
+        val normalizedKind = if (kind.equals(SKILL_KIND_WANT, ignoreCase = true)) {
+            SKILL_KIND_WANT
+        } else {
+            SKILL_KIND_TEACH
+        }
+        c.postgrest["user_skills"].delete {
+            filter {
+                eq("user_id", userId)
+                eq("skill_id", skillId)
+                eq("kind", normalizedKind)
+            }
+        }
     }
 
     // ==================== ACCOUNT SETTINGS & DELETION (#44, #55, #69) ====================

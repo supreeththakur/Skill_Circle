@@ -28,9 +28,11 @@ import com.skillcircle.backend.ReportRow
 import com.skillcircle.backend.ReviewRow
 import com.skillcircle.backend.ScheduledClassRow
 import com.skillcircle.backend.SkillTaxonomyRow
+import com.skillcircle.backend.StructuredSkillEntry
 import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.backend.SupabaseConfig
 import com.skillcircle.backend.SwapRequestRow
+import com.skillcircle.backend.UserSkillRow
 import com.skillcircle.backend.WorkshopRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AdminReportItem
@@ -103,6 +105,10 @@ import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapRequestGuard
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
+import com.skillcircle.model.SKILL_KIND_TEACH
+import com.skillcircle.model.SKILL_KIND_WANT
+import com.skillcircle.model.SkillCatalogOption
+import com.skillcircle.model.StructuredSkillMatchInput
 import com.skillcircle.model.TeachSkillEntry
 import com.skillcircle.model.TimeCreditSummary
 import com.skillcircle.model.UiNotification
@@ -117,11 +123,14 @@ import com.skillcircle.model.calculateProfileCompleteness
 import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
 import com.skillcircle.model.resolveDisplayedRating
-import com.skillcircle.model.computeReciprocalMatch
+import com.skillcircle.model.computeStructuredReciprocalMatch
+import com.skillcircle.model.normalizeSkillCategory
+import com.skillcircle.model.normalizeSkillLevel
 import com.skillcircle.model.parseDeclaredTeachSkillLevels
 import com.skillcircle.model.parseTeachSkillEntries
 import com.skillcircle.model.parseWantSkillList
 import com.skillcircle.model.rankReciprocalMatches
+import com.skillcircle.model.slugifySkillId
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.hasMoreSearchPages
 import com.skillcircle.model.hasScheduleConflict
@@ -473,7 +482,10 @@ class SkillCircleStore {
     val availabilityByUserId = mutableMapOf<String, List<AvailabilitySlot>>()
     val bookedSlotsByUserId = mutableMapOf<String, List<BookedSlot>>()
     val communityPostsById = mutableMapOf<String, List<CommunityPost>>()
-    val skillTaxonomy = mutableStateListOf<SkillTaxonomyRow>()
+    val skillTaxonomy = mutableStateListOf<SkillTaxonomyRow>().apply { addAll(SeedData.defaultSkillTaxonomy) }
+    val myUserSkills = mutableStateListOf<UserSkillRow>()
+    var hasLoadedUserSkills by mutableStateOf(false)
+    var userSkillsRevision by mutableStateOf(0)
     val completedCourseLessons = mutableMapOf<String, Set<Int>>()
     var reportTargetMentor by mutableStateOf<Mentor?>(null)
     var isSubmittingReport by mutableStateOf(false)
@@ -1142,11 +1154,16 @@ class SkillCircleStore {
         bookedSlotsByUserId.clear()
         communityPostsById.clear()
         completedCourseLessons.clear()
+        myUserSkills.clear()
+        hasLoadedUserSkills = false
+        skillTaxonomy.clear()
+        skillTaxonomy.addAll(SeedData.defaultSkillTaxonomy)
         reviewsRevision += 1
         availabilityRevision += 1
         bookedSlotsRevision += 1
         postsRevision += 1
         courseProgressRevision += 1
+        userSkillsRevision += 1
         reportTargetMentor = null
         isSubmittingReport = false
         reportSubmissionError = null
@@ -2164,6 +2181,9 @@ class SkillCircleStore {
                 snapshot.communities.map { mapCommunityRow(it, joinedCommunityIds) }
             ) { it.id }
         )
+        if (snapshot.skillTaxonomy.isNotEmpty()) {
+            applyRemoteSkillTaxonomy(snapshot.skillTaxonomy)
+        }
         catalogSource = CatalogSource.REMOTE
 
         if (!hasAuthenticatedUser) {
@@ -2189,6 +2209,9 @@ class SkillCircleStore {
             bookedSlotsByUserId.clear()
             communityPostsById.clear()
             completedCourseLessons.clear()
+            myUserSkills.clear()
+            hasLoadedUserSkills = false
+            userSkillsRevision += 1
             adminReports.clear()
             isLoadingAdminReports = false
             adminReportsError = null
@@ -2277,6 +2300,15 @@ class SkillCircleStore {
             availabilityByUserId[availUid] = myAvailabilitySlots.toList()
         }
         availabilityRevision += 1
+
+        if (snapshot.userSkillsLoaded) {
+            myUserSkills.clear()
+            myUserSkills.addAll(
+                snapshot.userSkills.distinctBy { "${it.skillId.lowercase()}|${it.kind.lowercase()}" }
+            )
+            hasLoadedUserSkills = true
+            userSkillsRevision += 1
+        }
 
         applySwapRows(
             uid = currentUserId ?: remoteProfile?.id.orEmpty(),
@@ -2996,7 +3028,23 @@ class SkillCircleStore {
                         preferredSwapMode = preferredSwapMode,
                         freeDays = freeDays.toList(),
                         rating = realRatingFor(uid, profileRating),
-                        reviewsCount = reviewsFor(uid).size
+                        reviewsCount = reviewsFor(uid).size,
+                        teachSkills = parsedTeachSkills().map { entry ->
+                            StructuredSkillEntry(
+                                skillId = entry.skillId,
+                                name = entry.name,
+                                category = entry.category,
+                                level = entry.level
+                            )
+                        },
+                        wantSkills = parsedWantSkillEntries().map { entry ->
+                            StructuredSkillEntry(
+                                skillId = entry.skillId,
+                                name = entry.name,
+                                category = entry.category,
+                                level = entry.level
+                            )
+                        }
                     )
                 )
             )
@@ -3010,11 +3058,57 @@ class SkillCircleStore {
             .filter { it.isNotEmpty() }
             .joinToString(" ")
             .ifBlank { if (handle.isNotBlank()) "@$handle" else "SkillCircle Member" }
-        val skillEntries = parseTeachSkillEntries(m.skillOwned, SeedData.skillLevels)
-        val skills = skillEntries.map { it.name }
-        val skillLevels = parseDeclaredTeachSkillLevels(m.skillOwned, SeedData.skillLevels)
-        val wants = parseWantSkillList(m.achievements)
-        val tags = (skills + wants).distinct().ifEmpty { listOf(m.occupation.ifBlank { "Skill Swap" }) }
+        val hasStructuredTeach = m.teachSkills.isNotEmpty()
+        val hasStructuredWant = m.wantSkills.isNotEmpty()
+        val useStructured = hasStructuredTeach || hasStructuredWant
+        val skills = if (useStructured) {
+            m.teachSkills.map { it.name.trim() }.filter { it.isNotEmpty() }
+        } else {
+            parseTeachSkillEntries(m.skillOwned, SeedData.skillLevels).map { it.name }
+        }
+        val skillLevels = if (useStructured) {
+            buildMap {
+                m.teachSkills.forEach { entry ->
+                    val lvl = normalizeSkillLevel(entry.level)
+                    if (entry.name.isNotBlank()) put(entry.name.trim().lowercase(), lvl)
+                    if (entry.skillId.isNotBlank()) put(entry.skillId.trim().lowercase(), lvl)
+                }
+            }
+        } else {
+            parseDeclaredTeachSkillLevels(m.skillOwned, SeedData.skillLevels)
+        }
+        val wants = if (useStructured) {
+            m.wantSkills.map { it.name.trim() }.filter { it.isNotEmpty() }
+        } else {
+            parseWantSkillList(m.achievements)
+        }
+        val wantLevels = if (useStructured) {
+            buildMap {
+                m.wantSkills.forEach { entry ->
+                    val lvl = normalizeSkillLevel(entry.level, fallback = "Beginner")
+                    if (entry.name.isNotBlank()) put(entry.name.trim().lowercase(), lvl)
+                    if (entry.skillId.isNotBlank()) put(entry.skillId.trim().lowercase(), lvl)
+                }
+            }
+        } else {
+            emptyMap()
+        }
+        val teachCategories = if (useStructured) {
+            m.teachSkills.map { it.category.trim() }.filter { it.isNotEmpty() }.toSet()
+        } else {
+            emptySet()
+        }
+        val teachIds = if (useStructured) {
+            m.teachSkills.map { it.skillId.trim() }.filter { it.isNotEmpty() }.toSet()
+        } else {
+            emptySet()
+        }
+        val wantIds = if (useStructured) {
+            m.wantSkills.map { it.skillId.trim() }.filter { it.isNotEmpty() }.toSet()
+        } else {
+            emptySet()
+        }
+        val tags = (skills + wants + teachCategories).distinct().ifEmpty { listOf(m.occupation.ifBlank { "Skill Swap" }) }
         val presetKeys = listOf("avatar_robbie", "avatar_james", "avatar_neha", "avatar_elvin", "avatar_jessamine", "avatar_marcus")
         val avatarKey = presetKeys[(m.id.hashCode() and 0x7fffffff) % presetKeys.size]
         val descFallback = if (handle.isNotBlank()) {
@@ -3044,7 +3138,35 @@ class SkillCircleStore {
             freeDays = m.freeDays.filter { it in 0..6 }.distinct(),
             teachSkills = skills,
             wantSkills = wants,
-            teachSkillLevels = skillLevels
+            teachSkillLevels = skillLevels,
+            wantSkillLevels = wantLevels,
+            teachSkillCategories = teachCategories,
+            teachSkillIds = teachIds,
+            wantSkillIds = wantIds,
+            structuredTeachSkills = if (useStructured) {
+                m.teachSkills.map {
+                    StructuredSkillMatchInput(
+                        skillId = it.skillId.trim(),
+                        name = it.name.trim(),
+                        category = it.category.trim(),
+                        level = normalizeSkillLevel(it.level)
+                    )
+                }
+            } else {
+                emptyList()
+            },
+            structuredWantSkills = if (useStructured) {
+                m.wantSkills.map {
+                    StructuredSkillMatchInput(
+                        skillId = it.skillId.trim(),
+                        name = it.name.trim(),
+                        category = it.category.trim(),
+                        level = normalizeSkillLevel(it.level, fallback = "Beginner")
+                    )
+                }
+            } else {
+                emptyList()
+            }
         )
     }
 
@@ -4658,64 +4780,311 @@ class SkillCircleStore {
         }
     }
 
-    fun parsedTeachSkills(): List<TeachSkillEntry> =
-        parseTeachSkillEntries(userProfile.skillOwned, SeedData.skillLevels)
+    private fun applyRemoteSkillTaxonomy(remote: List<SkillTaxonomyRow>) {
+        if (remote.isEmpty()) return
+        val merged = linkedMapOf<String, SkillTaxonomyRow>()
+        remote.forEach { row ->
+            if (row.id.isNotBlank() && row.name.isNotBlank()) {
+                merged[row.id.lowercase()] = row
+            }
+        }
+        skillTaxonomy.forEach { existing ->
+            val key = existing.id.lowercase()
+            if (key !in merged && existing.isCustom) {
+                merged[key] = existing
+            }
+        }
+        skillTaxonomy.clear()
+        skillTaxonomy.addAll(
+            merged.values.sortedWith(
+                compareBy<SkillTaxonomyRow> { it.category.lowercase() }.thenBy { it.name.lowercase() }
+            )
+        )
+        userSkillsRevision += 1
+    }
 
-    fun addTeachSkill(name: String, level: String): Boolean {
+    fun availableSkillCatalogOptions(): List<SkillCatalogOption> =
+        skillTaxonomy
+            .map { SkillCatalogOption(id = it.id, name = it.name, category = it.category, isCustom = it.isCustom) }
+            .sortedWith(compareBy<SkillCatalogOption> { it.category.lowercase() }.thenBy { it.name.lowercase() })
+
+    private fun resolveTaxonomySkill(skillId: String = "", name: String = ""): SkillTaxonomyRow? {
+        val cleanId = skillId.trim()
+        if (cleanId.isNotEmpty()) {
+            skillTaxonomy.firstOrNull { it.id.equals(cleanId, ignoreCase = true) }?.let { return it }
+        }
+        val cleanName = name.trim()
+        if (cleanName.isNotEmpty()) {
+            skillTaxonomy.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }?.let { return it }
+            skillTaxonomy.firstOrNull { it.id.equals(cleanName, ignoreCase = true) }?.let { return it }
+        }
+        return null
+    }
+
+    private fun structuredEntriesForKind(kind: String): List<TeachSkillEntry> {
+        val normalizedKind = if (kind.equals(SKILL_KIND_WANT, ignoreCase = true)) SKILL_KIND_WANT else SKILL_KIND_TEACH
+        val fallbackLevel = if (normalizedKind == SKILL_KIND_WANT) "Beginner" else "Intermediate"
+        return myUserSkills
+            .filter { it.kind.equals(normalizedKind, ignoreCase = true) }
+            .map { row ->
+                val tax = resolveTaxonomySkill(skillId = row.skillId)
+                TeachSkillEntry(
+                    name = tax?.name ?: row.skillId,
+                    level = normalizeSkillLevel(row.level, fallback = fallbackLevel),
+                    skillId = row.skillId,
+                    category = tax?.category ?: "Other"
+                )
+            }
+            .sortedWith(compareBy<TeachSkillEntry> { it.category.lowercase() }.thenBy { it.name.lowercase() })
+    }
+
+    private fun mirrorUserSkillsToProfileLocally() {
+        val teachText = structuredEntriesForKind(SKILL_KIND_TEACH)
+            .joinToString(", ") { "${it.name} (${it.level})" }
+        val wantText = structuredEntriesForKind(SKILL_KIND_WANT)
+            .joinToString(", ") { "${it.name} (${it.level})" }
+        val firstTeach = structuredEntriesForKind(SKILL_KIND_TEACH).firstOrNull()?.name.orEmpty()
+        userProfile = userProfile.copy(
+            skillOwned = teachText,
+            achievements = wantText,
+            occupation = userProfile.occupation.ifBlank { firstTeach }
+        )
+    }
+
+    private fun addStructuredUserSkill(
+        kind: String,
+        name: String,
+        level: String,
+        skillId: String = "",
+        category: String = "Other"
+    ): Boolean {
+        val normalizedKind = if (kind.equals(SKILL_KIND_WANT, ignoreCase = true)) SKILL_KIND_WANT else SKILL_KIND_TEACH
+        val defaultLevel = if (normalizedKind == SKILL_KIND_WANT) "Beginner" else "Intermediate"
         val cleaned = name.trim()
         validateTextLength(cleaned, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)?.let {
             showToast(it)
             return false
         }
-        val existing = parsedTeachSkills().toMutableList()
-        if (existing.none { it.name.equals(cleaned, ignoreCase = true) }) {
-            existing.add(TeachSkillEntry(cleaned, level))
+        val normalizedLevel = normalizeSkillLevel(level, fallback = defaultLevel)
+        val normalizedCategory = normalizeSkillCategory(category)
+        val matchedTax = resolveTaxonomySkill(skillId = skillId, name = cleaned)
+        val uid = currentUserId
+
+        val previousSkills = myUserSkills.toList()
+        val previousProfile = userProfile
+        val previousLoaded = hasLoadedUserSkills
+
+        val resolvedTax = matchedTax ?: SkillTaxonomyRow(
+            id = skillId.trim().ifBlank { "custom_${slugifySkillId(cleaned)}" },
+            name = cleaned,
+            category = normalizedCategory,
+            isCustom = true,
+            status = "pending"
+        )
+        if (matchedTax == null && skillTaxonomy.none { it.id.equals(resolvedTax.id, ignoreCase = true) || it.name.equals(resolvedTax.name, ignoreCase = true) }) {
+            skillTaxonomy.add(resolvedTax)
         }
-        val formatted = existing.joinToString(", ") { "${it.name} (${it.level})" }
-        validateTextLength(formatted, "Teach skills", MAX_PROFILE_SKILLS_LENGTH, required = false)?.let {
-            showToast(it)
-            return false
+
+        val optimisticRow = UserSkillRow(
+            userId = uid.orEmpty(),
+            skillId = resolvedTax.id,
+            kind = normalizedKind,
+            level = normalizedLevel
+        )
+        myUserSkills.removeAll {
+            it.skillId.equals(optimisticRow.skillId, ignoreCase = true) &&
+                it.kind.equals(normalizedKind, ignoreCase = true)
         }
-        updateProfile {
-            copy(
-                skillOwned = formatted,
-                occupation = occupation.ifBlank { cleaned }
-            )
+        myUserSkills.add(optimisticRow)
+        hasLoadedUserSkills = true
+        userSkillsRevision += 1
+        mirrorUserSkillsToProfileLocally()
+
+        if (uid != null) {
+            backendScope.launch {
+                val finalSkillRow = if (matchedTax != null) {
+                    Result.success(matchedTax)
+                } else {
+                    supabase.suggestSkill(cleaned, normalizedCategory)
+                }
+                finalSkillRow.onSuccess { canonical ->
+                    if (skillTaxonomy.none { it.id.equals(canonical.id, ignoreCase = true) }) {
+                        skillTaxonomy.add(canonical)
+                    } else {
+                        val idx = skillTaxonomy.indexOfFirst { it.id.equals(canonical.id, ignoreCase = true) }
+                        if (idx >= 0) skillTaxonomy[idx] = canonical
+                    }
+                    if (!canonical.id.equals(optimisticRow.skillId, ignoreCase = true)) {
+                        skillTaxonomy.removeAll { it.id.equals(optimisticRow.skillId, ignoreCase = true) && it.isCustom }
+                        myUserSkills.removeAll {
+                            it.skillId.equals(optimisticRow.skillId, ignoreCase = true) &&
+                                it.kind.equals(normalizedKind, ignoreCase = true)
+                        }
+                        myUserSkills.removeAll {
+                            it.skillId.equals(canonical.id, ignoreCase = true) &&
+                                it.kind.equals(normalizedKind, ignoreCase = true)
+                        }
+                        myUserSkills.add(
+                            UserSkillRow(
+                                userId = uid,
+                                skillId = canonical.id,
+                                kind = normalizedKind,
+                                level = normalizedLevel
+                            )
+                        )
+                        userSkillsRevision += 1
+                        mirrorUserSkillsToProfileLocally()
+                    }
+                    supabase.upsertUserSkill(
+                        UserSkillRow(
+                            userId = uid,
+                            skillId = canonical.id,
+                            kind = normalizedKind,
+                            level = normalizedLevel
+                        )
+                    ).onFailure { err ->
+                        myUserSkills.clear()
+                        myUserSkills.addAll(previousSkills)
+                        hasLoadedUserSkills = previousLoaded
+                        userProfile = previousProfile
+                        userSkillsRevision += 1
+                        reportBackendError("Saving skill", err)
+                    }
+                }.onFailure { err ->
+                    myUserSkills.clear()
+                    myUserSkills.addAll(previousSkills)
+                    hasLoadedUserSkills = previousLoaded
+                    userProfile = previousProfile
+                    userSkillsRevision += 1
+                    reportBackendError("Suggesting skill", err)
+                }
+            }
         }
         return true
     }
 
-    fun removeTeachSkill(name: String) {
-        val remaining = parsedTeachSkills().filterNot { it.name.equals(name, ignoreCase = true) }
-        updateProfile {
-            copy(skillOwned = remaining.joinToString(", ") { "${it.name} (${it.level})" })
+    private fun removeStructuredUserSkill(kind: String, name: String, skillId: String = "") {
+        val normalizedKind = if (kind.equals(SKILL_KIND_WANT, ignoreCase = true)) SKILL_KIND_WANT else SKILL_KIND_TEACH
+        val resolvedId = skillId.trim().ifBlank {
+            resolveTaxonomySkill(name = name)?.id.orEmpty()
+        }
+        val previousSkills = myUserSkills.toList()
+        val previousProfile = userProfile
+        val removedRows = myUserSkills.filter { row ->
+            row.kind.equals(normalizedKind, ignoreCase = true) && (
+                (resolvedId.isNotEmpty() && row.skillId.equals(resolvedId, ignoreCase = true)) ||
+                    (resolveTaxonomySkill(skillId = row.skillId)?.name.equals(name.trim(), ignoreCase = true))
+                )
+        }
+        myUserSkills.removeAll(removedRows.toSet())
+        hasLoadedUserSkills = true
+        userSkillsRevision += 1
+        mirrorUserSkillsToProfileLocally()
+
+        val uid = currentUserId ?: return
+        val idsToDelete = removedRows.map { it.skillId }.ifEmpty { listOfNotNull(resolvedId.takeIf { it.isNotEmpty() }) }
+        if (idsToDelete.isEmpty()) return
+        backendScope.launch {
+            var failedError: Throwable? = null
+            idsToDelete.forEach { targetId ->
+                supabase.deleteUserSkill(uid, targetId, normalizedKind).onFailure { err ->
+                    if (failedError == null) failedError = err
+                }
+            }
+            if (failedError != null) {
+                myUserSkills.clear()
+                myUserSkills.addAll(previousSkills)
+                userProfile = previousProfile
+                userSkillsRevision += 1
+                reportBackendError("Removing skill", failedError!!)
+            }
         }
     }
+
+    fun updateSkillLevel(kind: String, skillId: String, name: String, newLevel: String) {
+        addStructuredUserSkill(
+            kind = kind,
+            name = name,
+            level = newLevel,
+            skillId = skillId
+        )
+    }
+
+    fun parsedTeachSkills(): List<TeachSkillEntry> =
+        if (hasLoadedUserSkills) {
+            structuredEntriesForKind(SKILL_KIND_TEACH)
+        } else {
+            parseTeachSkillEntries(userProfile.skillOwned, SeedData.skillLevels).map { entry ->
+                val tax = resolveTaxonomySkill(name = entry.name)
+                entry.copy(skillId = tax?.id.orEmpty(), category = tax?.category.orEmpty())
+            }
+        }
+
+    fun addTeachSkill(name: String, level: String, skillId: String = "", category: String = "Other"): Boolean =
+        addStructuredUserSkill(
+            kind = SKILL_KIND_TEACH,
+            name = name,
+            level = level,
+            skillId = skillId,
+            category = category
+        )
+
+    fun removeTeachSkill(name: String, skillId: String = "") {
+        removeStructuredUserSkill(SKILL_KIND_TEACH, name = name, skillId = skillId)
+    }
+
+    fun parsedWantSkillEntries(): List<TeachSkillEntry> =
+        if (hasLoadedUserSkills) {
+            structuredEntriesForKind(SKILL_KIND_WANT)
+        } else {
+            parseWantSkillList(userProfile.achievements).map { raw ->
+                val parsed = parseTeachSkillEntries(raw, SeedData.skillLevels).firstOrNull()
+                val name = parsed?.name ?: raw
+                val tax = resolveTaxonomySkill(name = name)
+                TeachSkillEntry(
+                    name = name,
+                    level = parsed?.level ?: "Beginner",
+                    skillId = tax?.id.orEmpty(),
+                    category = tax?.category.orEmpty()
+                )
+            }
+        }
 
     fun parsedWantSkills(): List<String> =
-        parseWantSkillList(userProfile.achievements)
+        parsedWantSkillEntries().map { it.name }
 
-    fun toggleWantSkill(skill: String): Boolean {
+    fun addWantSkill(name: String, level: String = "Beginner", skillId: String = "", category: String = "Other"): Boolean =
+        addStructuredUserSkill(
+            kind = SKILL_KIND_WANT,
+            name = name,
+            level = level,
+            skillId = skillId,
+            category = category
+        )
+
+    fun removeWantSkill(name: String, skillId: String = "") {
+        removeStructuredUserSkill(SKILL_KIND_WANT, name = name, skillId = skillId)
+    }
+
+    fun toggleWantSkill(
+        skill: String,
+        level: String = "Beginner",
+        skillId: String = "",
+        category: String = "Other"
+    ): Boolean {
         val cleaned = skill.trim()
         if (cleaned.isEmpty()) return false
-        val current = parsedWantSkills().toMutableList()
-        val isRemoving = current.any { it.equals(cleaned, ignoreCase = true) }
-        if (isRemoving) {
-            current.removeAll { it.equals(cleaned, ignoreCase = true) }
-        } else {
-            validateTextLength(cleaned, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)?.let {
-                showToast(it)
-                return false
-            }
-            current.add(cleaned)
-            val formatted = current.joinToString(", ")
-            validateTextLength(formatted, "Learning skills", MAX_PROFILE_SKILLS_LENGTH, required = false)?.let {
-                showToast(it)
-                return false
-            }
+        val current = parsedWantSkillEntries()
+        val existing = current.firstOrNull {
+            (skillId.isNotBlank() && it.skillId.equals(skillId, ignoreCase = true)) ||
+                it.name.equals(cleaned, ignoreCase = true)
         }
-        updateProfile { copy(achievements = current.joinToString(", ")) }
-        return true
+        return if (existing != null) {
+            removeWantSkill(name = existing.name, skillId = existing.skillId)
+            true
+        } else {
+            addWantSkill(name = cleaned, level = level, skillId = skillId, category = category)
+        }
     }
 
     fun myAvailabilitySummary(): String =
@@ -5600,8 +5969,17 @@ class SkillCircleStore {
         backendScope.launch {
             val taxonomy = supabase.fetchSkillTaxonomy()
             if (taxonomy.isNotEmpty()) {
-                skillTaxonomy.clear()
-                skillTaxonomy.addAll(taxonomy)
+                applyRemoteSkillTaxonomy(taxonomy)
+            }
+            if (currentUserId == uid && !hasLoadedUserSkills) {
+                supabase.fetchUserSkillsResult(uid).onSuccess { rows ->
+                    if (currentUserId == uid) {
+                        myUserSkills.clear()
+                        myUserSkills.addAll(rows.distinctBy { "${it.skillId.lowercase()}|${it.kind.lowercase()}" })
+                        hasLoadedUserSkills = true
+                        userSkillsRevision += 1
+                    }
+                }
             }
         }
         expireLocalSwapsAndSync(uid)
@@ -5610,23 +5988,63 @@ class SkillCircleStore {
         }
     }
 
-    fun computeMatchFor(mentor: Mentor): ReciprocalMatchResult =
-        computeReciprocalMatch(
-            myTeachSkills = parsedTeachSkills().map { it.name },
-            myWantSkills = parsedWantSkills(),
+    fun computeMatchFor(mentor: Mentor): ReciprocalMatchResult {
+        val myTeach = parsedTeachSkills().map { entry ->
+            StructuredSkillMatchInput(
+                skillId = entry.skillId,
+                name = entry.name,
+                category = entry.category,
+                level = entry.level
+            )
+        }
+        val myWant = parsedWantSkillEntries().map { entry ->
+            StructuredSkillMatchInput(
+                skillId = entry.skillId,
+                name = entry.name,
+                category = entry.category,
+                level = entry.level
+            )
+        }
+        val candTeach = mentor.structuredTeachSkills.ifEmpty {
+            val candTeachSource = mentor.teachSkills.ifEmpty { listOf(mentor.role) + mentor.categoryTags.take(2) }
+            candTeachSource.map { skillName ->
+                val key = skillName.trim().lowercase()
+                val tax = resolveTaxonomySkill(name = skillName)
+                StructuredSkillMatchInput(
+                    skillId = tax?.id.orEmpty(),
+                    name = skillName,
+                    category = tax?.category.orEmpty(),
+                    level = mentor.teachSkillLevels[key].orEmpty()
+                )
+            }
+        }
+        val candWant = mentor.structuredWantSkills.ifEmpty {
+            mentor.wantSkills.map { skillName ->
+                val key = skillName.trim().lowercase()
+                val tax = resolveTaxonomySkill(name = skillName)
+                StructuredSkillMatchInput(
+                    skillId = tax?.id.orEmpty(),
+                    name = skillName,
+                    category = tax?.category.orEmpty(),
+                    level = mentor.wantSkillLevels[key].orEmpty()
+                )
+            }
+        }
+        return computeStructuredReciprocalMatch(
+            myTeachSkills = myTeach,
+            myWantSkills = myWant,
             myLanguage = selectedLanguage,
             myMode = preferredSwapMode,
             myFreeDays = freeDays.toSet(),
-            candidateTeachSkills = mentor.teachSkills.ifEmpty { listOf(mentor.role) + mentor.categoryTags.take(2) },
-            candidateWantSkills = mentor.wantSkills,
+            candidateTeachSkills = candTeach,
+            candidateWantSkills = candWant,
             candidateLanguage = mentor.language,
             candidateMode = mentor.preferredMode,
             candidateFreeDays = mentor.freeDays.toSet(),
-            myTeachSkillLevels = parseDeclaredTeachSkillLevels(userProfile.skillOwned, SeedData.skillLevels),
-            candidateTeachSkillLevels = mentor.teachSkillLevels,
             myExperienceYears = userProfile.experienceYears,
             candidateExperienceYears = mentor.experienceYears
         )
+    }
 
     fun rankedMatchCandidates(candidates: List<Mentor>): List<Pair<Mentor, ReciprocalMatchResult>> =
         rankReciprocalMatches(

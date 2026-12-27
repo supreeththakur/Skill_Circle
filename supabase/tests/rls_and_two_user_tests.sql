@@ -108,6 +108,20 @@ set username = 'escuser', first_name = 'Escape', last_name = 'User',
     occupation = 'Design\Art', skill_owned = 'C\_Test', email = 'private.esc@example.com', phone = '+15550005555'
 where id = 'dddddddd-0000-0000-0000-000000000005';
 
+-- Populate structured public.user_skills for wildcard search fixtures (#63)
+insert into public.skills (id, name, category, is_custom, status) values
+    ('test_pct_acoustic', '100% Acoustic', 'Music', true, 'approved'),
+    ('test_esc_skill', 'C\_Test', 'Coding', true, 'approved')
+on conflict do nothing;
+
+insert into public.user_skills (user_id, skill_id, kind, level) values
+    ('dddddddd-0000-0000-0000-000000000001', 'piano', 'teach', 'Intermediate'),
+    ('dddddddd-0000-0000-0000-000000000002', 'chess', 'teach', 'Intermediate'),
+    ('dddddddd-0000-0000-0000-000000000003', 'rust', 'teach', 'Intermediate'),
+    ('dddddddd-0000-0000-0000-000000000004', 'test_pct_acoustic', 'teach', 'Intermediate'),
+    ('dddddddd-0000-0000-0000-000000000005', 'test_esc_skill', 'teach', 'Intermediate')
+on conflict (user_id, skill_id, kind) do update set level = excluded.level;
+
 set local role authenticated;
 set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
 
@@ -254,6 +268,13 @@ set
     preferred_swap_mode = 'Online',
     free_days = '{2,4}'
 where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+insert into public.user_skills (user_id, skill_id, kind, level) values
+    ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'guitar', 'teach', 'Intermediate'),
+    ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'python', 'want', 'Beginner'),
+    ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'python', 'teach', 'Intermediate'),
+    ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'guitar', 'want', 'Beginner')
+on conflict (user_id, skill_id, kind) do update set level = excluded.level;
 
 set local role authenticated;
 set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
@@ -2635,6 +2656,241 @@ begin
     end;
 
     raise notice 'PASS: Hardened reports & blocks RLS, search exclusion, and admin resolution metadata verified';
+end $$;
+
+-- 35. Verify skill taxonomy table, user_skills RLS, custom skill suggestions,
+--     legacy comma-text migration, and structured search_members queries (#63)
+reset role;
+insert into auth.users (id, email) values
+    ('f6300000-0000-0000-0000-000000000001', 'tax_alice@example.com'),
+    ('f6300000-0000-0000-0000-000000000002', 'tax_bob@example.com'),
+    ('f6300000-0000-0000-0000-000000000003', 'tax_legacy@example.com'),
+    ('f6300000-0000-0000-0000-000000000004', 'tax_textonly@example.com')
+on conflict (id) do nothing;
+
+insert into public.profiles (id, username, first_name, last_name, occupation, skill_owned, achievements) values
+    ('f6300000-0000-0000-0000-000000000001', 'tax_alice', 'Alice', 'Tax', 'Musician', '', ''),
+    ('f6300000-0000-0000-0000-000000000002', 'tax_bob', 'Bob', 'Tax', 'Chef', '', ''),
+    ('f6300000-0000-0000-0000-000000000003', 'tax_legacy', 'Legacy', 'User', 'Learner', 'Python (Advanced), UI/UX, Origami (Beginner)', 'Cooking, Spanish (Intermediate)'),
+    ('f6300000-0000-0000-0000-000000000004', 'tax_textonly', 'Text', 'Only', 'Member', 'ZeppelinSecretSkill', '')
+on conflict (id) do update
+    set username = excluded.username,
+        first_name = excluded.first_name,
+        last_name = excluded.last_name,
+        occupation = excluded.occupation,
+        skill_owned = excluded.skill_owned,
+        achievements = excluded.achievements;
+
+-- Clear any pre-existing user_skills for our synthetic users before running migration
+delete from public.user_skills where user_id::text like 'f6300000-0000-0000-0000-00000000000%';
+
+-- Run legacy migration and verify idempotency + alias resolution + custom skill preservation
+do $$
+declare
+    v_first_count int;
+    v_second_count int;
+    v_origami_id text;
+begin
+    v_first_count := public.migrate_profile_skills_to_user_skills();
+    if v_first_count < 5 then
+        raise exception 'FAIL: Expected at least 5 migrated user_skills rows, got %', v_first_count;
+    end if;
+
+    -- Verify Python (Advanced) mapped to canonical 'python' with level 'Advanced'
+    if not exists (
+        select 1 from public.user_skills
+        where user_id = 'f6300000-0000-0000-0000-000000000003'
+          and skill_id = 'python' and kind = 'teach' and level = 'Advanced'
+    ) then
+        raise exception 'FAIL: Legacy Python (Advanced) did not migrate to canonical python/teach/Advanced';
+    end if;
+
+    -- Verify UI/UX mapped to canonical 'ui_ux' with default teach level 'Intermediate'
+    if not exists (
+        select 1 from public.user_skills
+        where user_id = 'f6300000-0000-0000-0000-000000000003'
+          and skill_id = 'ui_ux' and kind = 'teach' and level = 'Intermediate'
+    ) then
+        raise exception 'FAIL: Legacy UI/UX did not migrate to canonical ui_ux/teach/Intermediate';
+    end if;
+
+    -- Verify custom skill Origami (Beginner) was preserved without losing data
+    select id into v_origami_id from public.skills where lower(btrim(name)) = 'origami' limit 1;
+    if v_origami_id is null or not exists (
+        select 1 from public.user_skills
+        where user_id = 'f6300000-0000-0000-0000-000000000003'
+          and skill_id = v_origami_id and kind = 'teach' and level = 'Beginner'
+    ) then
+        raise exception 'FAIL: Legacy custom skill Origami (Beginner) was lost during migration';
+    end if;
+
+    -- Verify want skills migrated from achievements
+    if not exists (
+        select 1 from public.user_skills
+        where user_id = 'f6300000-0000-0000-0000-000000000003'
+          and skill_id = 'cooking' and kind = 'want' and level = 'Beginner'
+    ) then
+        raise exception 'FAIL: Legacy want skill Cooking did not migrate to cooking/want/Beginner';
+    end if;
+    if not exists (
+        select 1 from public.user_skills
+        where user_id = 'f6300000-0000-0000-0000-000000000003'
+          and skill_id = 'spanish' and kind = 'want' and level = 'Intermediate'
+    ) then
+        raise exception 'FAIL: Legacy want skill Spanish (Intermediate) did not migrate';
+    end if;
+
+    -- Update level then re-run migration -> must NOT overwrite existing structured level
+    update public.user_skills
+       set level = 'Beginner'
+     where user_id = 'f6300000-0000-0000-0000-000000000003'
+       and skill_id = 'python' and kind = 'teach';
+    v_second_count := public.migrate_profile_skills_to_user_skills();
+    if v_second_count <> 0 then
+        raise exception 'FAIL: Re-running migration inserted % duplicate rows', v_second_count;
+    end if;
+    if not exists (
+        select 1 from public.user_skills
+        where user_id = 'f6300000-0000-0000-0000-000000000003'
+          and skill_id = 'python' and kind = 'teach' and level = 'Beginner'
+    ) then
+        raise exception 'FAIL: Migration overwrote user updated level';
+    end if;
+
+    -- Remove tax_textonly's migrated row so we can assert search_members ignores skill_owned text
+    delete from public.user_skills where user_id = 'f6300000-0000-0000-0000-000000000004';
+end $$;
+
+-- Verify anon can read approved skills, cannot read user_skills, and cannot suggest_skill
+set local role anon;
+do $$
+declare
+    v_count int;
+begin
+    select count(*) into v_count from public.skills where status = 'approved';
+    if v_count < 15 then
+        raise exception 'FAIL: anon expected >= 15 approved taxonomy skills, got %', v_count;
+    end if;
+    select count(*) into v_count from public.skills where status = 'pending';
+    if v_count <> 0 then
+        raise exception 'FAIL: anon saw % pending custom skills', v_count;
+    end if;
+    begin
+        perform 1 from public.user_skills limit 1;
+        raise exception 'FAIL: anon read public.user_skills';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        perform public.suggest_skill('AnonHack', 'Other');
+        raise exception 'FAIL: anon called suggest_skill';
+    exception when insufficient_privilege then null;
+    end;
+end $$;
+
+-- Verify authenticated RLS on user_skills, suggest_skill dedup, and search_members querying user_skills
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"f6300000-0000-0000-0000-000000000001","role":"authenticated"}';
+do $$
+declare
+    v_alice uuid := 'f6300000-0000-0000-0000-000000000001';
+    v_bob uuid := 'f6300000-0000-0000-0000-000000000002';
+    v_textonly uuid := 'f6300000-0000-0000-0000-000000000004';
+    v_tax record;
+    v_custom record;
+    v_search record;
+    v_count int;
+begin
+    -- Direct insert into skills blocked for authenticated
+    begin
+        insert into public.skills (id, name, category) values ('hack_skill', 'HackSkill', 'Other');
+        raise exception 'FAIL: authenticated inserted directly into public.skills';
+    exception when insufficient_privilege then null;
+    end;
+
+    -- suggest_skill deduplicates case-insensitively against existing taxonomy
+    select * into v_tax from public.suggest_skill('  guitar  ', 'Other');
+    if v_tax.id <> 'guitar' or v_tax.category <> 'Music' or v_tax.status <> 'approved' then
+        raise exception 'FAIL: suggest_skill did not deduplicate guitar (%)', v_tax;
+    end if;
+
+    -- suggest_skill creates pending custom skill on new name
+    select * into v_custom from public.suggest_skill('Sitar Tabla', 'Music');
+    if v_custom.is_custom is not true or v_custom.status <> 'pending' or v_custom.category <> 'Music' then
+        raise exception 'FAIL: suggest_skill custom metadata mismatch (%)', v_custom;
+    end if;
+
+    -- Alice manages her own user_skills (both teach and want with levels)
+    insert into public.user_skills (user_id, skill_id, kind, level) values
+        (v_alice, v_custom.id, 'teach', 'Advanced'),
+        (v_alice, 'south_indian_cooking', 'want', 'Beginner');
+
+    -- Invalid kind and level rejected
+    begin
+        insert into public.user_skills (user_id, skill_id, kind, level) values (v_alice, 'piano', 'share', 'Beginner');
+        raise exception 'FAIL: Invalid user_skills kind accepted';
+    exception when check_violation then null;
+    end;
+    begin
+        insert into public.user_skills (user_id, skill_id, kind, level) values (v_alice, 'piano', 'teach', 'Master');
+        raise exception 'FAIL: Invalid user_skills level accepted';
+    exception when check_violation then null;
+    end;
+
+    -- Alice cannot insert user_skills for Bob
+    begin
+        insert into public.user_skills (user_id, skill_id, kind, level) values (v_bob, 'guitar', 'teach', 'Beginner');
+        raise exception 'FAIL: Alice inserted user_skills for Bob';
+    exception when insufficient_privilege or check_violation then null;
+        when others then
+            if sqlerrm not ilike '%row-level security%' and sqlerrm not ilike '%policy%' then
+                raise;
+            end if;
+    end;
+
+    -- Bob adds his structured skill
+    perform set_config('request.jwt.claims', '{"sub":"f6300000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    insert into public.user_skills (user_id, skill_id, kind, level) values
+        (v_bob, 'south_indian_cooking', 'teach', 'Advanced'),
+        (v_bob, v_custom.id, 'want', 'Beginner');
+
+    -- Bob cannot update Alice's user_skills
+    update public.user_skills set level = 'Beginner' where user_id = v_alice and skill_id = v_custom.id;
+    get diagnostics v_count = row_count;
+    if v_count <> 0 then
+        raise exception 'FAIL: Bob updated Alice user_skills';
+    end if;
+
+    -- Bob cannot see Alice's pending custom skill directly in public.skills
+    select count(*) into v_count from public.skills where id = v_custom.id;
+    if v_count <> 0 then
+        raise exception 'FAIL: Bob saw Alice pending custom skill row in public.skills';
+    end if;
+
+    -- Switch back to Alice: search_members finds Bob by skill CATEGORY ('Cooking') and returns structured JSONB
+    perform set_config('request.jwt.claims', '{"sub":"f6300000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+    select * into v_search from public.search_members('Cooking', 20, 0) where id = v_bob;
+    if not found then
+        raise exception 'FAIL: search_members did not find Bob by skill category Cooking';
+    end if;
+    if jsonb_array_length(v_search.teach_skills) <> 1
+       or v_search.teach_skills->0->>'skill_id' <> 'south_indian_cooking'
+       or v_search.teach_skills->0->>'category' <> 'Cooking'
+       or v_search.teach_skills->0->>'level' <> 'Advanced' then
+        raise exception 'FAIL: Unexpected structured teach_skills JSONB: %', v_search.teach_skills;
+    end if;
+    if jsonb_array_length(v_search.want_skills) <> 1
+       or v_search.want_skills->0->>'skill_id' <> v_custom.id
+       or v_search.want_skills->0->>'level' <> 'Beginner' then
+        raise exception 'FAIL: Unexpected structured want_skills JSONB: %', v_search.want_skills;
+    end if;
+
+    -- search_members does NOT match legacy skill_owned text when absent from user_skills
+    select count(*) into v_count from public.search_members('ZeppelinSecretSkill', 20, 0) where id = v_textonly;
+    if v_count <> 0 then
+        raise exception 'FAIL: search_members matched free-text skill_owned instead of user_skills';
+    end if;
+
+    raise notice 'PASS: Skill taxonomy RLS, custom suggestions, legacy migration, and structured search_members verified';
 end $$;
 
 rollback;

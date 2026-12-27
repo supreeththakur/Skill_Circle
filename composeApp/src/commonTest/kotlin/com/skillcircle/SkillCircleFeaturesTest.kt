@@ -5,7 +5,10 @@ import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.ReviewRow
+import com.skillcircle.backend.SkillTaxonomyRow
+import com.skillcircle.backend.StructuredSkillEntry
 import com.skillcircle.backend.SupabaseBackend
+import com.skillcircle.backend.UserSkillRow
 import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AvailabilitySlot
@@ -109,13 +112,23 @@ import com.skillcircle.model.calculateProfileCompleteness
 import com.skillcircle.model.classifyAuthDeepLinkError
 import com.skillcircle.model.DEFAULT_SKILL_LEVELS
 import com.skillcircle.model.Mentor
+import com.skillcircle.model.SKILL_KIND_TEACH
+import com.skillcircle.model.SKILL_KIND_WANT
+import com.skillcircle.model.SkillCatalogOption
+import com.skillcircle.model.StructuredSkillMatchInput
 import com.skillcircle.model.computeAverageRating
 import com.skillcircle.model.computeReciprocalMatch
+import com.skillcircle.model.computeStructuredReciprocalMatch
+import com.skillcircle.model.filterSkillCatalog
 import com.skillcircle.model.formatReviewCountLabel
+import com.skillcircle.model.hasExactSkillCatalogMatch
+import com.skillcircle.model.normalizeSkillCategory
+import com.skillcircle.model.normalizeSkillLevel
 import com.skillcircle.model.parseDeclaredTeachSkillLevels
 import com.skillcircle.model.parseTeachSkillEntries
 import com.skillcircle.model.parseWantSkillList
 import com.skillcircle.model.rankReciprocalMatches
+import com.skillcircle.model.slugifySkillId
 import com.skillcircle.resources.Res
 import com.skillcircle.resources.avatar_james
 import com.skillcircle.model.defaultFutureSwapDateTime
@@ -2290,5 +2303,126 @@ class SkillCircleFeaturesTest {
         // Language options include base languages + candidate languages without duplicates
         val langs = availableExploreLanguages(listOf("English", "Hindi"), all)
         assertEquals(listOf("All", "English", "Hindi", "Spanish"), langs)
+    }
+
+    @Test
+    fun structuredSkillTaxonomyFilteringMatchingAndDeserialization() {
+        val catalog = listOf(
+            SkillCatalogOption("guitar", "Guitar", "Music"),
+            SkillCatalogOption("python", "Python Basics", "Coding"),
+            SkillCatalogOption("ui_ux", "UI/UX Design", "Design"),
+            SkillCatalogOption("cooking", "Home Cooking", "Cooking"),
+            SkillCatalogOption("custom_sitar", "Sitar", "Music", isCustom = true)
+        )
+
+        // Category & query filtering
+        assertEquals(
+            listOf("guitar", "custom_sitar"),
+            filterSkillCatalog(catalog, "", "Music").map { it.id }
+        )
+        assertEquals(
+            listOf("python"),
+            filterSkillCatalog(catalog, "coding", "All").map { it.id }
+        )
+        assertTrue(hasExactSkillCatalogMatch(catalog, "  guitar  "))
+        assertTrue(hasExactSkillCatalogMatch(catalog, "ui_ux"))
+        assertFalse(hasExactSkillCatalogMatch(catalog, "Tabla"))
+
+        // Slug/category/level normalization
+        assertEquals("sitar_tabla", slugifySkillId("  Sitar & Tabla! "))
+        assertEquals("Music", normalizeSkillCategory("music"))
+        assertEquals("Other", normalizeSkillCategory("unknown-bucket"))
+        assertEquals("Advanced", normalizeSkillLevel("advanced"))
+        assertEquals("Beginner", normalizeSkillLevel("invalid", fallback = "Beginner"))
+
+        // Canonical skillId matching handles spelling variants without text parsing
+        val match = computeStructuredReciprocalMatch(
+            myTeachSkills = listOf(StructuredSkillMatchInput(skillId = "guitar", name = "Acoustic Guitar", category = "Music", level = "Intermediate")),
+            myWantSkills = listOf(StructuredSkillMatchInput(skillId = "python", name = "Py", category = "Coding", level = "Beginner")),
+            myLanguage = "English",
+            myMode = "Online",
+            myFreeDays = setOf(0, 2),
+            candidateTeachSkills = listOf(StructuredSkillMatchInput(skillId = "python", name = "Python Basics", category = "Coding", level = "Intermediate")),
+            candidateWantSkills = listOf(StructuredSkillMatchInput(skillId = "guitar", name = "Guitar", category = "Music", level = "Beginner")),
+            candidateLanguage = "English",
+            candidateMode = "Online",
+            candidateFreeDays = setOf(2, 4)
+        )
+        assertTrue(match.isReciprocal)
+        assertEquals(listOf("Python Basics"), match.teachesWhatIWant)
+        assertEquals(listOf("Guitar"), match.wantsWhatITeach)
+        assertEquals(6, match.levelScore)
+        assertEquals(92, match.score)
+
+        // Explore category filter prefers structured teachSkillCategories
+        val chef = Mentor(
+            id = "u_chef",
+            name = "Chef",
+            role = "Member",
+            rating = 4.5f,
+            experienceYears = 2,
+            likesLabel = "0",
+            swapsLabel = "0",
+            reviewsCount = 0,
+            avatar = Res.drawable.avatar_james,
+            phone = "",
+            email = "",
+            linkedInUrl = "",
+            description = "",
+            achievements = emptyList(),
+            categoryTags = emptyList(),
+            teachSkillCategories = setOf("Cooking")
+        )
+        assertTrue(matchesExploreCategory(chef, "Cooking"))
+        assertFalse(matchesExploreCategory(chef, "Music"))
+
+        // Literal member search fallback checks structured skill names & categories before skillOwned
+        assertTrue(
+            matchesMemberSearchLiterally(
+                username = "chef_b",
+                firstName = "Bob",
+                lastName = "Chef",
+                occupation = "Member",
+                skillOwned = "LegacyOnlyText",
+                rawQuery = "Cooking",
+                skillNames = listOf("South Indian Cooking"),
+                skillCategories = listOf("Cooking")
+            )
+        )
+        assertFalse(
+            matchesMemberSearchLiterally(
+                username = "chef_b",
+                firstName = "Bob",
+                lastName = "Chef",
+                occupation = "Member",
+                skillOwned = "LegacyOnlyText",
+                rawQuery = "LegacyOnlyText",
+                skillNames = listOf("South Indian Cooking"),
+                skillCategories = listOf("Cooking")
+            )
+        )
+
+        // DTO deserialization with structured teach_skills & want_skills JSONB
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val row = json.decodeFromString<MemberDirectoryRow>(
+            """
+            {
+              "id": "u_struct",
+              "username": "maya_s",
+              "teach_skills": [{"skill_id":"python","name":"Python Basics","category":"Coding","level":"Advanced"}],
+              "want_skills": [{"skill_id":"guitar","name":"Guitar","category":"Music","level":"Beginner"}]
+            }
+            """.trimIndent()
+        )
+        assertEquals(listOf(StructuredSkillEntry("python", "Python Basics", "Coding", "Advanced")), row.teachSkills)
+        assertEquals(listOf(StructuredSkillEntry("guitar", "Guitar", "Music", "Beginner")), row.wantSkills)
+
+        val taxRow = json.decodeFromString<SkillTaxonomyRow>("""{"id":"guitar","name":"Guitar","category":"Music"}""")
+        assertFalse(taxRow.isCustom)
+        assertEquals("approved", taxRow.status)
+
+        val userSkillRow = UserSkillRow(userId = "u1", skillId = "guitar", kind = SKILL_KIND_TEACH, level = "Advanced")
+        assertEquals("teach", userSkillRow.kind)
+        assertEquals("want", SKILL_KIND_WANT)
     }
 }
