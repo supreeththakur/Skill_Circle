@@ -7,6 +7,17 @@ import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AvailabilitySlot
+import com.skillcircle.model.DEFAULT_SWAP_EXPIRY_MILLIS
+import com.skillcircle.model.canAcceptOrDeclineSwap
+import com.skillcircle.model.canCounterProposeSwap
+import com.skillcircle.model.canWithdrawPendingSwap
+import com.skillcircle.model.evaluateSwapRequestGuard
+import com.skillcircle.model.extractSwapMessage
+import com.skillcircle.model.formatSwapExpiryLabel
+import com.skillcircle.model.isSwapExpired
+import com.skillcircle.model.resolveEffectiveSwapStatus
+import com.skillcircle.model.shouldNotifySwapStatusUpdate
+import com.skillcircle.model.SwapRequestGuard
 import com.skillcircle.model.AuthDeepLinkErrorKind
 import com.skillcircle.model.BackDismissalTarget
 import com.skillcircle.model.BookedSlot
@@ -914,6 +925,121 @@ class SkillCircleFeaturesTest {
             "Sat, 28 Nov · 11:00 am",
             resolveSwapDisplayTime(null, "Sat, 28 Nov · 11:00 am", "UTC", fixedOffsetConverter(0))
         )
+    }
+
+    @Test
+    fun structuredSwapExpiryCounterProposeAndLegacyNotes() {
+        val alice = "11111111-1111-4111-8111-111111111111"
+        val bob = "22222222-2222-4222-8222-222222222222"
+        val charlie = "33333333-3333-4333-8333-333333333333"
+        val nowMs = parseIsoInstantToEpochMillis("2026-12-27T12:00:00Z")!!
+        val futureExpiry = formatEpochMillisAsIsoUtc(nowMs + DEFAULT_SWAP_EXPIRY_MILLIS)
+        val pastExpiry = formatEpochMillisAsIsoUtc(nowMs - 60_000L)
+
+        // Expiry detection & automatic status resolution
+        assertFalse(isSwapExpired(SwapStatus.PENDING, futureExpiry, nowMs))
+        assertTrue(isSwapExpired(SwapStatus.PENDING, pastExpiry, nowMs))
+        assertTrue(isSwapExpired(SwapStatus.SEEN, pastExpiry, nowMs))
+        assertTrue(isSwapExpired(SwapStatus.COUNTER_PROPOSED, pastExpiry, nowMs))
+        assertFalse(isSwapExpired(SwapStatus.ACCEPTED, pastExpiry, nowMs))
+        assertFalse(isSwapExpired(SwapStatus.DECLINED, pastExpiry, nowMs))
+        assertFalse(isSwapExpired(SwapStatus.PENDING, null, nowMs))
+        assertEquals(SwapStatus.EXPIRED, resolveEffectiveSwapStatus(SwapStatus.PENDING, pastExpiry, nowMs))
+        assertEquals(SwapStatus.EXPIRED, resolveEffectiveSwapStatus(SwapStatus.COUNTER_PROPOSED, pastExpiry, nowMs))
+        assertEquals(SwapStatus.PENDING, resolveEffectiveSwapStatus(SwapStatus.PENDING, futureExpiry, nowMs))
+        assertEquals("Expires in 3d 0h", formatSwapExpiryLabel(SwapStatus.PENDING, futureExpiry, nowMs))
+        assertEquals("Expired", formatSwapExpiryLabel(SwapStatus.COUNTER_PROPOSED, pastExpiry, nowMs))
+        assertNull(formatSwapExpiryLabel(SwapStatus.ACCEPTED, futureExpiry, nowMs))
+
+        // Counter-proposal turn permissions
+        assertTrue(canCounterProposeSwap(bob, alice, bob, SwapStatus.PENDING))
+        assertFalse(canCounterProposeSwap(alice, alice, bob, SwapStatus.PENDING))
+        assertFalse(canCounterProposeSwap(charlie, alice, bob, SwapStatus.PENDING))
+        assertTrue(canAcceptOrDeclineSwap(alice, alice, bob, SwapStatus.COUNTER_PROPOSED, counterProposedBy = bob))
+        assertTrue(canCounterProposeSwap(alice, alice, bob, SwapStatus.COUNTER_PROPOSED, counterProposedBy = bob))
+        assertFalse(canAcceptOrDeclineSwap(bob, alice, bob, SwapStatus.COUNTER_PROPOSED, counterProposedBy = bob))
+        assertFalse(canCounterProposeSwap(bob, alice, bob, SwapStatus.COUNTER_PROPOSED, counterProposedBy = bob))
+        assertFalse(canAcceptOrDeclineSwap(charlie, alice, bob, SwapStatus.COUNTER_PROPOSED, counterProposedBy = bob))
+        // Legacy COUNTER_PROPOSED row with null counterProposedBy assumes recipient sent the counter
+        assertTrue(canAcceptOrDeclineSwap(alice, alice, bob, SwapStatus.COUNTER_PROPOSED, counterProposedBy = null))
+        assertFalse(canAcceptOrDeclineSwap(bob, alice, bob, SwapStatus.COUNTER_PROPOSED, counterProposedBy = null))
+        // Expired swaps cannot be accepted, declined, or counter-proposed
+        assertFalse(canAcceptOrDeclineSwap(bob, alice, bob, SwapStatus.EXPIRED))
+        assertFalse(canCounterProposeSwap(bob, alice, bob, SwapStatus.EXPIRED))
+        // Sender can still withdraw while counter-proposed
+        assertTrue(canWithdrawPendingSwap(alice, alice, SwapStatus.COUNTER_PROPOSED))
+
+        // Guard: active COUNTER_PROPOSED blocks duplicate; EXPIRED allows fresh request
+        val counterSwap = SwapEntry(
+            id = "s_counter",
+            mentorId = bob,
+            isSentByMe = true,
+            status = SwapStatus.COUNTER_PROPOSED,
+            senderId = alice,
+            recipientId = bob,
+            counterProposedBy = bob
+        )
+        assertEquals(
+            SwapRequestGuard.ALREADY_PENDING,
+            evaluateSwapRequestGuard(alice, bob, bob, listOf(counterSwap), availableCredits = 3)
+        )
+        assertEquals(
+            SwapRequestGuard.ALLOW,
+            evaluateSwapRequestGuard(alice, bob, bob, listOf(counterSwap.copy(status = SwapStatus.EXPIRED)), availableCredits = 3)
+        )
+
+        // Notifications cover counter-propose, counter acceptance, and expiry
+        assertTrue(shouldNotifySwapStatusUpdate(alice, alice, bob, SwapStatus.PENDING, SwapStatus.COUNTER_PROPOSED))
+        assertTrue(shouldNotifySwapStatusUpdate(bob, alice, bob, SwapStatus.COUNTER_PROPOSED, SwapStatus.ACCEPTED))
+        assertTrue(shouldNotifySwapStatusUpdate(alice, alice, bob, SwapStatus.PENDING, SwapStatus.EXPIRED))
+        assertTrue(shouldNotifySwapStatusUpdate(bob, alice, bob, SwapStatus.PENDING, SwapStatus.EXPIRED))
+
+        // Legacy note text proposals extract cleanly without crashing
+        val structured = SwapEntry(
+            id = "s1",
+            mentorId = bob,
+            isSentByMe = true,
+            status = SwapStatus.PENDING,
+            message = "Structured msg",
+            note = "Guitar ↔ Python • Fri 6 pm • Online | Legacy msg"
+        )
+        assertEquals("Structured msg", extractSwapMessage(structured))
+
+        val legacyPipe = SwapEntry(
+            id = "s2",
+            mentorId = bob,
+            isSentByMe = true,
+            status = SwapStatus.PENDING,
+            note = "Guitar ↔ Python • Fri 6 pm • Online | See you Friday!"
+        )
+        assertEquals("See you Friday!", extractSwapMessage(legacyPipe))
+
+        val legacyPlain = SwapEntry(
+            id = "s3",
+            mentorId = bob,
+            isSentByMe = true,
+            status = SwapStatus.PENDING,
+            note = "Free Sunday afternoon for guitar"
+        )
+        assertEquals("Free Sunday afternoon for guitar", extractSwapMessage(legacyPlain))
+
+        val legacyDefault = SwapEntry(
+            id = "s4",
+            mentorId = bob,
+            isSentByMe = true,
+            status = SwapStatus.PENDING,
+            note = "Skill swap request"
+        )
+        assertEquals("", extractSwapMessage(legacyDefault))
+
+        val emptyNote = SwapEntry(
+            id = "s5",
+            mentorId = bob,
+            isSentByMe = true,
+            status = SwapStatus.PENDING,
+            note = ""
+        )
+        assertEquals("", extractSwapMessage(emptyNote))
     }
 
     @Test

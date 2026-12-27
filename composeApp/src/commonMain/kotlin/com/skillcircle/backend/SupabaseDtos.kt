@@ -247,6 +247,7 @@ data class SwapRequestRow(
     @SerialName("counter_proposed_time") val counterProposedTime: String? = null,
     @SerialName("counter_proposed_start_at") val counterProposedStartAt: String? = null,
     @SerialName("counter_message") val counterMessage: String = "",
+    @SerialName("counter_proposed_by") val counterProposedBy: String? = null,
     @SerialName("is_sent_by_me") val isSentByMe: Boolean = true,
     val status: String = "PENDING",
     val note: String = "Skill swap request",

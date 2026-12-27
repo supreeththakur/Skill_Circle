@@ -1899,4 +1899,174 @@ begin
     raise notice 'PASS: Availability RLS, get_booked_slots, and cross-user double-booking guards verified';
 end $$;
 
+-- 22. Verify structured swap proposal counter-propose turn rules, expiry, and legacy note compatibility (#58)
+set local role authenticated;
+do $$
+declare
+    v_alice uuid := 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    v_bob uuid := 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    v_charlie uuid := 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    v_slot_1 timestamptz := now() + interval '40 days';
+    v_slot_2 timestamptz := now() + interval '41 days';
+    v_slot_3 timestamptz := now() + interval '42 days';
+    v_res jsonb;
+    v_status text;
+    v_counter_by uuid;
+    v_counter_msg text;
+    v_rows int;
+    v_expired int;
+begin
+    -- Alice creates a structured swap proposal to Bob
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    insert into public.swap_requests (
+        id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name,
+        teach_skill, learn_skill, proposed_time, proposed_start_at, mode, message,
+        is_sent_by_me, status, note
+    ) values (
+        'test_prop_1', v_alice, v_alice, v_bob, v_bob::text, 'Alice', 'Bob',
+        'Guitar', 'Python', 'Day 40 slot', v_slot_1, 'Online', 'Looking forward to swapping!',
+        true, 'PENDING', 'Guitar ↔ Python • Day 40 slot • Online | Looking forward to swapping!'
+    );
+
+    -- Sender cannot counter-propose her own PENDING swap
+    begin
+        perform public.counter_propose_swap('test_prop_1', 'Day 41 slot', v_slot_2, 'Self counter');
+        raise exception 'FAIL: Sender Alice counter-proposed her own PENDING swap';
+    exception when others then
+        if sqlerrm not ilike '%recipient%' then
+            raise exception 'FAIL: Unexpected self-counter error: %', sqlerrm;
+        end if;
+    end;
+
+    -- Recipient (Bob) counter-proposes a new time
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    v_res := public.counter_propose_swap('test_prop_1', 'Day 41 slot', v_slot_2, 'Can we do tomorrow instead?');
+    if v_res->>'status' <> 'COUNTER_PROPOSED' or (v_res->>'counter_proposed_by')::uuid <> v_bob then
+        raise exception 'FAIL: Unexpected counter_propose_swap result: %', v_res;
+    end if;
+
+    -- Bob cannot accept or double-counter his own counter-proposal
+    update public.swap_requests set status = 'ACCEPTED' where id = 'test_prop_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Bob accepted his own counter-proposal';
+    end if;
+    begin
+        perform public.counter_propose_swap('test_prop_1', 'Day 42 slot', v_slot_3, 'Double counter');
+        raise exception 'FAIL: Bob countered his own counter-proposal';
+    exception when others then
+        if sqlerrm not ilike '%waiting%' then
+            raise exception 'FAIL: Unexpected double-counter error: %', sqlerrm;
+        end if;
+    end;
+
+    -- Third user (Charlie) still blocked from reading or accepting
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    update public.swap_requests set status = 'ACCEPTED' where id = 'test_prop_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Charlie accepted COUNTER_PROPOSED swap';
+    end if;
+
+    -- Sender (Alice) sees the counter-proposal and counters back
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    select status, counter_proposed_by, counter_message
+    into v_status, v_counter_by, v_counter_msg
+    from public.swap_requests
+    where id = 'test_prop_1';
+    if v_status <> 'COUNTER_PROPOSED' or v_counter_by <> v_bob or v_counter_msg <> 'Can we do tomorrow instead?' then
+        raise exception 'FAIL: Sender did not see counter-proposal details';
+    end if;
+
+    v_res := public.counter_propose_swap('test_prop_1', 'Day 42 slot', v_slot_3, 'How about day 42?');
+    if (v_res->>'counter_proposed_by')::uuid <> v_alice then
+        raise exception 'FAIL: Alice counter-back did not update counter_proposed_by';
+    end if;
+
+    -- Bob accepts Alice's counter-back
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    update public.swap_requests set status = 'ACCEPTED' where id = 'test_prop_1';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 1 then
+        raise exception 'FAIL: Bob could not accept Alice counter-proposal';
+    end if;
+
+    -- Cannot counter-propose an ACCEPTED swap
+    begin
+        perform public.counter_propose_swap('test_prop_1', 'Another time', v_slot_3 + interval '1 day', 'Too late');
+        raise exception 'FAIL: Counter-proposed an ACCEPTED swap';
+    exception when others then
+        if sqlerrm not ilike '%active%' then
+            raise exception 'FAIL: Unexpected accepted-counter error: %', sqlerrm;
+        end if;
+    end;
+
+    -- Expiry: stale PENDING and stale COUNTER_PROPOSED both move to EXPIRED automatically
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    insert into public.swap_requests (
+        id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name,
+        status, note, expires_at
+    ) values (
+        'test_prop_exp_1', v_alice, v_alice, v_bob, v_bob::text, 'Alice', 'Bob',
+        'PENDING', 'Legacy plain note only', now() - interval '2 hours'
+    );
+
+    -- Expired swap rejects counter-proposal
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    begin
+        perform public.counter_propose_swap('test_prop_exp_1', 'Future time', v_slot_3 + interval '2 days', 'Late');
+        raise exception 'FAIL: Counter-proposed an expired swap';
+    exception when others then
+        if sqlerrm not ilike '%expired%' then
+            raise exception 'FAIL: Unexpected expired-counter error: %', sqlerrm;
+        end if;
+    end;
+
+    select public.expire_stale_swap_requests() into v_expired;
+    if v_expired < 1 then
+        raise exception 'FAIL: expire_stale_swap_requests did not expire stale proposal';
+    end if;
+    select status into v_status from public.swap_requests where id = 'test_prop_exp_1';
+    if v_status <> 'EXPIRED' then
+        raise exception 'FAIL: Expected EXPIRED status, got %', v_status;
+    end if;
+
+    -- Create a second swap, counter-propose it as Bob, then age its expires_at as owner to verify stale COUNTER_PROPOSED expiry
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    insert into public.swap_requests (
+        id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name,
+        status, proposed_time
+    ) values (
+        'test_prop_exp_2', v_alice, v_alice, v_bob, v_bob::text, 'Alice', 'Bob',
+        'PENDING', 'Pending before counter'
+    );
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    perform public.counter_propose_swap('test_prop_exp_2', 'Old counter', v_slot_3 + interval '5 days', 'Counter to expire');
+
+    raise notice 'PASS: Structured swap counter-propose, turn rules, pending expiry, and legacy notes verified';
+end $$;
+
+reset role;
+update public.swap_requests
+set expires_at = now() - interval '1 hour'
+where id = 'test_prop_exp_2';
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_expired int;
+    v_status text;
+begin
+    select public.expire_stale_swap_requests() into v_expired;
+    if v_expired < 1 then
+        raise exception 'FAIL: expire_stale_swap_requests did not expire stale COUNTER_PROPOSED';
+    end if;
+    select status into v_status from public.swap_requests where id = 'test_prop_exp_2';
+    if v_status <> 'EXPIRED' then
+        raise exception 'FAIL: Expected EXPIRED status for stale counter, got %', v_status;
+    end if;
+    raise notice 'PASS: Stale COUNTER_PROPOSED swap expired automatically';
+end $$;
+
 rollback;

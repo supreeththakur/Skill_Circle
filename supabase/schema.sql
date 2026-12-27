@@ -3697,8 +3697,18 @@ alter table public.swap_requests add column if not exists expires_at timestamptz
 alter table public.swap_requests add column if not exists counter_proposed_time text not null default '';
 alter table public.swap_requests add column if not exists counter_proposed_start_at timestamptz;
 alter table public.swap_requests add column if not exists counter_message text not null default '';
+alter table public.swap_requests add column if not exists counter_proposed_by uuid references auth.users(id) on delete set null;
 
--- Enforce future proposed_start_at and protect timestamp/counter-proposal columns (#31)
+do $$
+begin
+    update public.swap_requests
+    set counter_proposed_by = recipient_id
+    where status = 'COUNTER_PROPOSED'
+      and counter_proposed_by is null
+      and recipient_id is not null;
+end $$;
+
+-- Enforce future proposed_start_at and protect timestamp/counter-proposal columns (#31, #58)
 create or replace function public.enforce_swap_request_invariants()
 returns trigger
 language plpgsql
@@ -3747,6 +3757,7 @@ begin
            or new.counter_proposed_time is distinct from old.counter_proposed_time
            or new.counter_proposed_start_at is distinct from old.counter_proposed_start_at
            or new.counter_message is distinct from old.counter_message
+           or new.counter_proposed_by is distinct from old.counter_proposed_by
            or new.mode is distinct from old.mode
            or new.message is distinct from old.message
            or new.is_sent_by_me is distinct from old.is_sent_by_me
@@ -3771,6 +3782,166 @@ begin
 exception when others then null;
 end $$;
 
+-- Keep active counter-proposals guarded against duplicate swap requests (#58)
+drop index if exists public.idx_swap_requests_unique_pending_sender_target;
+create unique index if not exists idx_swap_requests_unique_pending_sender_target
+    on public.swap_requests (coalesce(sender_id, user_id), lower(btrim(mentor_id)))
+    where status in ('PENDING', 'SEEN', 'COUNTER_PROPOSED');
+
+drop index if exists public.idx_swap_requests_unique_pending_pair;
+create unique index if not exists idx_swap_requests_unique_pending_pair
+    on public.swap_requests (
+        least(coalesce(sender_id, user_id), recipient_id),
+        greatest(coalesce(sender_id, user_id), recipient_id)
+    )
+    where recipient_id is not null and status in ('PENDING', 'SEEN', 'COUNTER_PROPOSED');
+
+-- Allow sender to accept/decline recipient counter-proposals, and recipient to respond to pending/counter-back (#58)
+drop policy if exists "Recipients can respond to swap requests" on public.swap_requests;
+create policy "Recipients can respond to swap requests"
+    on public.swap_requests for update
+    to authenticated
+    using (
+        (
+            (select auth.uid()) = recipient_id
+            and status in ('PENDING', 'SEEN')
+        )
+        or (
+            status = 'COUNTER_PROPOSED'
+            and coalesce(counter_proposed_by, recipient_id) is distinct from (select auth.uid())
+            and (
+                (select auth.uid()) = sender_id
+                or (select auth.uid()) = user_id
+                or (select auth.uid()) = recipient_id
+            )
+        )
+    )
+    with check (
+        status in ('ACCEPTED', 'DECLINED', 'SEEN')
+        and (
+            (select auth.uid()) = recipient_id
+            or (select auth.uid()) = sender_id
+            or (select auth.uid()) = user_id
+        )
+    );
+
+drop policy if exists "Senders can withdraw pending swap requests" on public.swap_requests;
+create policy "Senders can withdraw pending swap requests"
+    on public.swap_requests for delete
+    to authenticated
+    using (
+        (
+            (select auth.uid()) = sender_id
+            or (select auth.uid()) = user_id
+        )
+        and status in ('PENDING', 'SEEN', 'COUNTER_PROPOSED')
+    );
+
+-- Notify both sender and recipient on counter-proposal, response to counter, and expiry (#58)
+create or replace function public.notify_on_swap_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_actor uuid := (select auth.uid());
+    v_target uuid;
+    v_actor_name text;
+begin
+    if tg_op = 'INSERT' and new.recipient_id is not null and new.recipient_id <> new.user_id then
+        perform public.create_notification_internal(
+            new.recipient_id,
+            'swap',
+            'New swap request from ' || coalesce(nullif(btrim(new.sender_name), ''), 'a member'),
+            coalesce(nullif(btrim(new.learn_skill), ''), 'Skill swap') || ' · ' || coalesce(nullif(btrim(new.proposed_time), ''), 'Flexible time'),
+            new.id
+        );
+    elsif tg_op = 'UPDATE' and (
+        new.status is distinct from old.status
+        or (new.status = 'COUNTER_PROPOSED' and (
+            new.counter_proposed_time is distinct from old.counter_proposed_time
+            or new.counter_proposed_start_at is distinct from old.counter_proposed_start_at
+        ))
+    ) then
+        if new.status = 'ACCEPTED' then
+            if v_actor is not null and v_actor = new.user_id and new.recipient_id is not null and new.recipient_id <> new.user_id then
+                v_target := new.recipient_id;
+                v_actor_name := coalesce(nullif(btrim(new.sender_name), ''), 'Your partner');
+            elsif new.user_id is not null and new.user_id is distinct from new.recipient_id then
+                v_target := new.user_id;
+                v_actor_name := coalesce(nullif(btrim(new.recipient_name), ''), 'Your partner');
+            end if;
+            if v_target is not null then
+                perform public.create_notification_internal(
+                    v_target,
+                    'accept',
+                    v_actor_name || ' accepted your swap',
+                    coalesce(nullif(btrim(new.learn_skill), ''), 'Skill swap request accepted'),
+                    new.id
+                );
+            end if;
+        elsif new.status = 'DECLINED' then
+            if v_actor is not null and v_actor = new.user_id and new.recipient_id is not null and new.recipient_id <> new.user_id then
+                v_target := new.recipient_id;
+                v_actor_name := coalesce(nullif(btrim(new.sender_name), ''), 'Your partner');
+            elsif new.user_id is not null and new.user_id is distinct from new.recipient_id then
+                v_target := new.user_id;
+                v_actor_name := coalesce(nullif(btrim(new.recipient_name), ''), 'Your partner');
+            end if;
+            if v_target is not null then
+                perform public.create_notification_internal(
+                    v_target,
+                    'swap',
+                    'Swap request declined',
+                    v_actor_name || ' declined your swap request',
+                    new.id
+                );
+            end if;
+        elsif new.status = 'COUNTER_PROPOSED' then
+            if coalesce(new.counter_proposed_by, v_actor) = new.user_id
+               and new.recipient_id is not null and new.recipient_id <> new.user_id then
+                perform public.create_notification_internal(
+                    new.recipient_id,
+                    'swap',
+                    'New time proposed for swap',
+                    coalesce(nullif(btrim(new.sender_name), ''), 'Your partner') || ' proposed ' || coalesce(nullif(btrim(new.counter_proposed_time), ''), 'another time'),
+                    new.id
+                );
+            elsif new.user_id is not null and new.user_id is distinct from new.recipient_id then
+                perform public.create_notification_internal(
+                    new.user_id,
+                    'swap',
+                    'New time proposed for swap',
+                    coalesce(nullif(btrim(new.recipient_name), ''), 'Your partner') || ' proposed ' || coalesce(nullif(btrim(new.counter_proposed_time), ''), 'another time'),
+                    new.id
+                );
+            end if;
+        elsif new.status = 'EXPIRED' and old.status in ('PENDING', 'SEEN', 'COUNTER_PROPOSED') then
+            if new.user_id is not null then
+                perform public.create_notification_internal(
+                    new.user_id,
+                    'swap',
+                    'Swap request expired',
+                    'Your pending swap request expired without a response',
+                    new.id
+                );
+            end if;
+            if new.recipient_id is not null and new.recipient_id is distinct from new.user_id then
+                perform public.create_notification_internal(
+                    new.recipient_id,
+                    'swap',
+                    'Swap request expired',
+                    'A swap request expired without a response',
+                    new.id
+                );
+            end if;
+        end if;
+    end if;
+    return new;
+end;
+$$;
+
 create or replace function public.expire_stale_swap_requests()
 returns int
 language plpgsql
@@ -3782,9 +3953,9 @@ declare
 begin
     update public.swap_requests
     set status = 'EXPIRED', updated_at = now()
-    where status in ('PENDING', 'SEEN')
+    where status in ('PENDING', 'SEEN', 'COUNTER_PROPOSED')
       and expires_at is not null
-      and expires_at < now();
+      and expires_at <= now();
     get diagnostics v_count = row_count;
     return v_count;
 end;
@@ -3822,8 +3993,23 @@ begin
     if not found then
         raise exception 'Swap request not found';
     end if;
-    if v_row.recipient_id is distinct from v_uid and v_row.user_id is distinct from v_uid then
+    if v_row.recipient_id is distinct from v_uid
+       and v_row.user_id is distinct from v_uid
+       and v_row.sender_id is distinct from v_uid then
         raise exception 'Not a participant of this swap';
+    end if;
+    if v_row.status not in ('PENDING', 'SEEN', 'COUNTER_PROPOSED') then
+        raise exception 'Only active swap requests can be counter-proposed';
+    end if;
+    if v_row.expires_at is not null and v_row.expires_at <= now() then
+        raise exception 'This swap request has expired';
+    end if;
+    if v_row.status in ('PENDING', 'SEEN') and v_row.recipient_id is distinct from v_uid then
+        raise exception 'Only the recipient can counter-propose a pending swap request';
+    end if;
+    if v_row.status = 'COUNTER_PROPOSED'
+       and coalesce(v_row.counter_proposed_by, v_row.recipient_id) = v_uid then
+        raise exception 'Waiting for the other participant to respond to your counter-proposal';
     end if;
 
     update public.swap_requests
@@ -3831,12 +4017,21 @@ begin
         counter_proposed_time = left(btrim(coalesce(p_counter_time, '')), 120),
         counter_proposed_start_at = p_counter_start_at,
         counter_message = left(btrim(coalesce(p_counter_message, '')), 500),
+        counter_proposed_by = v_uid,
         expires_at = now() + interval '72 hours',
         updated_at = now()
     where id = p_swap_id
     returning * into v_row;
 
-    return jsonb_build_object('id', v_row.id, 'status', v_row.status);
+    return jsonb_build_object(
+        'id', v_row.id,
+        'status', v_row.status,
+        'counter_proposed_time', v_row.counter_proposed_time,
+        'counter_proposed_start_at', v_row.counter_proposed_start_at,
+        'counter_message', v_row.counter_message,
+        'counter_proposed_by', v_row.counter_proposed_by,
+        'expires_at', v_row.expires_at
+    );
 end;
 $$;
 

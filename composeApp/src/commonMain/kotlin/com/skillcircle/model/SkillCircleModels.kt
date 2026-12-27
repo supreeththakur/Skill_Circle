@@ -293,6 +293,7 @@ data class SwapEntry(
     val counterProposedTime: String? = null,
     val counterProposedStartAt: String? = null,
     val counterMessage: String = "",
+    val counterProposedBy: String? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null
 ) {
@@ -889,7 +890,18 @@ fun shouldNotifySwapStatusUpdate(
     val isSender = swapUserId == currentUserId &&
         !swapRecipientId.isNullOrBlank() &&
         swapRecipientId != currentUserId
-    return isSender && (newStatus == SwapStatus.ACCEPTED || newStatus == SwapStatus.DECLINED)
+    val isRecipient = !swapRecipientId.isNullOrBlank() &&
+        swapRecipientId == currentUserId &&
+        swapUserId != currentUserId
+    return when (newStatus) {
+        SwapStatus.ACCEPTED, SwapStatus.DECLINED ->
+            isSender || (isRecipient && previousStatus == SwapStatus.COUNTER_PROPOSED)
+        SwapStatus.COUNTER_PROPOSED ->
+            isSender || isRecipient
+        SwapStatus.EXPIRED ->
+            isSender || isRecipient
+        else -> false
+    }
 }
 
 fun formatSwapNote(
@@ -910,16 +922,103 @@ fun formatSwapNote(
     return if (cleanMsg.isNotEmpty()) "$head | $cleanMsg" else head
 }
 
+const val DEFAULT_SWAP_EXPIRY_MILLIS = 72L * 60L * 60L * 1000L
+
+fun isSwapExpired(
+    status: SwapStatus,
+    expiresAt: String?,
+    nowEpochMillis: Long
+): Boolean {
+    if (status !in setOf(SwapStatus.PENDING, SwapStatus.SEEN, SwapStatus.COUNTER_PROPOSED)) {
+        return false
+    }
+    val expMs = parseIsoInstantToEpochMillis(expiresAt) ?: return false
+    return expMs <= nowEpochMillis
+}
+
+fun resolveEffectiveSwapStatus(
+    status: SwapStatus,
+    expiresAt: String?,
+    nowEpochMillis: Long
+): SwapStatus =
+    if (isSwapExpired(status, expiresAt, nowEpochMillis)) SwapStatus.EXPIRED else status
+
+fun formatSwapExpiryLabel(
+    status: SwapStatus,
+    expiresAt: String?,
+    nowEpochMillis: Long
+): String? {
+    if (status !in setOf(SwapStatus.PENDING, SwapStatus.SEEN, SwapStatus.COUNTER_PROPOSED)) {
+        return null
+    }
+    val expMs = parseIsoInstantToEpochMillis(expiresAt) ?: return null
+    val remainingMs = expMs - nowEpochMillis
+    if (remainingMs <= 0L) return "Expired"
+    val totalMinutes = remainingMs / 60_000L
+    val days = totalMinutes / (24L * 60L)
+    val hours = (totalMinutes % (24L * 60L)) / 60L
+    val minutes = totalMinutes % 60L
+    return when {
+        days > 0L -> "Expires in ${days}d ${hours}h"
+        hours > 0L -> "Expires in ${hours}h ${minutes}m"
+        else -> "Expires in ${maxOf(1L, minutes)}m"
+    }
+}
+
+fun extractSwapMessage(entry: SwapEntry): String {
+    if (entry.message.isNotBlank()) return entry.message.trim()
+    val pipeIdx = entry.note.indexOf('|')
+    if (pipeIdx >= 0) return entry.note.substring(pipeIdx + 1).trim()
+    val trimmed = entry.note.trim()
+    return if (
+        trimmed.isNotEmpty() &&
+        !trimmed.contains("↔") &&
+        !trimmed.equals("Skill swap request", ignoreCase = true)
+    ) {
+        trimmed
+    } else {
+        ""
+    }
+}
+
 fun canAcceptOrDeclineSwap(
     currentUserId: String,
     swapSenderId: String,
     swapRecipientId: String?,
-    status: SwapStatus
-): Boolean =
-    !swapRecipientId.isNullOrBlank() &&
-        swapRecipientId == currentUserId &&
-        swapSenderId != currentUserId &&
-        (status == SwapStatus.PENDING || status == SwapStatus.SEEN)
+    status: SwapStatus,
+    counterProposedBy: String? = null
+): Boolean {
+    val uid = currentUserId.trim()
+    if (uid.isEmpty()) return false
+    return when (status) {
+        SwapStatus.PENDING, SwapStatus.SEEN ->
+            !swapRecipientId.isNullOrBlank() &&
+                swapRecipientId == uid &&
+                swapSenderId != uid
+        SwapStatus.COUNTER_PROPOSED -> {
+            val isParticipant = swapSenderId == uid ||
+                (!swapRecipientId.isNullOrBlank() && swapRecipientId == uid)
+            if (!isParticipant) return false
+            val counterAuthor = counterProposedBy?.takeIf { it.isNotBlank() } ?: swapRecipientId
+            counterAuthor != uid
+        }
+        else -> false
+    }
+}
+
+fun canCounterProposeSwap(
+    currentUserId: String,
+    swapSenderId: String,
+    swapRecipientId: String?,
+    status: SwapStatus,
+    counterProposedBy: String? = null
+): Boolean = canAcceptOrDeclineSwap(
+    currentUserId = currentUserId,
+    swapSenderId = swapSenderId,
+    swapRecipientId = swapRecipientId,
+    status = status,
+    counterProposedBy = counterProposedBy
+)
 
 fun canWithdrawPendingSwap(
     currentUserId: String,
@@ -927,7 +1026,7 @@ fun canWithdrawPendingSwap(
     status: SwapStatus
 ): Boolean =
     swapSenderId == currentUserId &&
-        (status == SwapStatus.PENDING || status == SwapStatus.SEEN)
+        (status == SwapStatus.PENDING || status == SwapStatus.SEEN || status == SwapStatus.COUNTER_PROPOSED)
 
 const val SWAP_REQUEST_CREDIT_COST = 1
 
@@ -991,7 +1090,9 @@ fun evaluateSwapRequestGuard(
     }
 
     if (matchingSwaps.any { entry ->
-            (entry.status == SwapStatus.PENDING || entry.status == SwapStatus.SEEN) &&
+            (entry.status == SwapStatus.PENDING ||
+                entry.status == SwapStatus.SEEN ||
+                entry.status == SwapStatus.COUNTER_PROPOSED) &&
                 (entry.isSentByMe || entry.senderId?.trim()?.equals(uid, ignoreCase = true) == true)
         }
     ) {
@@ -999,7 +1100,9 @@ fun evaluateSwapRequestGuard(
     }
 
     if (matchingSwaps.any { entry ->
-            (entry.status == SwapStatus.PENDING || entry.status == SwapStatus.SEEN) &&
+            (entry.status == SwapStatus.PENDING ||
+                entry.status == SwapStatus.SEEN ||
+                entry.status == SwapStatus.COUNTER_PROPOSED) &&
                 !entry.isSentByMe &&
                 entry.senderId?.trim()?.equals(uid, ignoreCase = true) != true
         }

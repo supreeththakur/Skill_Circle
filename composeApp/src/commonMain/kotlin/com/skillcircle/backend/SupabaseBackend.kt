@@ -835,7 +835,8 @@ class SupabaseBackend {
                         "expires_at",
                         "counter_proposed_time",
                         "counter_proposed_start_at",
-                        "counter_message"
+                        "counter_message",
+                        "counter_proposed_by"
                     )
                 )
                 runCatching {
@@ -855,7 +856,8 @@ class SupabaseBackend {
                                 "expires_at",
                                 "counter_proposed_time",
                                 "counter_proposed_start_at",
-                                "counter_message"
+                                "counter_message",
+                                "counter_proposed_by"
                             )
                         )
                         runCatching {
@@ -879,6 +881,7 @@ class SupabaseBackend {
                                         "counter_proposed_time",
                                         "counter_proposed_start_at",
                                         "counter_message",
+                                        "counter_proposed_by",
                                         "created_at",
                                         "updated_at"
                                     )

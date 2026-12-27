@@ -47,17 +47,31 @@ import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.MAX_COMMUNITY_NAME_LENGTH
+import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.WorkshopJoinGuard
+import com.skillcircle.model.canAcceptOrDeclineSwap
+import com.skillcircle.model.canCounterProposeSwap
+import com.skillcircle.model.defaultFutureSwapDateTime
 import com.skillcircle.model.evaluateWorkshopJoinGuard
+import com.skillcircle.model.extractSwapMessage
+import com.skillcircle.model.formatEpochMillisAsIsoUtc
+import com.skillcircle.model.formatLocalSlotLabel
+import com.skillcircle.model.formatSwapExpiryLabel
+import com.skillcircle.model.resolveEffectiveSwapStatus
 import com.skillcircle.model.resolveSwapDisplayTime
 import com.skillcircle.model.validateCommunityName
+import com.skillcircle.model.validateFutureDateTime
 import com.skillcircle.platform.PlatformBackHandler
+import com.skillcircle.platform.currentEpochMillis
+import com.skillcircle.platform.currentLocalDate
+import com.skillcircle.platform.currentTimeMinutesOfDay
 import com.skillcircle.platform.currentTimezoneLabel
 import com.skillcircle.platform.epochMillisToLocalDateTime
+import com.skillcircle.platform.localDateTimeToEpochMillis
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.ui.components.GlassAvatar
@@ -69,6 +83,7 @@ import com.skillcircle.ui.components.GlassTag
 import com.skillcircle.ui.components.GlassTextField
 import com.skillcircle.ui.components.PrimaryButton
 import com.skillcircle.ui.components.SecondaryButton
+import com.skillcircle.ui.components.SkillCircleDateTimePickerDialog
 import com.skillcircle.ui.components.initialsFromName
 import com.skillcircle.ui.icons.CalendarIcon
 import com.skillcircle.ui.icons.ChatBubbleOutlineIcon
@@ -520,6 +535,9 @@ fun SwapScreen(
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableStateOf(initialTab) }
+    var counterTarget by remember { mutableStateOf<SwapEntry?>(null) }
+    val currentUserId = store.currentUserId.orEmpty()
+    val nowMs = currentEpochMillis()
 
     LaunchedEffect(initialTab) {
         selectedTab = initialTab
@@ -606,6 +624,8 @@ fun SwapScreen(
                 )
                 SwapRequestGlassCard(
                     entry = entry,
+                    currentUserId = currentUserId,
+                    nowMs = nowMs,
                     mentorName = partnerName,
                     mentorId = entry.mentorId,
                     timeSubtitle = timeText,
@@ -614,6 +634,7 @@ fun SwapScreen(
                     onOpenProfile = { store.navigate(AppRoute.MentorProfile(entry.mentorId, fallbackLearn)) },
                     onAccept = { store.acceptReceivedSwap(entry.id) },
                     onDecline = { store.declineReceivedSwap(entry.id) },
+                    onCounterPropose = { counterTarget = entry },
                     onUnswap = { store.unswap(entry.id) },
                     onMessage = {
                         when {
@@ -625,6 +646,24 @@ fun SwapScreen(
                 )
             }
         }
+    }
+
+    counterTarget?.let { target ->
+        val partnerName = target.partnerDisplayName(store.getMentor(target.mentorId)?.name)
+        CounterProposeSwapDialog(
+            partnerName = partnerName,
+            preferredFreeDays = store.freeDays.toList(),
+            onConfirm = { newTimeLabel, message, startAtIso ->
+                store.counterProposeSwap(
+                    swapId = target.id,
+                    newTimeLabel = newTimeLabel,
+                    message = message,
+                    counterStartAtIso = startAtIso
+                )
+                counterTarget = null
+            },
+            onDismiss = { counterTarget = null }
+        )
     }
 }
 
@@ -664,8 +703,10 @@ private fun parseSwapDetails(
         val rawLearn = mainPart.substringAfter("↔").trim().ifBlank { fallbackLearn }
         val youTeach = if (entry.isSentByMe) rawTeach else rawLearn
         val youLearn = if (entry.isSentByMe) rawLearn else rawTeach
-        val time = cleanNote.substringAfter("•", "Proposed time pending").trim()
+        val time = cleanNote.substringAfter("•", "Proposed time pending").trim().ifBlank { "Proposed time pending" }
         Triple(youTeach, youLearn, time)
+    } else if (cleanNote.contains("•")) {
+        Triple(fallbackTeach, fallbackLearn, cleanNote.ifBlank { "Proposed time pending" })
     } else {
         Triple(fallbackTeach, fallbackLearn, "Proposed time pending")
     }
@@ -674,6 +715,8 @@ private fun parseSwapDetails(
 @Composable
 private fun SwapRequestGlassCard(
     entry: SwapEntry,
+    currentUserId: String,
+    nowMs: Long,
     mentorName: String,
     mentorId: String,
     timeSubtitle: String,
@@ -682,23 +725,61 @@ private fun SwapRequestGlassCard(
     onOpenProfile: () -> Unit,
     onAccept: () -> Unit,
     onDecline: () -> Unit,
+    onCounterPropose: () -> Unit,
     onUnswap: () -> Unit,
     onMessage: () -> Unit
 ) {
+    val effectiveStatus = resolveEffectiveSwapStatus(entry.status, entry.expiresAt, nowMs)
+    val effectiveSenderId = entry.senderId ?: if (entry.isSentByMe) currentUserId else entry.mentorId
+    val canRespond = currentUserId.isNotBlank() && canAcceptOrDeclineSwap(
+        currentUserId = currentUserId,
+        swapSenderId = effectiveSenderId,
+        swapRecipientId = entry.recipientId,
+        status = effectiveStatus,
+        counterProposedBy = entry.counterProposedBy
+    )
+    val canCounter = currentUserId.isNotBlank() && canCounterProposeSwap(
+        currentUserId = currentUserId,
+        swapSenderId = effectiveSenderId,
+        swapRecipientId = entry.recipientId,
+        status = effectiveStatus,
+        counterProposedBy = entry.counterProposedBy
+    )
+    val expiryLabel = formatSwapExpiryLabel(effectiveStatus, entry.expiresAt, nowMs)
+    val proposalMessage = extractSwapMessage(entry)
+    val viewerTimezone = currentTimezoneLabel()
+    val originalTimeLabel = resolveSwapDisplayTime(
+        proposedStartAt = entry.proposedStartAt,
+        fallbackProposedTime = entry.proposedTime,
+        timezoneLabel = viewerTimezone,
+        toLocalDateTime = ::epochMillisToLocalDateTime
+    )
+    val counterTimeLabel = resolveSwapDisplayTime(
+        proposedStartAt = entry.counterProposedStartAt,
+        fallbackProposedTime = entry.counterProposedTime.orEmpty(),
+        timezoneLabel = viewerTimezone,
+        toLocalDateTime = ::epochMillisToLocalDateTime
+    )
+    val counterSentByMe = currentUserId.isNotBlank() && entry.counterProposedBy == currentUserId
+
     val (statusLabel, badgeBg, badgeFg) = when {
-        !entry.isSentByMe && entry.status == SwapStatus.PENDING ->
+        !entry.isSentByMe && effectiveStatus == SwapStatus.PENDING ->
             Triple("New", SkillCircleColors.Accent, Color.White)
-        entry.status == SwapStatus.ACCEPTED ->
+        effectiveStatus == SwapStatus.ACCEPTED ->
             Triple("Accepted", SkillCircleColors.Success, Color.White)
-        entry.status == SwapStatus.DECLINED ->
+        effectiveStatus == SwapStatus.DECLINED ->
             Triple("Declined", Color.White.copy(alpha = 0.72f), SkillCircleColors.Secondary)
-        entry.status == SwapStatus.COUNTER_PROPOSED ->
-            Triple("Counter proposed", SkillCircleColors.Ink, Color.White)
-        entry.status == SwapStatus.EXPIRED ->
+        effectiveStatus == SwapStatus.COUNTER_PROPOSED ->
+            Triple(
+                if (canRespond) "Counter received" else "Counter proposed",
+                SkillCircleColors.Ink,
+                Color.White
+            )
+        effectiveStatus == SwapStatus.EXPIRED ->
             Triple("Expired", Color.White.copy(alpha = 0.72f), SkillCircleColors.Secondary)
         else ->
             Triple(
-                if (entry.status == SwapStatus.SEEN) "Seen" else "Pending",
+                if (effectiveStatus == SwapStatus.SEEN) "Seen" else "Pending",
                 Color.White.copy(alpha = 0.78f),
                 SkillCircleColors.Secondary
             )
@@ -737,6 +818,17 @@ private fun SwapRequestGlassCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!expiryLabel.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = expiryLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Faint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 Box(
@@ -744,7 +836,11 @@ private fun SwapRequestGlassCard(
                         .clip(CircleShape)
                         .background(badgeBg)
                         .border(
-                            width = if (badgeBg == SkillCircleColors.Accent || badgeBg == SkillCircleColors.Success) 0.dp else 0.8.dp,
+                            width = if (
+                                badgeBg == SkillCircleColors.Accent ||
+                                badgeBg == SkillCircleColors.Success ||
+                                badgeBg == SkillCircleColors.Ink
+                            ) 0.dp else 0.8.dp,
                             color = Color.White,
                             shape = CircleShape
                         )
@@ -777,69 +873,310 @@ private fun SwapRequestGlassCard(
                 )
             }
 
+            if (effectiveStatus == SwapStatus.COUNTER_PROPOSED && counterTimeLabel.isNotBlank()) {
+                val counterShape = RoundedCornerShape(14.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(counterShape)
+                        .background(Color.White.copy(alpha = 0.78f), counterShape)
+                        .border(0.8.dp, SkillCircleColors.Ink.copy(alpha = 0.14f), counterShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = if (counterSentByMe) {
+                            "Your counter-proposal"
+                        } else {
+                            "$mentorName proposed a new time"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkillCircleColors.Secondary
+                    )
+                    Text(
+                        text = counterTimeLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                    if (originalTimeLabel.isNotBlank() && originalTimeLabel != counterTimeLabel) {
+                        Text(
+                            text = "Original: $originalTimeLabel",
+                            fontSize = 12.sp,
+                            color = SkillCircleColors.Faint
+                        )
+                    }
+                    if (entry.counterMessage.isNotBlank()) {
+                        Text(
+                            text = entry.counterMessage.trim(),
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                }
+            }
+
+            if (proposalMessage.isNotBlank()) {
+                Text(
+                    text = proposalMessage,
+                    fontSize = 13.sp,
+                    color = SkillCircleColors.Secondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             // Bottom action buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (!entry.isSentByMe && (entry.status == SwapStatus.PENDING || entry.status == SwapStatus.SEEN)) {
-                    SecondaryButton(
-                        text = "Decline",
-                        height = 44.dp,
-                        fontSize = 14,
-                        onClick = onDecline,
-                        modifier = Modifier.weight(0.85f)
-                    )
-                    PrimaryButton(
-                        text = "Accept",
-                        height = 44.dp,
-                        fontSize = 14,
-                        leading = { CheckIcon(tint = Color.White, size = 17.dp) },
-                        onClick = onAccept,
-                        modifier = Modifier.weight(1.3f)
-                    )
-                } else if (entry.status == SwapStatus.ACCEPTED) {
-                    SecondaryButton(
-                        text = "View profile",
-                        height = 44.dp,
-                        fontSize = 14,
-                        onClick = onOpenProfile,
-                        modifier = Modifier.weight(0.95f)
-                    )
-                    PrimaryButton(
-                        text = "Message",
-                        height = 44.dp,
-                        fontSize = 14,
-                        leading = { ChatBubbleOutlineIcon(tint = Color.White, size = 16.dp) },
-                        onClick = onMessage,
-                        modifier = Modifier.weight(1.25f)
-                    )
-                } else if (entry.isSentByMe && (entry.status == SwapStatus.PENDING || entry.status == SwapStatus.SEEN)) {
-                    SecondaryButton(
-                        text = "Withdraw",
-                        height = 44.dp,
-                        fontSize = 14,
-                        onClick = onUnswap,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PrimaryButton(
-                        text = "View profile",
-                        height = 44.dp,
-                        fontSize = 14,
-                        onClick = onOpenProfile,
-                        modifier = Modifier.weight(1.2f)
-                    )
-                } else {
-                    PrimaryButton(
-                        text = "View profile",
-                        height = 44.dp,
-                        fontSize = 14,
-                        onClick = onOpenProfile,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+            if (canRespond) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SecondaryButton(
+                            text = "Decline",
+                            height = 44.dp,
+                            fontSize = 14,
+                            onClick = onDecline,
+                            modifier = Modifier.weight(0.85f)
+                        )
+                        PrimaryButton(
+                            text = "Accept",
+                            height = 44.dp,
+                            fontSize = 14,
+                            leading = { CheckIcon(tint = Color.White, size = 17.dp) },
+                            onClick = onAccept,
+                            modifier = Modifier.weight(1.3f)
+                        )
+                    }
+                    if (canCounter) {
+                        SecondaryButton(
+                            text = "Counter propose time",
+                            height = 42.dp,
+                            fontSize = 13,
+                            leading = { CalendarIcon(tint = SkillCircleColors.Ink, size = 15.dp) },
+                            onClick = onCounterPropose,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (effectiveStatus == SwapStatus.ACCEPTED) {
+                        SecondaryButton(
+                            text = "View profile",
+                            height = 44.dp,
+                            fontSize = 14,
+                            onClick = onOpenProfile,
+                            modifier = Modifier.weight(0.95f)
+                        )
+                        PrimaryButton(
+                            text = "Message",
+                            height = 44.dp,
+                            fontSize = 14,
+                            leading = { ChatBubbleOutlineIcon(tint = Color.White, size = 16.dp) },
+                            onClick = onMessage,
+                            modifier = Modifier.weight(1.25f)
+                        )
+                    } else if (
+                        entry.isSentByMe &&
+                        (effectiveStatus == SwapStatus.PENDING ||
+                            effectiveStatus == SwapStatus.SEEN ||
+                            effectiveStatus == SwapStatus.COUNTER_PROPOSED)
+                    ) {
+                        SecondaryButton(
+                            text = "Withdraw",
+                            height = 44.dp,
+                            fontSize = 14,
+                            onClick = onUnswap,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PrimaryButton(
+                            text = "View profile",
+                            height = 44.dp,
+                            fontSize = 14,
+                            onClick = onOpenProfile,
+                            modifier = Modifier.weight(1.2f)
+                        )
+                    } else {
+                        PrimaryButton(
+                            text = "View profile",
+                            height = 44.dp,
+                            fontSize = 14,
+                            onClick = onOpenProfile,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CounterProposeSwapDialog(
+    partnerName: String,
+    preferredFreeDays: List<Int>,
+    onConfirm: (newTimeLabel: String, message: String, startAtIso: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val today = remember { currentLocalDate() }
+    val timezoneLabel = remember { currentTimezoneLabel() }
+    val defaultSlot = remember(today, preferredFreeDays) {
+        defaultFutureSwapDateTime(today, preferredFreeDays)
+    }
+    var selectedDate by remember { mutableStateOf(defaultSlot.first) }
+    var selectedHour24 by remember { mutableStateOf(defaultSlot.second) }
+    var selectedMinute by remember { mutableStateOf(defaultSlot.third) }
+    var counterMessage by remember { mutableStateOf("") }
+    var showDateTimePicker by remember { mutableStateOf(false) }
+
+    val timeLabel = formatLocalSlotLabel(selectedDate, selectedHour24, selectedMinute, timezoneLabel)
+    val timeValidationError = validateFutureDateTime(
+        date = selectedDate,
+        hour24 = selectedHour24,
+        minute = selectedMinute,
+        today = currentLocalDate(),
+        nowMinutesOfDay = currentTimeMinutesOfDay()
+    )
+
+    PlatformBackHandler(enabled = true) { onDismiss() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Counter propose time",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = SkillCircleColors.Ink
+                )
+                Text(
+                    text = "Suggest another time to $partnerName",
+                    fontSize = 13.sp,
+                    color = SkillCircleColors.Secondary
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                GlassCard(
+                    cornerRadius = 16.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    onClick = { showDateTimePicker = true }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CalendarIcon(tint = SkillCircleColors.Ink, size = 18.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Proposed time",
+                                fontSize = 11.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                            Text(
+                                text = timeLabel,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Ink
+                            )
+                        }
+                        Text(
+                            text = "Change",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Accent
+                        )
+                    }
+                }
+                if (timeValidationError != null) {
+                    Text(
+                        text = timeValidationError,
+                        fontSize = 12.sp,
+                        color = SkillCircleColors.Accent
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Message (optional)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Secondary
+                        )
+                        Text(
+                            text = "${counterMessage.length}/$MAX_SWAP_NOTE_LENGTH",
+                            fontSize = 11.sp,
+                            color = SkillCircleColors.Faint
+                        )
+                    }
+                    GlassTextField(
+                        value = counterMessage,
+                        onValueChange = { if (it.length <= MAX_SWAP_NOTE_LENGTH) counterMessage = it },
+                        placeholder = "Share why this time works better...",
+                        singleLine = false,
+                        height = 88.dp,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = "Send counter",
+                height = 42.dp,
+                fontSize = 14,
+                enabled = timeValidationError == null,
+                onClick = {
+                    val freshNowMs = currentEpochMillis()
+                    val freshEpochMs = localDateTimeToEpochMillis(selectedDate, selectedHour24, selectedMinute)
+                    if (freshEpochMs <= freshNowMs) {
+                        showDateTimePicker = true
+                        return@PrimaryButton
+                    }
+                    onConfirm(
+                        formatLocalSlotLabel(selectedDate, selectedHour24, selectedMinute, timezoneLabel),
+                        counterMessage.trim(),
+                        formatEpochMillisAsIsoUtc(freshEpochMs)
+                    )
+                }
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SkillCircleColors.Secondary)
+            }
+        }
+    )
+
+    if (showDateTimePicker) {
+        SkillCircleDateTimePickerDialog(
+            initialDate = selectedDate,
+            initialHour24 = selectedHour24,
+            initialMinute = selectedMinute,
+            title = "Counter-proposed time",
+            timezoneLabel = timezoneLabel,
+            onConfirm = { date, hour24, minute ->
+                selectedDate = date
+                selectedHour24 = hour24
+                selectedMinute = minute
+                showDateTimePicker = false
+            },
+            onDismiss = { showDateTimePicker = false }
+        )
     }
 }
 

@@ -40,6 +40,7 @@ import com.skillcircle.model.BookedSlot
 import com.skillcircle.model.BottomTab
 import com.skillcircle.model.DEFAULT_AVAILABILITY_END_HOUR
 import com.skillcircle.model.DEFAULT_AVAILABILITY_START_HOUR
+import com.skillcircle.model.DEFAULT_SWAP_EXPIRY_MILLIS
 import com.skillcircle.model.DOUBLE_BOOKING_ERROR_MESSAGE
 import com.skillcircle.model.buildAvailabilitySlots
 import com.skillcircle.model.findBookedSwapConflict
@@ -156,8 +157,11 @@ import com.skillcircle.model.workshopJoinGuardMessage
 import com.skillcircle.platform.currentTimeMinutesOfDay
 import com.skillcircle.platform.openExternalUrl
 import com.skillcircle.model.canAcceptOrDeclineSwap
+import com.skillcircle.model.canCounterProposeSwap
 import com.skillcircle.model.canSendChatMessage
 import com.skillcircle.model.canWithdrawPendingSwap
+import com.skillcircle.model.isSwapExpired
+import com.skillcircle.model.resolveEffectiveSwapStatus
 import com.skillcircle.model.canonicalDirectThreadId
 import com.skillcircle.model.classCompletionIdempotencyKey
 import com.skillcircle.model.deduplicateCatalogItems
@@ -526,7 +530,22 @@ class SkillCircleStore {
         get() = threads.count { it.hasUnread }
 
     val pendingReceivedSwapsCount: Int
-        get() = swaps.count { !it.isSentByMe && (it.status == SwapStatus.PENDING || it.status == SwapStatus.SEEN) }
+        get() {
+            val uid = currentUserId
+            return swaps.count { entry ->
+                when (entry.status) {
+                    SwapStatus.PENDING, SwapStatus.SEEN -> !entry.isSentByMe
+                    SwapStatus.COUNTER_PROPOSED -> uid != null && canAcceptOrDeclineSwap(
+                        currentUserId = uid,
+                        swapSenderId = entry.senderId ?: if (entry.isSentByMe) uid else entry.mentorId,
+                        swapRecipientId = entry.recipientId,
+                        status = entry.status,
+                        counterProposedBy = entry.counterProposedBy
+                    )
+                    else -> false
+                }
+            }
+        }
 
     val hasScheduledClassDot: Boolean
         get() = scheduledClasses.isNotEmpty()
@@ -792,6 +811,7 @@ class SkillCircleStore {
     }
 
     fun onSwapTabViewed(tab: SwapTab) {
+        currentUserId?.let { expireLocalSwapsAndSync(it) }
         cancelSystemNotificationForSwaps()
         val matchedIds = notifications
             .filter { (it.kind == "swap" || it.kind == "accept") && (it.swapTab == null || it.swapTab == tab) && it.unread }
@@ -826,6 +846,7 @@ class SkillCircleStore {
                     return@launch
                 }
                 refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
+                expireLocalSwapsAndSync(uid)
                 refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
                 refreshScheduledClasses(uid)
                 startRealtimeSync(uid)
@@ -1289,6 +1310,32 @@ class SkillCircleStore {
         }
     }
 
+    private fun expireLocalSwapsAndSync(uid: String) {
+        val nowMs = currentEpochMillis()
+        var changedLocally = false
+        for (i in swaps.indices) {
+            val entry = swaps[i]
+            val effectiveStatus = resolveEffectiveSwapStatus(entry.status, entry.expiresAt, nowMs)
+            if (effectiveStatus != entry.status) {
+                swaps[i] = entry.copy(status = effectiveStatus)
+                knownSwapStatuses[entry.id] = effectiveStatus
+                changedLocally = true
+            }
+        }
+        if (changedLocally) {
+            if (pendingReceivedSwapsCount == 0) {
+                cancelSystemNotificationForSwaps()
+            }
+            syncBadgeCount()
+        }
+        backendScope.launch {
+            val expiredCount = supabase.expireStaleSwapRequests()
+            if (expiredCount > 0 && currentUserId == uid) {
+                refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
+            }
+        }
+    }
+
     private fun refreshSwaps(uid: String, notifyChanges: Boolean) {
         backendScope.launch {
             runCatching { supabase.fetchSwapRequests(uid) }
@@ -1304,7 +1351,8 @@ class SkillCircleStore {
         val senderId = row.effectiveSenderId
         val isSentByMe = resolveSwapIsSentByMe(uid, senderId, row.recipientId, row.isSentByMe)
         val partnerId = resolveSwapPartnerId(uid, senderId, row.recipientId, row.mentorId)
-        val status = runCatching { SwapStatus.valueOf(row.status) }.getOrDefault(SwapStatus.PENDING)
+        val rawStatus = runCatching { SwapStatus.valueOf(row.status) }.getOrDefault(SwapStatus.PENDING)
+        val status = resolveEffectiveSwapStatus(rawStatus, row.expiresAt, currentEpochMillis())
         val resolvedNote = row.note.ifBlank {
             formatSwapNote(row.teachSkill, row.learnSkill, row.proposedTime, row.mode, row.message)
         }
@@ -1328,6 +1376,7 @@ class SkillCircleStore {
             counterProposedTime = row.counterProposedTime,
             counterProposedStartAt = row.counterProposedStartAt,
             counterMessage = row.counterMessage,
+            counterProposedBy = row.counterProposedBy,
             createdAt = row.createdAt,
             updatedAt = row.updatedAt
         )
@@ -1471,18 +1520,28 @@ class SkillCircleStore {
             recipientName = row.recipientName,
             resolvedMentorName = getMentor(entry.mentorId)?.name
         )
-        val accepted = entry.status == SwapStatus.ACCEPTED
-        val title = if (accepted) "$partnerName accepted your swap" else "$partnerName declined your swap"
-        val body = parseSwapSummary(entry.note)
-        val viewingSent = isAppInForeground() && currentRoute == AppRoute.Swap(SwapTab.SEND)
+        val title = when (entry.status) {
+            SwapStatus.ACCEPTED -> "$partnerName accepted your swap"
+            SwapStatus.DECLINED -> "$partnerName declined your swap"
+            SwapStatus.COUNTER_PROPOSED -> "$partnerName proposed a new time"
+            SwapStatus.EXPIRED -> "Swap request expired"
+            else -> "$partnerName updated your swap"
+        }
+        val body = if (entry.status == SwapStatus.COUNTER_PROPOSED && !entry.counterProposedTime.isNullOrBlank()) {
+            entry.counterProposedTime
+        } else {
+            parseSwapSummary(entry.note)
+        }
+        val targetTab = if (entry.isSentByMe) SwapTab.SEND else SwapTab.RECEIVED
+        val viewingTarget = isAppInForeground() && currentRoute == AppRoute.Swap(targetTab)
         refreshNotifications(uid)
-        if (notificationsEnabled && !viewingSent) {
+        if (notificationsEnabled && !viewingTarget) {
             showSystemNotification(
                 id = "${entry.id}_${entry.status.name}",
                 title = title,
                 body = body,
                 threadId = null,
-                swapTab = SwapTab.SEND.name
+                swapTab = targetTab.name
             )
         }
     }
@@ -3306,6 +3365,7 @@ class SkillCircleStore {
                 ?: userProfile.skillOwned.trim()
             val learnSkill = m?.role.orEmpty()
             val mode = preferredSwapMode
+            val expiresAtIso = formatEpochMillisAsIsoUtc(currentEpochMillis() + DEFAULT_SWAP_EXPIRY_MILLIS)
             val noteText = formatSwapNote(teachSkill, learnSkill, "", mode, "")
             val newEntry = SwapEntry(
                 id = nextRemoteId("swap", uid),
@@ -3321,7 +3381,8 @@ class SkillCircleStore {
                 learnSkill = learnSkill,
                 proposedTime = "",
                 mode = mode,
-                message = ""
+                message = "",
+                expiresAt = expiresAtIso
             )
             knownSwapIds.add(newEntry.id)
             knownSwapStatuses[newEntry.id] = newEntry.status
@@ -3344,6 +3405,7 @@ class SkillCircleStore {
                             proposedTime = "",
                             mode = mode,
                             message = "",
+                            expiresAt = expiresAtIso,
                             isSentByMe = true,
                             status = newEntry.status.name,
                             note = newEntry.note
@@ -3467,9 +3529,14 @@ class SkillCircleStore {
         val idx = swaps.indexOfFirst { it.id == swapId }
         if (idx >= 0) {
             val entry = swaps[idx]
-            val effectiveSenderId = entry.senderId ?: entry.mentorId
-            if (!canAcceptOrDeclineSwap(uid, effectiveSenderId, entry.recipientId, entry.status)) {
-                showToast("Only the recipient can accept a pending swap request")
+            if (isSwapExpired(entry.status, entry.expiresAt, currentEpochMillis())) {
+                expireLocalSwapsAndSync(uid)
+                showToast("This swap request has expired.")
+                return
+            }
+            val effectiveSenderId = entry.senderId ?: if (entry.isSentByMe) uid else entry.mentorId
+            if (!canAcceptOrDeclineSwap(uid, effectiveSenderId, entry.recipientId, entry.status, entry.counterProposedBy)) {
+                showToast("Only the other participant can accept this swap request")
                 return
             }
             if (!inFlightSwapMutationIds.add(swapId)) return
@@ -3525,9 +3592,14 @@ class SkillCircleStore {
         val idx = swaps.indexOfFirst { it.id == swapId }
         if (idx < 0) return
         val entry = swaps[idx]
-        val effectiveSenderId = entry.senderId ?: entry.mentorId
-        if (!canAcceptOrDeclineSwap(uid, effectiveSenderId, entry.recipientId, entry.status)) {
-            showToast("Only the recipient can decline a pending swap request")
+        if (isSwapExpired(entry.status, entry.expiresAt, currentEpochMillis())) {
+            expireLocalSwapsAndSync(uid)
+            showToast("This swap request has expired.")
+            return
+        }
+        val effectiveSenderId = entry.senderId ?: if (entry.isSentByMe) uid else entry.mentorId
+        if (!canAcceptOrDeclineSwap(uid, effectiveSenderId, entry.recipientId, entry.status, entry.counterProposedBy)) {
+            showToast("Only the other participant can decline this swap request")
             return
         }
         if (!inFlightSwapMutationIds.add(swapId)) return
@@ -4681,6 +4753,7 @@ class SkillCircleStore {
         inFlightSwapTargetIds.add(targetKey)
         val myDisplayName = userProfile.fullName
         val recipientDisplayName = mentor.name
+        val expiresAtIso = formatEpochMillisAsIsoUtc(currentEpochMillis() + DEFAULT_SWAP_EXPIRY_MILLIS)
         val noteText = formatSwapNote(cleanTeach, cleanLearn, cleanTime, cleanMode, cleanMessage)
         val newEntry = SwapEntry(
             id = nextRemoteId("swap", uid),
@@ -4697,7 +4770,8 @@ class SkillCircleStore {
             proposedTime = cleanTime,
             mode = cleanMode,
             message = cleanMessage,
-            proposedStartAt = normalizedStartAt
+            proposedStartAt = normalizedStartAt,
+            expiresAt = expiresAtIso
         )
         knownSwapIds.add(newEntry.id)
         knownSwapStatuses[newEntry.id] = newEntry.status
@@ -4720,6 +4794,7 @@ class SkillCircleStore {
                         mode = cleanMode,
                         message = cleanMessage,
                         proposedStartAt = normalizedStartAt,
+                        expiresAt = expiresAtIso,
                         isSentByMe = true,
                         status = newEntry.status.name,
                         note = newEntry.note
@@ -5140,9 +5215,7 @@ class SkillCircleStore {
                 skillTaxonomy.addAll(taxonomy)
             }
         }
-        backendScope.launch {
-            supabase.expireStaleSwapRequests()
-        }
+        expireLocalSwapsAndSync(uid)
         if (isAdmin) {
             backendScope.launch {
                 val reports = supabase.fetchAdminReports()
@@ -5447,13 +5520,34 @@ class SkillCircleStore {
         counterStartAtIso: String? = null
     ) {
         val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to counter-propose.")
+            return
+        }
+        val existingIdx = swaps.indexOfFirst { it.id == swapId }
+        if (existingIdx < 0) {
+            showToast("Swap request not found.")
+            return
+        }
+        val existing = swaps[existingIdx]
+        val nowMs = currentEpochMillis()
+        if (isSwapExpired(existing.status, existing.expiresAt, nowMs)) {
+            expireLocalSwapsAndSync(uid)
+            showToast("This swap request has expired.")
+            return
+        }
+        val effectiveSenderId = existing.senderId ?: if (existing.isSentByMe) uid else existing.mentorId
+        if (!canCounterProposeSwap(uid, effectiveSenderId, existing.recipientId, existing.status, existing.counterProposedBy)) {
+            showToast("Only the other participant can counter-propose a new time.")
+            return
+        }
         val cleanTime = newTimeLabel.trim()
         if (cleanTime.isEmpty() && counterStartAtIso.isNullOrBlank()) {
             showToast("Please choose a future proposed time.")
             return
         }
         val normalizedStartAt = if (!counterStartAtIso.isNullOrBlank()) {
-            validateFutureInstantTimestamp(counterStartAtIso, currentEpochMillis())?.let {
+            validateFutureInstantTimestamp(counterStartAtIso, nowMs)?.let {
                 showToast(it)
                 return
             }
@@ -5461,36 +5555,52 @@ class SkillCircleStore {
         } else {
             null
         }
-        validateTextLength(message, "Message", MAX_SWAP_NOTE_LENGTH, required = false)?.let {
+        val cleanMessage = message.trim()
+        validateTextLength(cleanMessage, "Message", MAX_SWAP_NOTE_LENGTH, required = false)?.let {
             showToast(it)
             return
         }
+        if (!inFlightSwapMutationIds.add(swapId)) return
+        val newExpiresAt = formatEpochMillisAsIsoUtc(nowMs + DEFAULT_SWAP_EXPIRY_MILLIS)
         backendScope.launch {
-            supabase.counterProposeSwap(
-                swapId = swapId,
-                counterTime = cleanTime,
-                counterStartAtIso = normalizedStartAt,
-                counterMessage = message
-            )
-                .onSuccess {
-                    val idx = swaps.indexOfFirst { it.id == swapId }
-                    if (idx >= 0) {
-                        swaps[idx] = swaps[idx].copy(
-                            status = SwapStatus.COUNTER_PROPOSED,
-                            counterProposedTime = cleanTime,
-                            counterProposedStartAt = normalizedStartAt,
-                            counterMessage = message.trim()
-                        )
+            try {
+                supabase.counterProposeSwap(
+                    swapId = swapId,
+                    counterTime = cleanTime,
+                    counterStartAtIso = normalizedStartAt,
+                    counterMessage = cleanMessage
+                )
+                    .onSuccess {
+                        if (currentUserId != uid) return@onSuccess
+                        val idx = swaps.indexOfFirst { it.id == swapId }
+                        if (idx >= 0) {
+                            swaps[idx] = swaps[idx].copy(
+                                status = SwapStatus.COUNTER_PROPOSED,
+                                counterProposedTime = cleanTime,
+                                counterProposedStartAt = normalizedStartAt,
+                                counterMessage = cleanMessage,
+                                counterProposedBy = uid,
+                                expiresAt = newExpiresAt
+                            )
+                        }
+                        knownSwapStatuses[swapId] = SwapStatus.COUNTER_PROPOSED
+                        if (pendingReceivedSwapsCount == 0) {
+                            cancelSystemNotificationForSwaps()
+                        }
+                        syncBadgeCount()
+                        showToast("Counter-proposal sent!")
                     }
-                    showToast("Counter-proposal sent!")
-                }
-                .onFailure {
-                    if (isDoubleBookingError(it)) {
-                        showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
-                    } else {
-                        reportBackendError("Counter-propose", it)
+                    .onFailure {
+                        if (currentUserId != uid) return@onFailure
+                        if (isDoubleBookingError(it)) {
+                            showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
+                        } else {
+                            reportBackendError("Counter-propose", it)
+                        }
                     }
-                }
+            } finally {
+                inFlightSwapMutationIds.remove(swapId)
+            }
         }
     }
 
