@@ -112,7 +112,8 @@ import org.jetbrains.compose.resources.painterResource
 private fun levelForMentor(mentor: Mentor): String = when {
     mentor.experienceYears >= 8 -> "Advanced"
     mentor.experienceYears >= 4 -> "Intermediate"
-    else -> "Beginner friendly"
+    mentor.experienceYears > 0 -> "Beginner friendly"
+    else -> mentor.teachSkillLevels.values.firstOrNull().orEmpty()
 }
 
 @Composable
@@ -468,7 +469,7 @@ fun HomeScreen(
                     )
                 }
 
-                if (store.mentors.isEmpty() && store.backendStatus == BackendStatus.ERROR) {
+                if (store.mentors.isEmpty() && store.directoryUsers.isEmpty() && store.backendStatus == BackendStatus.ERROR) {
                     GlassCard(
                         cornerRadius = 22.dp,
                         contentPadding = PaddingValues(18.dp),
@@ -493,19 +494,20 @@ fun HomeScreen(
                     }
                 } else {
                     val rankedMentors = remember(
+                        store.directoryUsers.toList(),
                         store.mentors.toList(),
                         store.blockedUserIds.toList(),
+                        store.currentUserId,
                         store.userProfile.skillOwned,
                         store.userProfile.achievements,
+                        store.userProfile.experienceYears,
                         store.selectedLanguage,
                         store.preferredSwapMode,
                         store.freeDays.toList()
                     ) {
-                        store.mentors
-                            .filterNot { store.isUserBlocked(it.id) }
-                            .map { it to store.computeMatchFor(it) }
-                            .sortedByDescending { it.second.score }
-                            .take(6)
+                        store.rankedMatchCandidates(
+                            store.directoryUsers.toList() + store.mentors.toList()
+                        ).take(6)
                     }
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -656,8 +658,14 @@ private fun BestMatchGlassCard(
                         starSize = 14.dp
                     )
                     Spacer(Modifier.width(6.dp))
+                    val mentorLevel = levelForMentor(mentor)
+                    val metaLabel = if (mentorLevel.isNotEmpty()) {
+                        "${mentor.rating} · $mentorLevel"
+                    } else {
+                        "${mentor.rating}"
+                    }
                     Text(
-                        text = "${mentor.rating} · ${levelForMentor(mentor)}",
+                        text = metaLabel,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = SkillCircleColors.Secondary,
@@ -665,8 +673,9 @@ private fun BestMatchGlassCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 } else {
+                    val mentorLevel = levelForMentor(mentor)
                     Text(
-                        text = "No reviews yet · ${levelForMentor(mentor)}",
+                        text = if (mentorLevel.isNotEmpty()) "No reviews yet · $mentorLevel" else "No reviews yet",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = SkillCircleColors.Secondary,
@@ -772,7 +781,11 @@ fun SearchExploreScreen(
         store.currentUserId,
         store.userProfile.username,
         store.userProfile.skillOwned,
-        store.userProfile.achievements
+        store.userProfile.achievements,
+        store.userProfile.experienceYears,
+        store.selectedLanguage,
+        store.preferredSwapMode,
+        store.freeDays.toList()
     ) {
         val qRaw = query.trim()
         val qClean = qRaw.removePrefix("@")
@@ -809,16 +822,36 @@ fun SearchExploreScreen(
             val modeOk = store.exploreFilter.mode == "All" ||
                 m.preferredMode.equals("Both", ignoreCase = true) ||
                 m.preferredMode.equals(store.exploreFilter.mode, ignoreCase = true)
+            val levelOk = store.exploreFilter.level == "All" ||
+                m.teachSkillLevels.values.any { it.equals(store.exploreFilter.level, ignoreCase = true) } ||
+                levelForMentor(m).startsWith(store.exploreFilter.level, ignoreCase = true)
+            val languageOk = store.exploreFilter.language == "All" ||
+                m.language.equals(store.exploreFilter.language, ignoreCase = true)
+            val availabilityOk = store.exploreFilter.availabilityDay == null ||
+                store.exploreFilter.availabilityDay in m.freeDays
             val filterOk = explicitHandleSearch ||
                 (m.experienceYears >= store.minExperienceFilter &&
                     m.rating >= store.minRatingFilter &&
-                    modeOk)
+                    modeOk &&
+                    levelOk &&
+                    languageOk &&
+                    availabilityOk)
             catOk && queryOk && filterOk
         }
         when (store.exploreFilter.sortBy) {
-            ExploreSortOption.BEST_MATCH -> filtered.sortedByDescending { store.computeMatchFor(it).score }
-            ExploreSortOption.HIGHEST_RATED -> filtered.sortedByDescending { it.rating }
-            ExploreSortOption.MOST_EXPERIENCED -> filtered.sortedByDescending { it.experienceYears }
+            ExploreSortOption.BEST_MATCH -> filtered.sortedWith(
+                compareByDescending<Mentor> { store.computeMatchFor(it).score }
+                    .thenByDescending { it.rating }
+                    .thenBy { it.name.lowercase() }
+            )
+            ExploreSortOption.HIGHEST_RATED -> filtered.sortedWith(
+                compareByDescending<Mentor> { it.rating }
+                    .thenByDescending { store.computeMatchFor(it).score }
+            )
+            ExploreSortOption.MOST_EXPERIENCED -> filtered.sortedWith(
+                compareByDescending<Mentor> { it.experienceYears }
+                    .thenByDescending { store.computeMatchFor(it).score }
+            )
         }
     }
 
@@ -1095,18 +1128,27 @@ private fun ExplorePersonGlassCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(1.dp))
-                val subtitleRole = if (mentor.effectiveUsername.isNotBlank()) {
-                    "@${mentor.effectiveUsername} · $matchReason"
-                } else {
-                    "$matchReason · ${levelForMentor(mentor)}"
-                }
                 Text(
-                    text = subtitleRole,
+                    text = matchReason,
                     fontSize = 13.sp,
                     color = SkillCircleColors.Secondary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                val secondaryMeta = if (mentor.effectiveUsername.isNotBlank()) {
+                    "@${mentor.effectiveUsername}"
+                } else {
+                    levelForMentor(mentor)
+                }
+                if (secondaryMeta.isNotBlank()) {
+                    Text(
+                        text = secondaryMeta,
+                        fontSize = 12.sp,
+                        color = SkillCircleColors.Faint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(Modifier.height(5.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (mentor.rating > 0f) {
@@ -1370,7 +1412,9 @@ fun MentorProfileScreen(
                         color = SkillCircleColors.Secondary
                     )
                     Text(
-                        text = "$availabilityLabel · ${mentor.preferredMode}",
+                        text = listOf(availabilityLabel, mentor.preferredMode)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · "),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = SkillCircleColors.Ink

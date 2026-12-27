@@ -94,6 +94,10 @@ import com.skillcircle.model.calculateTimeCreditSummary
 import com.skillcircle.model.calculateWeeklyRolloutStatus
 import com.skillcircle.model.resolveDisplayedRating
 import com.skillcircle.model.computeReciprocalMatch
+import com.skillcircle.model.parseDeclaredTeachSkillLevels
+import com.skillcircle.model.parseTeachSkillEntries
+import com.skillcircle.model.parseWantSkillList
+import com.skillcircle.model.rankReciprocalMatches
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.hasMoreSearchPages
 import com.skillcircle.model.hasScheduleConflict
@@ -1790,7 +1794,10 @@ class SkillCircleStore {
                 else -> sanitizePublicCopy(tag)
             }
         }.distinct(),
-        username = m.username.ifBlank { m.id }
+        username = m.username.ifBlank { m.id },
+        language = "",
+        preferredMode = "",
+        freeDays = emptyList()
     )
 
     private fun mapCourseRow(c: CourseRow): Course = Course(
@@ -2711,7 +2718,10 @@ class SkillCircleStore {
                         achievements = userProfile.achievements,
                         avatarUrl = remoteAvatarUrl,
                         swapsCount = swapsCount,
-                        likesCount = likesCount
+                        likesCount = likesCount,
+                        language = selectedLanguage,
+                        preferredSwapMode = preferredSwapMode,
+                        freeDays = freeDays.toList()
                     )
                 )
             )
@@ -2725,12 +2735,10 @@ class SkillCircleStore {
             .filter { it.isNotEmpty() }
             .joinToString(" ")
             .ifBlank { if (handle.isNotBlank()) "@$handle" else "SkillCircle Member" }
-        val skills = m.skillOwned.split(",")
-            .map { it.substringBefore("(").trim() }
-            .filter { it.isNotEmpty() }
-        val wants = m.achievements.split(",")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        val skillEntries = parseTeachSkillEntries(m.skillOwned, SeedData.skillLevels)
+        val skills = skillEntries.map { it.name }
+        val skillLevels = parseDeclaredTeachSkillLevels(m.skillOwned, SeedData.skillLevels)
+        val wants = parseWantSkillList(m.achievements)
         val tags = (skills + wants).distinct().ifEmpty { listOf(m.occupation.ifBlank { "Skill Swap" }) }
         val presetKeys = listOf("avatar_robbie", "avatar_james", "avatar_neha", "avatar_elvin", "avatar_jessamine", "avatar_marcus")
         val avatarKey = presetKeys[(m.id.hashCode() and 0x7fffffff) % presetKeys.size]
@@ -2756,8 +2764,12 @@ class SkillCircleStore {
             achievements = wants,
             categoryTags = tags,
             username = handle,
+            language = m.language.trim(),
+            preferredMode = m.preferredSwapMode.trim(),
+            freeDays = m.freeDays.filter { it in 0..6 }.distinct(),
             teachSkills = skills,
-            wantSkills = wants
+            wantSkills = wants,
+            teachSkillLevels = skillLevels
         )
     }
 
@@ -4322,17 +4334,8 @@ class SkillCircleStore {
         }
     }
 
-    fun parsedTeachSkills(): List<TeachSkillEntry> {
-        val raw = userProfile.skillOwned.trim()
-        if (raw.isEmpty()) return emptyList()
-        return raw.split(",").mapNotNull { chunk ->
-            val part = chunk.trim()
-            if (part.isEmpty()) return@mapNotNull null
-            val level = SeedData.skillLevels.firstOrNull { part.contains("($it)", ignoreCase = true) } ?: "Intermediate"
-            val name = part.replace("($level)", "", ignoreCase = true).trim()
-            if (name.isNotEmpty()) TeachSkillEntry(name, level) else null
-        }
-    }
+    fun parsedTeachSkills(): List<TeachSkillEntry> =
+        parseTeachSkillEntries(userProfile.skillOwned, SeedData.skillLevels)
 
     fun addTeachSkill(name: String, level: String): Boolean {
         val cleaned = name.trim()
@@ -4366,7 +4369,7 @@ class SkillCircleStore {
     }
 
     fun parsedWantSkills(): List<String> =
-        userProfile.achievements.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        parseWantSkillList(userProfile.achievements)
 
     fun toggleWantSkill(skill: String): Boolean {
         val cleaned = skill.trim()
@@ -4965,7 +4968,18 @@ class SkillCircleStore {
             candidateWantSkills = mentor.wantSkills,
             candidateLanguage = mentor.language,
             candidateMode = mentor.preferredMode,
-            candidateFreeDays = mentor.freeDays.toSet()
+            candidateFreeDays = mentor.freeDays.toSet(),
+            myTeachSkillLevels = parseDeclaredTeachSkillLevels(userProfile.skillOwned, SeedData.skillLevels),
+            candidateTeachSkillLevels = mentor.teachSkillLevels,
+            myExperienceYears = userProfile.experienceYears,
+            candidateExperienceYears = mentor.experienceYears
+        )
+
+    fun rankedMatchCandidates(candidates: List<Mentor>): List<Pair<Mentor, ReciprocalMatchResult>> =
+        rankReciprocalMatches(
+            candidates = candidates.filterNot { isUserBlocked(it.id) },
+            currentUserId = currentUserId,
+            matchFor = ::computeMatchFor
         )
 
     fun loadReviewsFor(userId: String) {

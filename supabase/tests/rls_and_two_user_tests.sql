@@ -228,6 +228,72 @@ begin
     raise notice 'PASS: search_members enforces self-visibility privacy rule';
 end $$;
 
+-- 3c. Verify search_members returns reciprocal matching fields (language, mode, free_days)
+--     for two complementary accounts (A: Guitar->Python, B: Python->Guitar) without private email/phone (#56)
+reset role;
+update public.profiles
+set
+    username = 'alice_match_a',
+    first_name = 'Alice',
+    last_name = 'Guitar',
+    skill_owned = 'Guitar (Intermediate)',
+    achievements = 'Python',
+    language = 'English',
+    preferred_swap_mode = 'Online',
+    free_days = '{0,2}'
+where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+update public.profiles
+set
+    username = 'bob_match_b',
+    first_name = 'Bob',
+    last_name = 'Python',
+    skill_owned = 'Python (Intermediate)',
+    achievements = 'Guitar',
+    language = 'English',
+    preferred_swap_mode = 'Online',
+    free_days = '{2,4}'
+where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_rec record;
+begin
+    select * into v_rec
+    from public.search_members('bob_match_b', 10, 0)
+    where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+    if not found then
+        raise exception 'FAIL: Account A did not receive Account B from search_members';
+    end if;
+    if v_rec.skill_owned <> 'Python (Intermediate)' or v_rec.achievements <> 'Guitar' then
+        raise exception 'FAIL: Account B skills/wants mismatch (skill_owned=%, achievements=%)', v_rec.skill_owned, v_rec.achievements;
+    end if;
+    if v_rec.language <> 'English' or v_rec.preferred_swap_mode <> 'Online' or v_rec.free_days <> array[2,4] then
+        raise exception 'FAIL: Account B matching metadata mismatch (lang=%, mode=%, days=%)', v_rec.language, v_rec.preferred_swap_mode, v_rec.free_days;
+    end if;
+
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select * into v_rec
+    from public.search_members('alice_match_a', 10, 0)
+    where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+    if not found then
+        raise exception 'FAIL: Account B did not receive Account A from search_members';
+    end if;
+    if v_rec.skill_owned <> 'Guitar (Intermediate)' or v_rec.achievements <> 'Python' then
+        raise exception 'FAIL: Account A skills/wants mismatch (skill_owned=%, achievements=%)', v_rec.skill_owned, v_rec.achievements;
+    end if;
+    if v_rec.language <> 'English' or v_rec.preferred_swap_mode <> 'Online' or v_rec.free_days <> array[0,2] then
+        raise exception 'FAIL: Account A matching metadata mismatch (lang=%, mode=%, days=%)', v_rec.language, v_rec.preferred_swap_mode, v_rec.free_days;
+    end if;
+
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    raise notice 'PASS: search_members exposes real matching metadata for both complementary accounts';
+end $$;
+
 reset role;
 delete from auth.users where id in (
     'dddddddd-0000-0000-0000-000000000001',

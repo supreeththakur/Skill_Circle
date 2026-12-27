@@ -32,6 +32,8 @@ create table if not exists public.profiles (
 
 alter table public.profiles add column if not exists username text not null default '';
 alter table public.profiles add column if not exists rating double precision not null default 0;
+alter table public.profiles add column if not exists preferred_swap_mode text not null default 'Both';
+alter table public.profiles add column if not exists free_days int[] not null default '{0,2,4,5}';
 
 update public.profiles
 set
@@ -225,6 +227,7 @@ $$;
 revoke execute on function public.escape_like_pattern(text) from public, anon, authenticated;
 
 drop function if exists public.search_members(text);
+drop function if exists public.search_members(text, int, int);
 create or replace function public.search_members(
     search_query text default '',
     page_limit int default 25,
@@ -244,7 +247,10 @@ returns table (
     achievements text,
     avatar_url text,
     swaps_count int,
-    likes_count int
+    likes_count int,
+    language text,
+    preferred_swap_mode text,
+    free_days int[]
 )
 language sql
 security definer
@@ -264,7 +270,10 @@ as $$
         p.achievements,
         p.avatar_url,
         p.swaps_count,
-        p.likes_count
+        p.likes_count,
+        p.language,
+        p.preferred_swap_mode,
+        p.free_days
     from public.profiles p
     where (
         btrim(coalesce(search_query, '')) = ''

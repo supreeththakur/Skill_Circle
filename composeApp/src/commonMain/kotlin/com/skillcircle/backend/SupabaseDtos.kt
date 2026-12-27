@@ -127,7 +127,10 @@ data class MemberDirectoryRow(
     val achievements: String = "",
     @SerialName("avatar_url") val avatarUrl: String = "",
     @SerialName("swaps_count") val swapsCount: Int = 0,
-    @SerialName("likes_count") val likesCount: Int = 0
+    @SerialName("likes_count") val likesCount: Int = 0,
+    val language: String = "",
+    @SerialName("preferred_swap_mode") val preferredSwapMode: String = "",
+    @SerialName("free_days") val freeDays: List<Int> = emptyList()
 )
 
 val PUBLIC_MENTOR_COLUMNS: List<String> = listOf(

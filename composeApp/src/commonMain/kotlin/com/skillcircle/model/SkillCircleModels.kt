@@ -228,11 +228,12 @@ data class Mentor(
     val achievements: List<String>,
     val categoryTags: List<String>,
     val username: String = "",
-    val language: String = "English",
-    val preferredMode: String = "Both",
+    val language: String = "",
+    val preferredMode: String = "",
     val freeDays: List<Int> = emptyList(),
     val teachSkills: List<String> = emptyList(),
-    val wantSkills: List<String> = emptyList()
+    val wantSkills: List<String> = emptyList(),
+    val teachSkillLevels: Map<String, String> = emptyMap()
 ) {
     val effectiveUsername: String
         get() = normalizeUsername(username)

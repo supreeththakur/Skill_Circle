@@ -555,7 +555,70 @@ fun hasScheduleConflict(
     }
 }
 
-// ==================== RECIPROCAL MATCHING (#36, #56, #62) ====================
+// ==================== SKILL PARSING & RECIPROCAL MATCHING (#36, #56, #62) ====================
+
+val DEFAULT_SKILL_LEVELS: List<String> = listOf("Beginner", "Intermediate", "Advanced")
+
+fun parseTeachSkillEntries(
+    raw: String,
+    knownLevels: List<String> = DEFAULT_SKILL_LEVELS
+): List<TeachSkillEntry> {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return emptyList()
+    return clean.split(",").mapNotNull { chunk ->
+        val part = chunk.trim()
+        if (part.isEmpty()) return@mapNotNull null
+        val matchedLevel = knownLevels.firstOrNull { part.contains("($it)", ignoreCase = true) }
+        val level = matchedLevel ?: "Intermediate"
+        val name = if (matchedLevel != null) {
+            part.replace("($matchedLevel)", "", ignoreCase = true).trim()
+        } else {
+            part.substringBefore("(").trim()
+        }
+        if (name.isNotEmpty()) TeachSkillEntry(name, level) else null
+    }
+}
+
+/**
+ * Extracts explicitly declared skill levels from `skill_owned` (e.g. `"Guitar (Advanced)"`).
+ * Skills without a level annotation are omitted so matching never fabricates level points.
+ */
+fun parseDeclaredTeachSkillLevels(
+    raw: String,
+    knownLevels: List<String> = DEFAULT_SKILL_LEVELS
+): Map<String, String> {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return emptyMap()
+    val levels = mutableMapOf<String, String>()
+    clean.split(",").forEach { chunk ->
+        val part = chunk.trim()
+        if (part.isEmpty()) return@forEach
+        val matchedLevel = knownLevels.firstOrNull { part.contains("($it)", ignoreCase = true) }
+            ?: return@forEach
+        val name = part.replace("($matchedLevel)", "", ignoreCase = true).trim()
+        if (name.isNotEmpty()) {
+            levels[name.lowercase()] = matchedLevel
+        }
+    }
+    return levels
+}
+
+fun parseWantSkillList(raw: String): List<String> =
+    raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+fun skillLevelRank(level: String?): Int? = when (level?.trim()?.lowercase()) {
+    "beginner", "beginner friendly", "starter" -> 1
+    "intermediate", "mid" -> 2
+    "advanced", "expert", "pro" -> 3
+    else -> null
+}
+
+fun inferLevelLabelFromExperience(experienceYears: Int): String? = when {
+    experienceYears >= 8 -> "Advanced"
+    experienceYears >= 4 -> "Intermediate"
+    experienceYears > 0 -> "Beginner"
+    else -> null
+}
 
 enum class ExploreSortOption(val label: String) {
     BEST_MATCH("Best match"),
@@ -584,20 +647,59 @@ data class ExploreFilterState(
 }
 
 data class ReciprocalMatchResult(
-    val score: Int, // 0..100, null/0 means no reciprocal overlap
+    val score: Int, // 0..100, 0 means no skill overlap
     val reason: String,
     val teachesWhatIWant: List<String>,
-    val wantsWhatITeach: List<String>
+    val wantsWhatITeach: List<String>,
+    val levelScore: Int = 0,
+    val languageMatched: Boolean = false,
+    val modeMatched: Boolean = false,
+    val overlappingDaysCount: Int = 0
 ) {
     val isReciprocal: Boolean
         get() = teachesWhatIWant.isNotEmpty() && wantsWhatITeach.isNotEmpty()
+}
+
+private fun isSkillWordBoundary(c: Char): Boolean =
+    !(c.isLetterOrDigit() || c == '+' || c == '#')
+
+private fun containsSkillPhrase(haystack: String, needle: String): Boolean {
+    if (needle.isEmpty() || haystack.length < needle.length) return false
+    var fromIndex = 0
+    while (true) {
+        val idx = haystack.indexOf(needle, startIndex = fromIndex)
+        if (idx < 0) return false
+        val beforeOk = idx == 0 || isSkillWordBoundary(haystack[idx - 1])
+        val endIdx = idx + needle.length
+        val afterOk = endIdx == haystack.length || isSkillWordBoundary(haystack[endIdx])
+        if (beforeOk && afterOk) return true
+        fromIndex = idx + 1
+    }
 }
 
 private fun skillTokensMatch(a: String, b: String): Boolean {
     val ca = a.trim().lowercase()
     val cb = b.trim().lowercase()
     if (ca.isEmpty() || cb.isEmpty()) return false
-    return ca == cb || ca.contains(cb) || cb.contains(ca)
+    if (ca == cb) return true
+    return containsSkillPhrase(ca, cb) || containsSkillPhrase(cb, ca)
+}
+
+private fun resolveSkillLevelRank(
+    matchedSkills: List<String>,
+    skillLevels: Map<String, String>,
+    explicitLevel: String,
+    experienceYears: Int
+): Int? {
+    for (skill in matchedSkills) {
+        val exact = skillLevels[skill.trim().lowercase()]
+        val mapped = exact ?: skillLevels.entries
+            .firstOrNull { skillTokensMatch(it.key, skill) }
+            ?.value
+        skillLevelRank(mapped)?.let { return it }
+    }
+    skillLevelRank(explicitLevel)?.let { return it }
+    return skillLevelRank(inferLevelLabelFromExperience(experienceYears))
 }
 
 fun computeReciprocalMatch(
@@ -610,42 +712,102 @@ fun computeReciprocalMatch(
     candidateWantSkills: List<String>,
     candidateLanguage: String = "",
     candidateMode: String = "",
-    candidateFreeDays: Set<Int> = emptySet()
+    candidateFreeDays: Set<Int> = emptySet(),
+    myLevel: String = "",
+    candidateLevel: String = "",
+    myTeachSkillLevels: Map<String, String> = emptyMap(),
+    candidateTeachSkillLevels: Map<String, String> = emptyMap(),
+    myExperienceYears: Int = 0,
+    candidateExperienceYears: Int = 0
 ): ReciprocalMatchResult {
-    val teachesIWant = candidateTeachSkills.filter { cand ->
-        myWantSkills.any { want -> skillTokensMatch(cand, want) }
-    }.distinct()
-    val wantsITeach = candidateWantSkills.filter { cand ->
-        myTeachSkills.any { teach -> skillTokensMatch(cand, teach) }
-    }.distinct()
+    val cleanMyTeach = myTeachSkills.map { it.trim() }.filter { it.isNotEmpty() }
+    val cleanMyWant = myWantSkills.map { it.trim() }.filter { it.isNotEmpty() }
+    val cleanCandidateTeach = candidateTeachSkills.map { it.trim() }.filter { it.isNotEmpty() }
+    val cleanCandidateWant = candidateWantSkills.map { it.trim() }.filter { it.isNotEmpty() }
+
+    val teachesIWant = cleanCandidateTeach.filter { cand ->
+        cleanMyWant.any { want -> skillTokensMatch(cand, want) }
+    }.distinctBy { it.lowercase() }
+    val wantsITeach = cleanCandidateWant.filter { cand ->
+        cleanMyTeach.any { teach -> skillTokensMatch(cand, teach) }
+    }.distinctBy { it.lowercase() }
 
     if (teachesIWant.isEmpty() && wantsITeach.isEmpty()) {
         return ReciprocalMatchResult(
             score = 0,
-            reason = if (candidateTeachSkills.isNotEmpty()) "Teaches ${candidateTeachSkills.first()}" else "SkillCircle member",
+            reason = if (cleanCandidateTeach.isNotEmpty()) "Teaches ${cleanCandidateTeach.first()}" else "SkillCircle member",
             teachesWhatIWant = emptyList(),
             wantsWhatITeach = emptyList()
         )
     }
 
+    // Scoring budget (max = 100):
+    // - Two-way skill overlap: 38 + 38 = 76 (+3 each for >1 matched skill = +6, subtotal 82)
+    // - Level compatibility: up to 6 (only when both sides have real level/experience data)
+    // - Language match: 4 (only when both sides declare a language)
+    // - Mode compatibility: up to 4 (only when both sides declare a mode)
+    // - Availability overlap: up to 4 (only when both sides declare free days)
+    // Guarantees any mutual match (76..100) strictly outranks any one-way match (38..59).
     var score = 0
-    if (teachesIWant.isNotEmpty()) score += 40
-    if (wantsITeach.isNotEmpty()) score += 40
-    if (teachesIWant.size > 1) score += 5
-    if (wantsITeach.size > 1) score += 5
-    if (myLanguage.isNotBlank() && candidateLanguage.isNotBlank() &&
-        myLanguage.equals(candidateLanguage, ignoreCase = true)
-    ) {
+    if (teachesIWant.isNotEmpty()) score += 38
+    if (wantsITeach.isNotEmpty()) score += 38
+    if (teachesIWant.size > 1) score += 3
+    if (wantsITeach.size > 1) score += 3
+
+    val myRank = resolveSkillLevelRank(
+        matchedSkills = wantsITeach,
+        skillLevels = myTeachSkillLevels,
+        explicitLevel = myLevel,
+        experienceYears = myExperienceYears
+    )
+    val candidateRank = resolveSkillLevelRank(
+        matchedSkills = teachesIWant,
+        skillLevels = candidateTeachSkillLevels,
+        explicitLevel = candidateLevel,
+        experienceYears = candidateExperienceYears
+    )
+    val levelScore = if (myRank != null && candidateRank != null) {
+        when (kotlin.math.abs(myRank - candidateRank)) {
+            0 -> 6
+            1 -> 4
+            else -> 1
+        }
+    } else {
+        0
+    }
+    score += levelScore
+
+    val languageMatched = myLanguage.isNotBlank() &&
+        candidateLanguage.isNotBlank() &&
+        myLanguage.trim().equals(candidateLanguage.trim(), ignoreCase = true)
+    if (languageMatched) {
         score += 4
     }
-    if (myMode.equals("Both", ignoreCase = true) || candidateMode.equals("Both", ignoreCase = true) ||
-        (myMode.isNotBlank() && candidateMode.equals(myMode, ignoreCase = true))
-    ) {
-        score += 3
+
+    val cleanMyMode = myMode.trim()
+    val cleanCandidateMode = candidateMode.trim()
+    val modeScore = if (cleanMyMode.isNotEmpty() && cleanCandidateMode.isNotEmpty()) {
+        when {
+            cleanMyMode.equals(cleanCandidateMode, ignoreCase = true) -> 4
+            cleanMyMode.equals("Both", ignoreCase = true) || cleanCandidateMode.equals("Both", ignoreCase = true) -> 3
+            else -> 0
+        }
+    } else {
+        0
     }
-    if (myFreeDays.isNotEmpty() && candidateFreeDays.isNotEmpty() && myFreeDays.intersect(candidateFreeDays).isNotEmpty()) {
-        score += 3
+    score += modeScore
+
+    val overlappingDaysCount = if (myFreeDays.isNotEmpty() && candidateFreeDays.isNotEmpty()) {
+        myFreeDays.filter { it in 0..6 }.toSet().intersect(candidateFreeDays.filter { it in 0..6 }.toSet()).size
+    } else {
+        0
     }
+    val availabilityScore = when {
+        overlappingDaysCount >= 2 -> 4
+        overlappingDaysCount == 1 -> 2
+        else -> 0
+    }
+    score += availabilityScore
 
     val reason = when {
         teachesIWant.isNotEmpty() && wantsITeach.isNotEmpty() ->
@@ -660,9 +822,30 @@ fun computeReciprocalMatch(
         score = score.coerceIn(0, 100),
         reason = reason,
         teachesWhatIWant = teachesIWant,
-        wantsWhatITeach = wantsITeach
+        wantsWhatITeach = wantsITeach,
+        levelScore = levelScore,
+        languageMatched = languageMatched,
+        modeMatched = modeScore > 0,
+        overlappingDaysCount = overlappingDaysCount
     )
 }
+
+fun rankReciprocalMatches(
+    candidates: List<Mentor>,
+    currentUserId: String?,
+    matchFor: (Mentor) -> ReciprocalMatchResult
+): List<Pair<Mentor, ReciprocalMatchResult>> =
+    candidates
+        .distinctBy { it.id }
+        .filter { candidate ->
+            currentUserId.isNullOrBlank() || !candidate.id.equals(currentUserId, ignoreCase = true)
+        }
+        .map { it to matchFor(it) }
+        .sortedWith(
+            compareByDescending<Pair<Mentor, ReciprocalMatchResult>> { it.second.score }
+                .thenByDescending { it.first.rating }
+                .thenBy { it.first.name.lowercase() }
+        )
 
 // ==================== WORKSHOP JOIN GUARD (#33, #66) ====================
 

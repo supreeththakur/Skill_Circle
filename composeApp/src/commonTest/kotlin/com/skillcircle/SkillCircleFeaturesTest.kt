@@ -45,8 +45,16 @@ import com.skillcircle.model.authDeepLinkErrorMessage
 import com.skillcircle.model.authDeepLinkFingerprint
 import com.skillcircle.model.calculateProfileCompleteness
 import com.skillcircle.model.classifyAuthDeepLinkError
+import com.skillcircle.model.DEFAULT_SKILL_LEVELS
+import com.skillcircle.model.Mentor
 import com.skillcircle.model.computeAverageRating
 import com.skillcircle.model.computeReciprocalMatch
+import com.skillcircle.model.parseDeclaredTeachSkillLevels
+import com.skillcircle.model.parseTeachSkillEntries
+import com.skillcircle.model.parseWantSkillList
+import com.skillcircle.model.rankReciprocalMatches
+import com.skillcircle.resources.Res
+import com.skillcircle.resources.avatar_james
 import com.skillcircle.model.defaultFutureSwapDateTime
 import com.skillcircle.model.dobBounds
 import com.skillcircle.model.escapeSqlLikePattern
@@ -462,6 +470,275 @@ class SkillCircleFeaturesTest {
         assertFalse(noDeclaredWants.isReciprocal)
         assertTrue(noDeclaredWants.wantsWhatITeach.isEmpty())
         assertEquals(0, noDeclaredWants.score)
+    }
+
+    @Test
+    fun reciprocalMatchUsesTwoWayOverlapLevelLanguageModeAndAvailability() {
+        val fullFit = computeReciprocalMatch(
+            myTeachSkills = listOf("Guitar"),
+            myWantSkills = listOf("Python"),
+            myLanguage = "English",
+            myMode = "Online",
+            myFreeDays = setOf(0, 2, 4),
+            candidateTeachSkills = listOf("Python"),
+            candidateWantSkills = listOf("Guitar"),
+            candidateLanguage = "English",
+            candidateMode = "Online",
+            candidateFreeDays = setOf(0, 2),
+            myTeachSkillLevels = mapOf("guitar" to "Intermediate"),
+            candidateTeachSkillLevels = mapOf("python" to "Intermediate")
+        )
+        val levelGap = computeReciprocalMatch(
+            myTeachSkills = listOf("Guitar"),
+            myWantSkills = listOf("Python"),
+            myLanguage = "English",
+            myMode = "Online",
+            myFreeDays = setOf(0, 2, 4),
+            candidateTeachSkills = listOf("Python"),
+            candidateWantSkills = listOf("Guitar"),
+            candidateLanguage = "English",
+            candidateMode = "Online",
+            candidateFreeDays = setOf(0, 2),
+            myTeachSkillLevels = mapOf("guitar" to "Beginner"),
+            candidateTeachSkillLevels = mapOf("python" to "Advanced")
+        )
+        val diffLang = computeReciprocalMatch(
+            myTeachSkills = listOf("Guitar"),
+            myWantSkills = listOf("Python"),
+            myLanguage = "English",
+            myMode = "Online",
+            myFreeDays = setOf(0, 2, 4),
+            candidateTeachSkills = listOf("Python"),
+            candidateWantSkills = listOf("Guitar"),
+            candidateLanguage = "Spanish",
+            candidateMode = "Online",
+            candidateFreeDays = setOf(0, 2),
+            myTeachSkillLevels = mapOf("guitar" to "Intermediate"),
+            candidateTeachSkillLevels = mapOf("python" to "Intermediate")
+        )
+        val diffMode = computeReciprocalMatch(
+            myTeachSkills = listOf("Guitar"),
+            myWantSkills = listOf("Python"),
+            myLanguage = "English",
+            myMode = "Online",
+            myFreeDays = setOf(0, 2, 4),
+            candidateTeachSkills = listOf("Python"),
+            candidateWantSkills = listOf("Guitar"),
+            candidateLanguage = "English",
+            candidateMode = "In person",
+            candidateFreeDays = setOf(0, 2),
+            myTeachSkillLevels = mapOf("guitar" to "Intermediate"),
+            candidateTeachSkillLevels = mapOf("python" to "Intermediate")
+        )
+        val noDayOverlap = computeReciprocalMatch(
+            myTeachSkills = listOf("Guitar"),
+            myWantSkills = listOf("Python"),
+            myLanguage = "English",
+            myMode = "Online",
+            myFreeDays = setOf(0, 2, 4),
+            candidateTeachSkills = listOf("Python"),
+            candidateWantSkills = listOf("Guitar"),
+            candidateLanguage = "English",
+            candidateMode = "Online",
+            candidateFreeDays = setOf(5, 6),
+            myTeachSkillLevels = mapOf("guitar" to "Intermediate"),
+            candidateTeachSkillLevels = mapOf("python" to "Intermediate")
+        )
+        val unknownCandidateMeta = computeReciprocalMatch(
+            myTeachSkills = listOf("Guitar"),
+            myWantSkills = listOf("Python"),
+            myLanguage = "English",
+            myMode = "Both",
+            myFreeDays = setOf(0, 2),
+            candidateTeachSkills = listOf("Python"),
+            candidateWantSkills = listOf("Guitar")
+        )
+
+        assertTrue(fullFit.isReciprocal)
+        assertEquals("Teaches Python, wants Guitar", fullFit.reason)
+        assertEquals(6, fullFit.levelScore)
+        assertTrue(fullFit.languageMatched)
+        assertTrue(fullFit.modeMatched)
+        assertEquals(2, fullFit.overlappingDaysCount)
+
+        assertTrue(fullFit.score > levelGap.score)
+        assertTrue(fullFit.score > diffLang.score)
+        assertTrue(fullFit.score > diffMode.score)
+        assertTrue(fullFit.score > noDayOverlap.score)
+
+        // Blank candidate metadata must not earn fabricated bonus points
+        assertEquals(0, unknownCandidateMeta.levelScore)
+        assertFalse(unknownCandidateMeta.languageMatched)
+        assertFalse(unknownCandidateMeta.modeMatched)
+        assertEquals(0, unknownCandidateMeta.overlappingDaysCount)
+        assertEquals(76, unknownCandidateMeta.score)
+    }
+
+    @Test
+    fun skillMatchingAvoidsSubstringFalsePositivesAndParsesLevels() {
+        val raw = "Guitar (Advanced), Python, Drums (Beginner)"
+        val entries = parseTeachSkillEntries(raw, DEFAULT_SKILL_LEVELS)
+        assertEquals(listOf("Guitar", "Python", "Drums"), entries.map { it.name })
+        assertEquals(listOf("Advanced", "Intermediate", "Beginner"), entries.map { it.level })
+
+        // Only explicitly annotated skills get declared levels (no fabricated Intermediate)
+        val declaredLevels = parseDeclaredTeachSkillLevels(raw, DEFAULT_SKILL_LEVELS)
+        assertEquals("Advanced", declaredLevels["guitar"])
+        assertEquals("Beginner", declaredLevels["drums"])
+        assertNull(declaredLevels["python"])
+
+        assertEquals(listOf("Python", "Piano"), parseWantSkillList(" Python , , Piano "))
+
+        val javaVsJs = computeReciprocalMatch(
+            myTeachSkills = listOf("Java"),
+            myWantSkills = listOf("Art"),
+            myLanguage = "English",
+            myMode = "Online",
+            myFreeDays = setOf(0),
+            candidateTeachSkills = listOf("Dart"),
+            candidateWantSkills = listOf("JavaScript")
+        )
+        assertEquals(0, javaVsJs.score)
+        assertFalse(javaVsJs.isReciprocal)
+
+        val phraseMatch = computeReciprocalMatch(
+            myTeachSkills = listOf("Guitar"),
+            myWantSkills = listOf("Python"),
+            myLanguage = "English",
+            myMode = "Online",
+            myFreeDays = setOf(0),
+            candidateTeachSkills = listOf("Python Programming"),
+            candidateWantSkills = listOf("Acoustic Guitar")
+        )
+        assertTrue(phraseMatch.isReciprocal)
+        assertEquals("Teaches Python Programming, wants Acoustic Guitar", phraseMatch.reason)
+    }
+
+    @Test
+    fun twoAccountReciprocalRankingPlacesEachPartnerFirst() {
+        fun makeMember(
+            id: String,
+            name: String,
+            teachRaw: String,
+            wantRaw: String,
+            rating: Float = 0f,
+            language: String = "English",
+            mode: String = "Online",
+            freeDays: List<Int> = listOf(0, 2)
+        ): Mentor {
+            val teachEntries = parseTeachSkillEntries(teachRaw)
+            val wants = parseWantSkillList(wantRaw)
+            return Mentor(
+                id = id,
+                name = name,
+                role = teachEntries.firstOrNull()?.name ?: "Member",
+                rating = rating,
+                experienceYears = 0,
+                likesLabel = "0",
+                swapsLabel = "0",
+                reviewsCount = 0,
+                avatar = Res.drawable.avatar_james,
+                phone = "",
+                email = "",
+                linkedInUrl = "",
+                description = "",
+                achievements = wants,
+                categoryTags = teachEntries.map { it.name },
+                username = id,
+                language = language,
+                preferredMode = mode,
+                freeDays = freeDays,
+                teachSkills = teachEntries.map { it.name },
+                wantSkills = wants,
+                teachSkillLevels = parseDeclaredTeachSkillLevels(teachRaw)
+            )
+        }
+
+        val accountA = makeMember("acc_a", "Account A", "Guitar (Intermediate)", "Python", rating = 4.2f)
+        val accountB = makeMember("acc_b", "Account B", "Python (Intermediate)", "Guitar", rating = 4.0f)
+        val oneWayForA = makeMember("acc_c", "Account C", "Python (Intermediate)", "Cooking", rating = 5.0f)
+        val oneWayForB = makeMember("acc_d", "Account D", "Guitar (Intermediate)", "Photography", rating = 5.0f)
+        val unrelated = makeMember("acc_e", "Account E", "Pottery (Advanced)", "Chess", rating = 5.0f)
+
+        val allUsers = listOf(unrelated, oneWayForA, oneWayForB, accountA, accountB)
+
+        val rankedForA = rankReciprocalMatches(
+            candidates = allUsers,
+            currentUserId = accountA.id
+        ) { cand ->
+            computeReciprocalMatch(
+                myTeachSkills = accountA.teachSkills,
+                myWantSkills = accountA.wantSkills,
+                myLanguage = accountA.language,
+                myMode = accountA.preferredMode,
+                myFreeDays = accountA.freeDays.toSet(),
+                candidateTeachSkills = cand.teachSkills,
+                candidateWantSkills = cand.wantSkills,
+                candidateLanguage = cand.language,
+                candidateMode = cand.preferredMode,
+                candidateFreeDays = cand.freeDays.toSet(),
+                myTeachSkillLevels = accountA.teachSkillLevels,
+                candidateTeachSkillLevels = cand.teachSkillLevels
+            )
+        }
+        assertEquals(accountB.id, rankedForA.first().first.id)
+        assertTrue(rankedForA.first().second.isReciprocal)
+        assertEquals("Teaches Python, wants Guitar", rankedForA.first().second.reason)
+        assertTrue(rankedForA.none { it.first.id == accountA.id })
+        assertTrue(rankedForA.first().second.score > rankedForA[1].second.score)
+
+        val rankedForB = rankReciprocalMatches(
+            candidates = allUsers,
+            currentUserId = accountB.id
+        ) { cand ->
+            computeReciprocalMatch(
+                myTeachSkills = accountB.teachSkills,
+                myWantSkills = accountB.wantSkills,
+                myLanguage = accountB.language,
+                myMode = accountB.preferredMode,
+                myFreeDays = accountB.freeDays.toSet(),
+                candidateTeachSkills = cand.teachSkills,
+                candidateWantSkills = cand.wantSkills,
+                candidateLanguage = cand.language,
+                candidateMode = cand.preferredMode,
+                candidateFreeDays = cand.freeDays.toSet(),
+                myTeachSkillLevels = accountB.teachSkillLevels,
+                candidateTeachSkillLevels = cand.teachSkillLevels
+            )
+        }
+        assertEquals(accountA.id, rankedForB.first().first.id)
+        assertTrue(rankedForB.first().second.isReciprocal)
+        assertEquals("Teaches Guitar, wants Python", rankedForB.first().second.reason)
+        assertTrue(rankedForB.none { it.first.id == accountB.id })
+        assertTrue(rankedForB.first().second.score > rankedForB[1].second.score)
+    }
+
+    @Test
+    fun memberDirectoryRowDeserializesMatchingMetadataWithSafeDefaults() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val fullRow = json.decodeFromString<MemberDirectoryRow>(
+            """
+            {
+              "id": "u_full",
+              "username": "bob_py",
+              "skill_owned": "Python (Intermediate)",
+              "achievements": "Guitar",
+              "language": "Hindi",
+              "preferred_swap_mode": "Online",
+              "free_days": [0, 2, 4]
+            }
+            """.trimIndent()
+        )
+        assertEquals("Hindi", fullRow.language)
+        assertEquals("Online", fullRow.preferredSwapMode)
+        assertEquals(listOf(0, 2, 4), fullRow.freeDays)
+
+        val legacyRow = json.decodeFromString<MemberDirectoryRow>(
+            """{"id":"u_legacy","username":"legacy_user","skill_owned":"Guitar","achievements":"Python"}"""
+        )
+        assertEquals("", legacyRow.language)
+        assertEquals("", legacyRow.preferredSwapMode)
+        assertTrue(legacyRow.freeDays.isEmpty())
     }
 
     @Test
