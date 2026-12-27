@@ -4,7 +4,8 @@
 Update all three places together before tagging a release:
 - `README.md` current release row (e.g. `v2.0.0`)
 - `androidApp/build.gradle.kts`: `versionCode` (increment) and `versionName` (`"2.0.0"`)
-- `iosApp/SkillCircle.xcodeproj/project.pbxproj`: `CURRENT_PROJECT_VERSION` (increment) and `MARKETING_VERSION` (`2.0.0`) — `iosApp/iosApp/Info.plist` reads both via build variables.
+- `iosApp/SkillCircle.xcodeproj/project.pbxproj`: `CURRENT_PROJECT_VERSION` (increment) and `MARKETING_VERSION` (`2.0.0`) across both `SkillCircle` and `SkillCircleTests` Debug/Release configurations — `iosApp/iosApp/Info.plist` must keep `CFBundleShortVersionString = $(MARKETING_VERSION)` and `CFBundleVersion = $(CURRENT_PROJECT_VERSION)` (never literal values).
+- `iosApp/SkillCircleTests/SkillCircleTests.swift`: update `testAppBundleVersionMatchesReleaseAndBuildSettings` to match the new `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`.
 
 Tag format: `v<versionName>-<short-label>` (e.g. `v2.0.0-liquid-glass`).
 
@@ -95,6 +96,7 @@ When testing a shrunk build:
 3. Verify `iosApp/iosApp/PrivacyInfo.xcprivacy` is included in **Copy Bundle Resources** and passes Xcode Archive validation with zero privacy manifest warnings (check especially for any required reason API warnings surfaced from compiled Kotlin/Native, Skiko, Compose Multiplatform, or Ktor frameworks).
 4. **Deployment target & architectures (#51):** `IPHONEOS_DEPLOYMENT_TARGET` is pinned to `15.0` across the project, `SkillCircle`, and `SkillCircleTests` configurations (never `RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET`). Simulator builds target **Apple Silicon (`arm64`)** only (`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`, no `iosX64` target) because Compose Multiplatform 1.11.1+ dropped `iosX64`.
 5. **Minimum iOS 15.0 smoke test (#51):** Before releasing, smoke-test on an iOS 15.0 device/simulator (where available) including the non-glass `.ultraThinMaterial` tab bar and toast fallback behind `if #available(iOS 26.0, *)` in `iosApp/iosApp/ContentView.swift` and the pre-iOS 16 badge path (`applicationIconBadgeNumber`) in `iosApp/iosApp/SkillCircleApp.swift`.
+6. **Version & build increments (#53):** Keep `CFBundleShortVersionString` as `$(MARKETING_VERSION)` and `CFBundleVersion` as `$(CURRENT_PROJECT_VERSION)` in `iosApp/iosApp/Info.plist`. For **every** TestFlight or App Store upload (even when `MARKETING_VERSION` is unchanged), increment `CURRENT_PROJECT_VERSION` across both targets (via Xcode **General → Identity → Build**, `CURRENT_PROJECT_VERSION=<N>` on `xcodebuild`, or Xcode Organizer's **Manage Version and Build Number** on upload). After archiving, confirm both **Xcode Organizer** and the iOS **Settings** app display the expected version and build (currently `2.0.0 (2)`).
 
 ### App Store Connect Privacy Nutrition Labels (`PrivacyInfo.xcprivacy`, #48)
 Keep the App Store Connect **App Privacy** answers synchronized with `iosApp/iosApp/PrivacyInfo.xcprivacy` (`NSPrivacyTracking = false`, `NSPrivacyTrackingDomains = []`):

@@ -340,6 +340,35 @@ final class SkillCircleTests: XCTestCase {
         )
     }
 
+    func testAppBundleVersionMatchesReleaseAndBuildSettings() {
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+
+        XCTAssertEqual(
+            shortVersion,
+            "2.0.0",
+            "CFBundleShortVersionString must resolve from MARKETING_VERSION and match the current release"
+        )
+        XCTAssertEqual(
+            buildNumber,
+            "2",
+            "CFBundleVersion must resolve from CURRENT_PROJECT_VERSION"
+        )
+        XCTAssertFalse(
+            shortVersion?.contains("$(") ?? true,
+            "CFBundleShortVersionString must not contain an unexpanded build variable"
+        )
+        XCTAssertFalse(
+            buildNumber?.contains("$(") ?? true,
+            "CFBundleVersion must not contain an unexpanded build variable"
+        )
+        if let build = buildNumber, let parsedBuild = Int(build) {
+            XCTAssertGreaterThan(parsedBuild, 0, "CFBundleVersion must be a positive integer")
+        } else {
+            XCTFail("CFBundleVersion must be a positive integer for TestFlight/App Store uploads")
+        }
+    }
+
     func testInfoPlistRegistersSupabaseAuthUrlScheme() {
         let urlTypes = Bundle.main.infoDictionary?["CFBundleURLTypes"] as? [[String: Any]]
         XCTAssertNotNil(urlTypes, "CFBundleURLTypes must be configured in Info.plist")
