@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,7 +73,12 @@ import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.BottomTab
 import com.skillcircle.model.CalendarDate
+import com.skillcircle.model.EXPLORE_LEVEL_OPTIONS
+import com.skillcircle.model.EXPLORE_MODE_OPTIONS
+import com.skillcircle.model.ExploreFilterState
+import com.skillcircle.model.ExploreSortOption
 import com.skillcircle.model.UserProfile
+import com.skillcircle.model.WEEKDAY_SHORT_NAMES_MON_FIRST
 import com.skillcircle.model.formatLocalSlotLabel
 import com.skillcircle.model.formatTime12
 import com.skillcircle.model.validateFutureDateTime
@@ -1425,15 +1432,17 @@ private fun dayOfWeekSunday0(year: Int, month1Based: Int, day: Int): Int {
     return (y + y / 4 - y / 100 + y / 400 + t[month1Based - 1] + day) % 7
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FilterMentorsDialog(
-    minExperience: Int,
-    minRating: Float,
-    onApply: (Int, Float) -> Unit,
+    filter: ExploreFilterState,
+    categories: List<String> = SeedData.exploreCategories,
+    languages: List<String> = listOf("All") + SeedData.languageOptions,
+    onApply: (ExploreFilterState) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var exp by remember { mutableStateOf(minExperience) }
-    var rating by remember { mutableStateOf(minRating) }
+    var draft by remember(filter) { mutableStateOf(filter) }
+    val scrollState = rememberScrollState()
 
     PlatformBackHandler(enabled = true) { onDismiss() }
 
@@ -1441,30 +1450,155 @@ fun FilterMentorsDialog(
         onDismissRequest = onDismiss,
         containerColor = SkillCircleColors.Base,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("Filter mentors", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) },
+        title = {
+            Text(
+                text = "Filter & sort",
+                fontWeight = FontWeight.Bold,
+                color = SkillCircleColors.Ink
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Minimum experience", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "All", 3 to "3+ yrs", 5 to "5+ yrs").forEach { (yrs, lbl) ->
-                        GlassChip(label = lbl, selected = exp == yrs, onClick = { exp = yrs })
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Sort by", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ExploreSortOption.entries.forEach { option ->
+                        GlassChip(
+                            label = option.label,
+                            selected = draft.sortBy == option,
+                            onClick = { draft = draft.copy(sortBy = option) }
+                        )
                     }
                 }
+
+                Text("Category", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    categories.forEach { cat ->
+                        GlassChip(
+                            label = cat,
+                            selected = draft.category.equals(cat, ignoreCase = true),
+                            onClick = { draft = draft.copy(category = cat) }
+                        )
+                    }
+                }
+
+                Text("Mode", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EXPLORE_MODE_OPTIONS.forEach { mode ->
+                        GlassChip(
+                            label = mode,
+                            selected = draft.mode.equals(mode, ignoreCase = true),
+                            onClick = { draft = draft.copy(mode = mode) }
+                        )
+                    }
+                }
+
+                Text("Teach level", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EXPLORE_LEVEL_OPTIONS.forEach { level ->
+                        GlassChip(
+                            label = level,
+                            selected = draft.level.equals(level, ignoreCase = true),
+                            onClick = { draft = draft.copy(level = level) }
+                        )
+                    }
+                }
+
+                Text("Language", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    languages.forEach { lang ->
+                        GlassChip(
+                            label = lang,
+                            selected = draft.language.equals(lang, ignoreCase = true),
+                            onClick = { draft = draft.copy(language = lang) }
+                        )
+                    }
+                }
+
+                Text("Availability day", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassChip(
+                        label = "Any day",
+                        selected = draft.availabilityDay == null,
+                        onClick = { draft = draft.copy(availabilityDay = null) }
+                    )
+                    WEEKDAY_SHORT_NAMES_MON_FIRST.forEachIndexed { dayIndex, dayLabel ->
+                        GlassChip(
+                            label = dayLabel,
+                            selected = draft.availabilityDay == dayIndex,
+                            onClick = {
+                                draft = draft.copy(
+                                    availabilityDay = if (draft.availabilityDay == dayIndex) null else dayIndex
+                                )
+                            }
+                        )
+                    }
+                }
+
+                Text("Minimum experience", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0 to "All", 3 to "3+ yrs", 5 to "5+ yrs").forEach { (yrs, lbl) ->
+                        GlassChip(
+                            label = lbl,
+                            selected = draft.minExperience == yrs,
+                            onClick = { draft = draft.copy(minExperience = yrs) }
+                        )
+                    }
+                }
+
                 Text("Minimum rating", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = SkillCircleColors.Secondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     listOf(0f to "Any", 4.5f to "4.5+", 4.8f to "4.8+").forEach { (r, lbl) ->
-                        GlassChip(label = lbl, selected = rating == r, onClick = { rating = r })
+                        GlassChip(
+                            label = lbl,
+                            selected = draft.minRating == r,
+                            onClick = { draft = draft.copy(minRating = r) }
+                        )
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(exp, rating) }) {
-                Text("Apply", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+            TextButton(onClick = { onApply(draft) }) {
+                val count = draft.activeFilterCount
+                Text(
+                    text = if (count > 0) "Apply ($count)" else "Apply",
+                    fontWeight = FontWeight.Bold,
+                    color = SkillCircleColors.Ink
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = { onApply(0, 0f) }) {
+            TextButton(onClick = { onApply(ExploreFilterState()) }) {
                 Text("Reset", color = SkillCircleColors.Accent, fontWeight = FontWeight.SemiBold)
             }
         }

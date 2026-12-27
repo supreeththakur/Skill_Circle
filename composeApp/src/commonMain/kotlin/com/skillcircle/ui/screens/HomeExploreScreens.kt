@@ -61,17 +61,18 @@ import com.skillcircle.model.ReciprocalMatchResult
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapRequestGuard
 import com.skillcircle.model.WEEKDAY_SHORT_NAMES_MON_FIRST
+import com.skillcircle.model.availableExploreLanguages
 import com.skillcircle.model.defaultFutureSwapDateTime
+import com.skillcircle.model.emptyExploreMessage
+import com.skillcircle.model.filterAndSortExploreMentors
 import com.skillcircle.model.findBookedSwapConflict
 import com.skillcircle.model.formatAvailabilitySummary
 import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatLocalSlotLabel
 import com.skillcircle.model.formatReviewCountLabel
 import com.skillcircle.model.generateProposedSwapSlots
-import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.resolveScheduledClassDate
 import com.skillcircle.model.selectNextUpcomingClass
-import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.swapRequestGuardMessage
 import com.skillcircle.model.validateFutureDateTime
 import com.skillcircle.platform.PlatformBackHandler
@@ -822,6 +823,7 @@ fun JoinClassGlassDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchExploreScreen(
     store: SkillCircleStore,
@@ -830,7 +832,6 @@ fun SearchExploreScreen(
     modifier: Modifier = Modifier
 ) {
     var query by remember { mutableStateOf(initialQuery) }
-    var selectedCategory by remember { mutableStateOf("All") }
     var showFilterDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialQuery) {
@@ -842,15 +843,28 @@ fun SearchExploreScreen(
         store.searchDirectoryByQuery(query)
     }
 
+    val effectiveFilter = remember(store.exploreFilter, store.minExperienceFilter, store.minRatingFilter) {
+        store.exploreFilter.copy(
+            minExperience = maxOf(store.exploreFilter.minExperience, store.minExperienceFilter),
+            minRating = maxOf(store.exploreFilter.minRating, store.minRatingFilter)
+        )
+    }
+    val selectedCategory = effectiveFilter.category
+    val activeFilters = remember(effectiveFilter) { effectiveFilter.activeFilters() }
+    val availableLanguages = remember(store.directoryUsers.toList(), store.mentors.toList()) {
+        availableExploreLanguages(
+            baseLanguages = SeedData.languageOptions,
+            candidates = store.directoryUsers.toList() + store.mentors.toList()
+        )
+    }
+
     val filteredMentors = remember(
         query,
-        selectedCategory,
         store.mentors.toList(),
         store.directoryUsers.toList(),
         store.blockedUserIds.toList(),
-        store.minExperienceFilter,
-        store.minRatingFilter,
-        store.exploreFilter,
+        effectiveFilter,
+        store.reviewsRevision,
         store.currentUserId,
         store.userProfile.username,
         store.userProfile.skillOwned,
@@ -860,72 +874,19 @@ fun SearchExploreScreen(
         store.preferredSwapMode,
         store.freeDays.toList()
     ) {
-        val qRaw = query.trim()
-        val qClean = qRaw.removePrefix("@")
-        val combined = (store.directoryUsers.toList() + store.mentors.toList())
-            .distinctBy { it.id }
-            .filterNot { store.isUserBlocked(it.id) }
-        val filtered = combined.filter { m ->
-            if (!shouldDisplayMemberInExplore(
-                    memberId = m.id,
-                    memberUsername = m.effectiveUsername,
-                    rawQuery = qRaw,
-                    currentUserId = store.currentUserId
-                )
-            ) {
-                return@filter false
+        filterAndSortExploreMentors(
+            candidates = store.directoryUsers.toList() + store.mentors.toList(),
+            rawQuery = query,
+            filter = effectiveFilter,
+            currentUserId = store.currentUserId,
+            blockedUserIds = store.blockedUserIds.toSet(),
+            matchScoreFor = { store.computeMatchFor(it).score },
+            ratingFor = { store.realRatingFor(it.id, it.rating) },
+            reviewsCountFor = { mentor ->
+                val loaded = store.reviewsByUserId[mentor.id]
+                loaded?.size ?: mentor.reviewsCount
             }
-            val isExactSelfMatch = !store.currentUserId.isNullOrBlank() &&
-                m.id == store.currentUserId &&
-                isExactUsernameQuery(qRaw, m.effectiveUsername)
-            val explicitHandleSearch = qRaw.startsWith("@") || isExactSelfMatch
-            val catOk = explicitHandleSearch || selectedCategory == "All" ||
-                m.role.contains(selectedCategory, ignoreCase = true) ||
-                m.description.contains(selectedCategory, ignoreCase = true) ||
-                m.categoryTags.any { it.contains(selectedCategory, ignoreCase = true) } ||
-                (selectedCategory == "Music" && m.role.contains("Musician", ignoreCase = true)) ||
-                (selectedCategory == "Coding" && (m.role.contains("Code", ignoreCase = true) || m.role.contains("Engineer", ignoreCase = true) || m.role.contains("Developer", ignoreCase = true)))
-            val queryOk = qClean.isEmpty() ||
-                m.effectiveUsername.contains(qClean, ignoreCase = true) ||
-                m.name.contains(qRaw, ignoreCase = true) ||
-                m.name.contains(qClean, ignoreCase = true) ||
-                m.role.contains(qClean, ignoreCase = true) ||
-                m.description.contains(qClean, ignoreCase = true) ||
-                m.categoryTags.any { it.contains(qClean, ignoreCase = true) }
-            val modeOk = store.exploreFilter.mode == "All" ||
-                m.preferredMode.equals("Both", ignoreCase = true) ||
-                m.preferredMode.equals(store.exploreFilter.mode, ignoreCase = true)
-            val levelOk = store.exploreFilter.level == "All" ||
-                m.teachSkillLevels.values.any { it.equals(store.exploreFilter.level, ignoreCase = true) } ||
-                levelForMentor(m).startsWith(store.exploreFilter.level, ignoreCase = true)
-            val languageOk = store.exploreFilter.language == "All" ||
-                m.language.equals(store.exploreFilter.language, ignoreCase = true)
-            val availabilityOk = store.exploreFilter.availabilityDay == null ||
-                store.exploreFilter.availabilityDay in m.freeDays
-            val filterOk = explicitHandleSearch ||
-                (m.experienceYears >= store.minExperienceFilter &&
-                    m.rating >= store.minRatingFilter &&
-                    modeOk &&
-                    levelOk &&
-                    languageOk &&
-                    availabilityOk)
-            catOk && queryOk && filterOk
-        }
-        when (store.exploreFilter.sortBy) {
-            ExploreSortOption.BEST_MATCH -> filtered.sortedWith(
-                compareByDescending<Mentor> { store.computeMatchFor(it).score }
-                    .thenByDescending { it.rating }
-                    .thenBy { it.name.lowercase() }
-            )
-            ExploreSortOption.HIGHEST_RATED -> filtered.sortedWith(
-                compareByDescending<Mentor> { it.rating }
-                    .thenByDescending { store.computeMatchFor(it).score }
-            )
-            ExploreSortOption.MOST_EXPERIENCED -> filtered.sortedWith(
-                compareByDescending<Mentor> { it.experienceYears }
-                    .thenByDescending { store.computeMatchFor(it).score }
-            )
-        }
+        )
     }
 
     LazyColumn(
@@ -951,7 +912,10 @@ fun SearchExploreScreen(
                     color = SkillCircleColors.Ink,
                     letterSpacing = (-0.6).sp
                 )
-                GlassIconButton(onClick = { showFilterDialog = true }) {
+                GlassIconButton(
+                    showBadgeDot = activeFilters.isNotEmpty(),
+                    onClick = { showFilterDialog = true }
+                ) {
                     FilterSlidersIcon(tint = SkillCircleColors.Ink, size = 19.dp)
                 }
             }
@@ -989,8 +953,64 @@ fun SearchExploreScreen(
                     GlassChip(
                         label = category,
                         selected = selectedCategory == category,
-                        onClick = { selectedCategory = category }
+                        onClick = {
+                            store.exploreFilter = store.exploreFilter.copy(category = category)
+                        }
                     )
+                }
+            }
+        }
+
+        // Quick sort chips (Best match, Highest rated, Most experienced)
+        item {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item {
+                    Text(
+                        text = "Sort:",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkillCircleColors.Secondary,
+                        modifier = Modifier.padding(end = 2.dp)
+                    )
+                }
+                itemsIndexed(ExploreSortOption.entries, key = { _, opt -> opt.name }) { _, option ->
+                    GlassChip(
+                        label = option.label,
+                        selected = store.exploreFilter.sortBy == option,
+                        onClick = {
+                            store.exploreFilter = store.exploreFilter.copy(sortBy = option)
+                        }
+                    )
+                }
+            }
+        }
+
+        // Active filter chips (tap to remove one filter)
+        if (activeFilters.isNotEmpty()) {
+            item {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    itemsIndexed(activeFilters, key = { _, f -> f.kind.name }) { _, activeFilter ->
+                        GlassChip(
+                            label = "${activeFilter.label} ×",
+                            selected = true,
+                            onClick = {
+                                val next = effectiveFilter.withoutFilter(activeFilter.kind)
+                                store.exploreFilter = next
+                                store.minExperienceFilter = next.minExperience
+                                store.minRatingFilter = next.minRating
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -1015,7 +1035,7 @@ fun SearchExploreScreen(
         item {
             val subject = if (selectedCategory == "All") "skills" else selectedCategory
             Text(
-                text = "${filteredMentors.size} ${if (filteredMentors.size == 1) "member teaches" else "members teach"} $subject",
+                text = "${filteredMentors.size} ${if (filteredMentors.size == 1) "member teaches" else "members teach"} $subject · Sorted by ${effectiveFilter.sortBy.label.lowercase()}",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 color = SkillCircleColors.Secondary,
@@ -1024,7 +1044,7 @@ fun SearchExploreScreen(
         }
 
         if (filteredMentors.isEmpty()) {
-            val isOfflineEmpty = store.mentors.isEmpty() && store.backendStatus == BackendStatus.ERROR
+            val isOfflineEmpty = store.mentors.isEmpty() && store.directoryUsers.isEmpty() && store.backendStatus == BackendStatus.ERROR
             item {
                 GlassCard(modifier = Modifier.padding(horizontal = 20.dp)) {
                     Column(
@@ -1052,26 +1072,37 @@ fun SearchExploreScreen(
                             )
                         } else {
                             Text(
-                                text = "Try removing a filter or searching another skill.",
+                                text = emptyExploreMessage(effectiveFilter, query),
                                 fontSize = 13.sp,
                                 color = SkillCircleColors.Secondary
                             )
+                            if (activeFilters.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    activeFilters.forEach { activeFilter ->
+                                        GlassChip(
+                                            label = "Remove ${activeFilter.label} ×",
+                                            selected = false,
+                                            onClick = {
+                                                val next = effectiveFilter.withoutFilter(activeFilter.kind)
+                                                store.exploreFilter = next
+                                                store.minExperienceFilter = next.minExperience
+                                                store.minRatingFilter = next.minRating
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                             SecondaryButton(
                                 text = "Reset filters",
                                 height = 42.dp,
                                 onClick = {
                                     query = ""
-                                    selectedCategory = "All"
                                     store.minExperienceFilter = 0
                                     store.minRatingFilter = 0f
-                                    store.exploreFilter = store.exploreFilter.copy(
-                                        minExperience = 0,
-                                        minRating = 0f,
-                                        mode = "All",
-                                        level = "All",
-                                        language = "All",
-                                        availabilityDay = null
-                                    )
+                                    store.exploreFilter = store.exploreFilter.resetFilters()
                                 },
                                 modifier = Modifier.width(150.dp)
                             )
@@ -1082,10 +1113,15 @@ fun SearchExploreScreen(
         } else {
             itemsIndexed(filteredMentors, key = { _, mentor -> mentor.id }) { _, mentor ->
                 val match = store.computeMatchFor(mentor)
+                val loadedReviews = store.reviewsByUserId[mentor.id]
+                val displayRating = store.realRatingFor(mentor.id, mentor.rating)
+                val displayReviewsCount = loadedReviews?.size ?: mentor.reviewsCount
                 ExplorePersonGlassCard(
                     mentor = mentor,
                     matchReason = match.reason,
                     matchScore = match.score,
+                    displayRating = displayRating,
+                    displayReviewsCount = displayReviewsCount,
                     isBookmarked = store.isMentorBookmarked(mentor.id),
                     onBookmark = { store.toggleMentorBookmark(mentor.id) },
                     onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) },
@@ -1153,11 +1189,13 @@ fun SearchExploreScreen(
 
     if (showFilterDialog) {
         FilterMentorsDialog(
-            minExperience = store.minExperienceFilter,
-            minRating = store.minRatingFilter,
-            onApply = { exp, rating ->
-                store.minExperienceFilter = exp
-                store.minRatingFilter = rating
+            filter = effectiveFilter,
+            categories = SeedData.exploreCategories,
+            languages = availableLanguages,
+            onApply = { updated ->
+                store.exploreFilter = updated
+                store.minExperienceFilter = updated.minExperience
+                store.minRatingFilter = updated.minRating
                 showFilterDialog = false
             },
             onDismiss = { showFilterDialog = false }
@@ -1170,6 +1208,8 @@ private fun ExplorePersonGlassCard(
     mentor: Mentor,
     matchReason: String,
     matchScore: Int,
+    displayRating: Float,
+    displayReviewsCount: Int,
     isBookmarked: Boolean,
     onBookmark: () -> Unit,
     onClick: () -> Unit,
@@ -1208,14 +1248,15 @@ private fun ExplorePersonGlassCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                val secondaryMeta = if (mentor.effectiveUsername.isNotBlank()) {
-                    "@${mentor.effectiveUsername}"
-                } else {
-                    levelForMentor(mentor)
+                val secondaryParts = buildList {
+                    if (mentor.effectiveUsername.isNotBlank()) add("@${mentor.effectiveUsername}")
+                    else levelForMentor(mentor).takeIf { it.isNotBlank() }?.let { add(it) }
+                    mentor.preferredMode.trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                    mentor.language.trim().takeIf { it.isNotBlank() }?.let { add(it) }
                 }
-                if (secondaryMeta.isNotBlank()) {
+                if (secondaryParts.isNotEmpty()) {
                     Text(
-                        text = secondaryMeta,
+                        text = secondaryParts.joinToString(" · "),
                         fontSize = 12.sp,
                         color = SkillCircleColors.Faint,
                         maxLines = 1,
@@ -1224,17 +1265,17 @@ private fun ExplorePersonGlassCard(
                 }
                 Spacer(Modifier.height(5.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (mentor.rating > 0f) {
+                    if (displayRating > 0f) {
                         SingleStarIcon(
                             filled = true,
                             tint = SkillCircleColors.Accent,
                             size = 14.dp
                         )
                         Spacer(Modifier.width(5.dp))
-                        val ratingLabel = if (mentor.reviewsCount > 0) {
-                            "${mentor.rating} (${mentor.reviewsCount})"
+                        val ratingLabel = if (displayReviewsCount > 0) {
+                            "$displayRating ($displayReviewsCount)"
                         } else {
-                            "${mentor.rating}"
+                            "$displayRating"
                         }
                         Text(
                             text = ratingLabel,

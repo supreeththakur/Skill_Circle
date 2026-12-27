@@ -11,18 +11,29 @@ import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AvailabilitySlot
 import com.skillcircle.model.ChatThread
 import com.skillcircle.model.DEFAULT_SWAP_EXPIRY_MILLIS
+import com.skillcircle.model.ExploreFilterChipKind
+import com.skillcircle.model.ExploreFilterState
+import com.skillcircle.model.ExploreSortOption
 import com.skillcircle.model.MAX_REPORT_DETAILS_LENGTH
 import com.skillcircle.model.MAX_REPORT_REASON_LENGTH
 import com.skillcircle.model.REPORT_REASONS
 import com.skillcircle.model.REPORT_STATUS_DISMISSED
 import com.skillcircle.model.REPORT_STATUS_OPEN
 import com.skillcircle.model.REPORT_STATUS_REVIEWED
+import com.skillcircle.model.availableExploreLanguages
+import com.skillcircle.model.emptyExploreMessage
 import com.skillcircle.model.filterAdminReportsByStatus
+import com.skillcircle.model.filterAndSortExploreMentors
 import com.skillcircle.model.filterBlockedSwaps
 import com.skillcircle.model.filterBlockedThreads
 import com.skillcircle.model.formatBlockedUserDisplayName
 import com.skillcircle.model.isPartnerBlocked
 import com.skillcircle.model.isReportOpen
+import com.skillcircle.model.matchesExploreAvailabilityDay
+import com.skillcircle.model.matchesExploreCategory
+import com.skillcircle.model.matchesExploreLanguage
+import com.skillcircle.model.matchesExploreLevel
+import com.skillcircle.model.matchesExploreMode
 import com.skillcircle.model.normalizeReportStatus
 import com.skillcircle.model.validateReportSubmission
 import com.skillcircle.model.canAcceptOrDeclineSwap
@@ -2058,5 +2069,226 @@ class SkillCircleFeaturesTest {
         assertEquals("Fallback Name", formatBlockedUserDisplayName(bob, "", "", "bobj", "Fallback Name"))
         assertEquals("@bobj", formatBlockedUserDisplayName(bob, "", "", "@bobj", ""))
         assertEquals("Blocked member (22222222)", formatBlockedUserDisplayName(bob, "", "", "", ""))
+    }
+
+    @Test
+    fun exploreFiltersByModeLevelLanguageAvailabilityCategoryAndSorts() {
+        val me = "11111111-1111-1111-1111-111111111111"
+        val blockedId = "99999999-9999-9999-9999-999999999999"
+
+        val aarav = Mentor(
+            id = "u_aarav",
+            name = "Aarav Rao",
+            role = "Software Engineer",
+            rating = 4.9f,
+            experienceYears = 2,
+            likesLabel = "10",
+            swapsLabel = "5",
+            reviewsCount = 8,
+            avatar = Res.drawable.avatar_james,
+            phone = "",
+            email = "",
+            linkedInUrl = "",
+            description = "Teaches Kotlin and Python",
+            achievements = emptyList(),
+            categoryTags = listOf("Kotlin", "Python"),
+            username = "aarav_dev",
+            language = "English",
+            preferredMode = "Online",
+            freeDays = listOf(0, 2, 5),
+            teachSkills = listOf("Kotlin", "Python"),
+            teachSkillLevels = mapOf("kotlin" to "Advanced")
+        )
+        val maya = Mentor(
+            id = "u_maya",
+            name = "Maya Lin",
+            role = "Chef",
+            rating = 4.9f,
+            experienceYears = 7,
+            likesLabel = "20",
+            swapsLabel = "12",
+            reviewsCount = 20,
+            avatar = Res.drawable.avatar_james,
+            phone = "",
+            email = "",
+            linkedInUrl = "",
+            description = "I build delicious home recipes",
+            achievements = emptyList(),
+            categoryTags = listOf("Baking"),
+            username = "maya_chef",
+            language = "Hindi",
+            preferredMode = "In person",
+            freeDays = listOf(5, 6),
+            teachSkills = listOf("South Indian Cooking")
+        )
+        val carlos = Mentor(
+            id = "u_carlos",
+            name = "Carlos Diaz",
+            role = "Musician",
+            rating = 0f,
+            experienceYears = 5,
+            likesLabel = "5",
+            swapsLabel = "2",
+            reviewsCount = 0,
+            avatar = Res.drawable.avatar_james,
+            phone = "",
+            email = "",
+            linkedInUrl = "",
+            description = "Acoustic guitar and songwriting",
+            achievements = emptyList(),
+            categoryTags = listOf("Guitar"),
+            username = "carlos_music",
+            language = "Spanish",
+            preferredMode = "Both",
+            freeDays = listOf(1, 5),
+            teachSkills = listOf("Guitar", "Spanish")
+        )
+        val blankMeta = Mentor(
+            id = "u_blank",
+            name = "Blank Meta",
+            role = "Artist",
+            rating = 3.5f,
+            experienceYears = 0,
+            likesLabel = "0",
+            swapsLabel = "0",
+            reviewsCount = 1,
+            avatar = Res.drawable.avatar_james,
+            phone = "",
+            email = "",
+            linkedInUrl = "",
+            description = "",
+            achievements = emptyList(),
+            categoryTags = emptyList(),
+            username = "blank_meta"
+        )
+        val blocked = carlos.copy(id = blockedId, name = "Blocked User", username = "blocked_user")
+        val self = aarav.copy(id = me, name = "Me", username = "my_handle")
+        val all = listOf(aarav, maya, carlos, blankMeta, blocked, self)
+
+        // Default state has no active filters and uses BEST_MATCH
+        val defaults = ExploreFilterState()
+        assertEquals(ExploreSortOption.BEST_MATCH, defaults.sortBy)
+        assertEquals(0, defaults.activeFilterCount)
+        assertTrue(defaults.activeFilters().isEmpty())
+
+        // Mode filter: Both matches Online & In person; blank matches only All
+        assertTrue(matchesExploreMode(carlos, "Online"))
+        assertTrue(matchesExploreMode(carlos, "In person"))
+        assertTrue(matchesExploreMode(aarav, "Online"))
+        assertFalse(matchesExploreMode(aarav, "In person"))
+        assertFalse(matchesExploreMode(blankMeta, "Online"))
+        assertTrue(matchesExploreMode(blankMeta, "All"))
+
+        // Level filter: declared teachSkillLevels overrides inferred experienceYears
+        assertTrue(matchesExploreLevel(aarav, "Advanced"))
+        assertFalse(matchesExploreLevel(aarav, "Beginner"))
+        assertTrue(matchesExploreLevel(maya, "Intermediate")) // 7 yrs, no declared map
+        assertFalse(matchesExploreLevel(blankMeta, "Beginner")) // 0 yrs, no declared map
+
+        // Language filter: case-insensitive exact match
+        assertTrue(matchesExploreLanguage(aarav, "english"))
+        assertFalse(matchesExploreLanguage(aarav, "Hindi"))
+        assertFalse(matchesExploreLanguage(blankMeta, "English"))
+
+        // Availability day filter
+        assertTrue(matchesExploreAvailabilityDay(aarav, 0))
+        assertFalse(matchesExploreAvailabilityDay(aarav, 1))
+        assertTrue(matchesExploreAvailabilityDay(blankMeta, null))
+        assertFalse(matchesExploreAvailabilityDay(blankMeta, 0))
+
+        // Category filter: matches synonyms & avoids substring false positives ("build" != "ui")
+        assertTrue(matchesExploreCategory(aarav, "Coding"))
+        assertTrue(matchesExploreCategory(maya, "Cooking"))
+        assertFalse(matchesExploreCategory(maya, "Design"))
+        assertTrue(matchesExploreCategory(carlos, "Music"))
+        assertTrue(matchesExploreCategory(carlos, "Languages"))
+
+        // Combined filters exclude blocked user and current user unless exact @username search
+        val combined = ExploreFilterState(
+            category = "Music",
+            mode = "Online",
+            level = "Intermediate",
+            language = "Spanish",
+            availabilityDay = 5
+        )
+        assertEquals(5, combined.activeFilterCount)
+        assertEquals(
+            listOf("u_carlos"),
+            filterAndSortExploreMentors(
+                candidates = all,
+                rawQuery = "",
+                filter = combined,
+                currentUserId = me,
+                blockedUserIds = setOf(blockedId)
+            ).map { it.id }
+        )
+
+        // Exact @username self search still works even with active filters
+        assertEquals(
+            listOf(me),
+            filterAndSortExploreMentors(
+                candidates = all,
+                rawQuery = "@my_handle",
+                filter = combined,
+                currentUserId = me,
+                blockedUserIds = setOf(blockedId)
+            ).map { it.id }
+        )
+
+        // Sorting: BEST_MATCH, HIGHEST_RATED (tie-breaks by reviewsCount), MOST_EXPERIENCED
+        val matchScores = mapOf("u_aarav" to 50, "u_maya" to 90, "u_carlos" to 70, "u_blank" to 10)
+        assertEquals(
+            listOf("u_maya", "u_carlos", "u_aarav", "u_blank"),
+            filterAndSortExploreMentors(
+                candidates = all,
+                rawQuery = "",
+                filter = ExploreFilterState(sortBy = ExploreSortOption.BEST_MATCH),
+                currentUserId = me,
+                blockedUserIds = setOf(blockedId),
+                matchScoreFor = { matchScores[it.id] ?: 0 }
+            ).map { it.id }
+        )
+        assertEquals(
+            listOf("u_maya", "u_aarav", "u_blank", "u_carlos"),
+            filterAndSortExploreMentors(
+                candidates = all,
+                rawQuery = "",
+                filter = ExploreFilterState(sortBy = ExploreSortOption.HIGHEST_RATED),
+                currentUserId = me,
+                blockedUserIds = setOf(blockedId),
+                matchScoreFor = { matchScores[it.id] ?: 0 }
+            ).map { it.id }
+        )
+        assertEquals(
+            listOf("u_maya", "u_carlos", "u_aarav", "u_blank"),
+            filterAndSortExploreMentors(
+                candidates = all,
+                rawQuery = "",
+                filter = ExploreFilterState(sortBy = ExploreSortOption.MOST_EXPERIENCED),
+                currentUserId = me,
+                blockedUserIds = setOf(blockedId),
+                matchScoreFor = { matchScores[it.id] ?: 0 }
+            ).map { it.id }
+        )
+
+        // Removing one filter & resetFilters preserve sortBy
+        val withSort = combined.copy(sortBy = ExploreSortOption.HIGHEST_RATED)
+        val withoutMode = withSort.withoutFilter(ExploreFilterChipKind.MODE)
+        assertEquals("All", withoutMode.mode)
+        assertEquals(4, withoutMode.activeFilterCount)
+        assertEquals(ExploreSortOption.HIGHEST_RATED, withoutMode.sortBy)
+        val reset = withSort.resetFilters()
+        assertEquals(0, reset.activeFilterCount)
+        assertEquals(ExploreSortOption.HIGHEST_RATED, reset.sortBy)
+
+        // Empty state message suggests removing a specific filter
+        val msg = emptyExploreMessage(combined, "")
+        assertTrue(msg.contains("removing one filter", ignoreCase = true))
+        assertTrue(msg.contains("Music"))
+        assertTrue(emptyExploreMessage(ExploreFilterState(), "harpsichord").contains("clearing your search", ignoreCase = true))
+
+        // Language options include base languages + candidate languages without duplicates
+        val langs = availableExploreLanguages(listOf("English", "Hindi"), all)
+        assertEquals(listOf("All", "English", "Hindi", "Spanish"), langs)
     }
 }

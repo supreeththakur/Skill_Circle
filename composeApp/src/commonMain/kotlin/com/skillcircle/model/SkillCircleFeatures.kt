@@ -838,15 +838,34 @@ fun inferLevelLabelFromExperience(experienceYears: Int): String? = when {
     else -> null
 }
 
+val EXPLORE_MODE_OPTIONS: List<String> = listOf("All", "Online", "In person")
+val EXPLORE_LEVEL_OPTIONS: List<String> = listOf("All", "Beginner", "Intermediate", "Advanced")
+
 enum class ExploreSortOption(val label: String) {
     BEST_MATCH("Best match"),
     HIGHEST_RATED("Highest rated"),
     MOST_EXPERIENCED("Most experienced")
 }
 
+enum class ExploreFilterChipKind {
+    CATEGORY,
+    MODE,
+    LEVEL,
+    LANGUAGE,
+    AVAILABILITY_DAY,
+    MIN_EXPERIENCE,
+    MIN_RATING
+}
+
+data class ActiveExploreFilter(
+    val kind: ExploreFilterChipKind,
+    val label: String
+)
+
 data class ExploreFilterState(
     val minExperience: Int = 0,
     val minRating: Float = 0f,
+    val category: String = "All",
     val mode: String = "All", // All, Online, In person
     val level: String = "All", // All, Beginner, Intermediate, Advanced
     val language: String = "All",
@@ -855,13 +874,191 @@ data class ExploreFilterState(
 ) {
     val activeFilterCount: Int
         get() = listOf(
-            minExperience > 0,
-            minRating > 0f,
+            category != "All",
             mode != "All",
             level != "All",
             language != "All",
-            availabilityDay != null
+            availabilityDay != null,
+            minExperience > 0,
+            minRating > 0f
         ).count { it }
+
+    fun activeFilters(): List<ActiveExploreFilter> = buildList {
+        if (category != "All") add(ActiveExploreFilter(ExploreFilterChipKind.CATEGORY, category))
+        if (mode != "All") add(ActiveExploreFilter(ExploreFilterChipKind.MODE, mode))
+        if (level != "All") add(ActiveExploreFilter(ExploreFilterChipKind.LEVEL, level))
+        if (language != "All") add(ActiveExploreFilter(ExploreFilterChipKind.LANGUAGE, language))
+        val day = availabilityDay
+        if (day != null && day in 0..6) {
+            add(ActiveExploreFilter(ExploreFilterChipKind.AVAILABILITY_DAY, WEEKDAY_SHORT_NAMES_MON_FIRST[day]))
+        }
+        if (minExperience > 0) add(ActiveExploreFilter(ExploreFilterChipKind.MIN_EXPERIENCE, "$minExperience+ yrs"))
+        if (minRating > 0f) add(ActiveExploreFilter(ExploreFilterChipKind.MIN_RATING, "$minRating+ rating"))
+    }
+
+    fun withoutFilter(kind: ExploreFilterChipKind): ExploreFilterState = when (kind) {
+        ExploreFilterChipKind.CATEGORY -> copy(category = "All")
+        ExploreFilterChipKind.MODE -> copy(mode = "All")
+        ExploreFilterChipKind.LEVEL -> copy(level = "All")
+        ExploreFilterChipKind.LANGUAGE -> copy(language = "All")
+        ExploreFilterChipKind.AVAILABILITY_DAY -> copy(availabilityDay = null)
+        ExploreFilterChipKind.MIN_EXPERIENCE -> copy(minExperience = 0)
+        ExploreFilterChipKind.MIN_RATING -> copy(minRating = 0f)
+    }
+
+    fun resetFilters(): ExploreFilterState = ExploreFilterState(sortBy = sortBy)
+}
+
+fun availableExploreLanguages(
+    baseLanguages: List<String>,
+    candidates: List<Mentor>
+): List<String> {
+    val seen = mutableSetOf("all")
+    val result = mutableListOf("All")
+    (baseLanguages + candidates.map { it.language }).forEach { raw ->
+        val clean = raw.trim()
+        if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+            result.add(clean)
+        }
+    }
+    return result
+}
+
+fun matchesExploreMode(mentor: Mentor, modeFilter: String): Boolean {
+    val target = modeFilter.trim()
+    if (target.isEmpty() || target.equals("All", ignoreCase = true)) return true
+    val mentorMode = mentor.preferredMode.trim()
+    if (mentorMode.isEmpty()) return false
+    return mentorMode.equals("Both", ignoreCase = true) || mentorMode.equals(target, ignoreCase = true)
+}
+
+fun matchesExploreLevel(mentor: Mentor, levelFilter: String): Boolean {
+    val target = levelFilter.trim()
+    if (target.isEmpty() || target.equals("All", ignoreCase = true)) return true
+    if (mentor.teachSkillLevels.isNotEmpty()) {
+        return mentor.teachSkillLevels.values.any { it.trim().equals(target, ignoreCase = true) }
+    }
+    return inferLevelLabelFromExperience(mentor.experienceYears)?.equals(target, ignoreCase = true) == true
+}
+
+fun matchesExploreLanguage(mentor: Mentor, languageFilter: String): Boolean {
+    val target = languageFilter.trim()
+    if (target.isEmpty() || target.equals("All", ignoreCase = true)) return true
+    return mentor.language.trim().equals(target, ignoreCase = true)
+}
+
+fun matchesExploreAvailabilityDay(mentor: Mentor, availabilityDay: Int?): Boolean =
+    availabilityDay == null || (availabilityDay in 0..6 && availabilityDay in mentor.freeDays)
+
+private val EXPLORE_CATEGORY_KEYWORDS: Map<String, List<String>> = mapOf(
+    "music" to listOf("music", "musician", "guitar", "piano", "vocal", "vocals", "songwriting", "audio", "composer", "producer"),
+    "coding" to listOf("coding", "code", "coder", "engineer", "developer", "programming", "software", "python", "javascript", "typescript", "kotlin", "swift", "web"),
+    "design" to listOf("design", "designer", "ui", "ux", "ui/ux", "figma", "graphic", "illustration", "branding"),
+    "languages" to listOf("language", "languages", "linguist", "english", "hindi", "spanish", "french", "german", "japanese", "kannada", "mandarin", "speaking", "spoken"),
+    "cooking" to listOf("cooking", "cook", "chef", "baking", "culinary", "recipe", "recipes", "kitchen"),
+    "fitness" to listOf("fitness", "coach", "trainer", "yoga", "workout", "gym", "strength", "running", "health"),
+    "dance" to listOf("dance", "dancer", "choreography", "salsa", "hip hop", "ballet", "contemporary")
+)
+
+fun matchesExploreCategory(mentor: Mentor, category: String): Boolean {
+    val target = category.trim()
+    if (target.isEmpty() || target.equals("All", ignoreCase = true)) return true
+    val searchableFields = buildList {
+        add(mentor.role)
+        add(mentor.description)
+        addAll(mentor.categoryTags)
+        addAll(mentor.teachSkills)
+    }.map { it.lowercase() }.filter { it.isNotBlank() }
+    val normalizedTarget = target.lowercase()
+    val keywords = EXPLORE_CATEGORY_KEYWORDS[normalizedTarget] ?: listOf(normalizedTarget)
+    return searchableFields.any { field ->
+        keywords.any { kw -> containsSkillPhrase(field, kw) }
+    }
+}
+
+fun filterAndSortExploreMentors(
+    candidates: List<Mentor>,
+    rawQuery: String,
+    filter: ExploreFilterState,
+    currentUserId: String?,
+    blockedUserIds: Set<String> = emptySet(),
+    matchScoreFor: (Mentor) -> Int = { 0 },
+    ratingFor: (Mentor) -> Float = { it.rating },
+    reviewsCountFor: (Mentor) -> Int = { it.reviewsCount }
+): List<Mentor> {
+    val qRaw = rawQuery.trim()
+    val qClean = qRaw.removePrefix("@")
+    val combined = candidates
+        .distinctBy { it.id }
+        .filterNot { isPartnerBlocked(it.id, blockedUserIds) }
+    val filtered = combined.filter { m ->
+        if (!shouldDisplayMemberInExplore(
+                memberId = m.id,
+                memberUsername = m.effectiveUsername,
+                rawQuery = qRaw,
+                currentUserId = currentUserId
+            )
+        ) {
+            return@filter false
+        }
+        val isExactSelfMatch = !currentUserId.isNullOrBlank() &&
+            m.id == currentUserId &&
+            isExactUsernameQuery(qRaw, m.effectiveUsername)
+        val explicitHandleSearch = qRaw.startsWith("@") || isExactSelfMatch
+        val catOk = explicitHandleSearch || matchesExploreCategory(m, filter.category)
+        val queryOk = qClean.isEmpty() ||
+            m.effectiveUsername.contains(qClean, ignoreCase = true) ||
+            m.name.contains(qRaw, ignoreCase = true) ||
+            m.name.contains(qClean, ignoreCase = true) ||
+            m.role.contains(qClean, ignoreCase = true) ||
+            m.description.contains(qClean, ignoreCase = true) ||
+            m.categoryTags.any { it.contains(qClean, ignoreCase = true) } ||
+            m.teachSkills.any { it.contains(qClean, ignoreCase = true) }
+        val effectiveRating = ratingFor(m)
+        val filterOk = explicitHandleSearch ||
+            (m.experienceYears >= filter.minExperience &&
+                effectiveRating >= filter.minRating &&
+                matchesExploreMode(m, filter.mode) &&
+                matchesExploreLevel(m, filter.level) &&
+                matchesExploreLanguage(m, filter.language) &&
+                matchesExploreAvailabilityDay(m, filter.availabilityDay))
+        catOk && queryOk && filterOk
+    }
+    return when (filter.sortBy) {
+        ExploreSortOption.BEST_MATCH -> filtered.sortedWith(
+            compareByDescending<Mentor> { matchScoreFor(it) }
+                .thenByDescending { ratingFor(it) }
+                .thenByDescending { reviewsCountFor(it) }
+                .thenBy { it.name.lowercase() }
+        )
+        ExploreSortOption.HIGHEST_RATED -> filtered.sortedWith(
+            compareByDescending<Mentor> { ratingFor(it) }
+                .thenByDescending { reviewsCountFor(it) }
+                .thenByDescending { matchScoreFor(it) }
+                .thenBy { it.name.lowercase() }
+        )
+        ExploreSortOption.MOST_EXPERIENCED -> filtered.sortedWith(
+            compareByDescending<Mentor> { it.experienceYears }
+                .thenByDescending { matchScoreFor(it) }
+                .thenByDescending { ratingFor(it) }
+                .thenBy { it.name.lowercase() }
+        )
+    }
+}
+
+fun emptyExploreMessage(filter: ExploreFilterState, rawQuery: String): String {
+    val active = filter.activeFilters()
+    val hasQuery = rawQuery.trim().isNotEmpty()
+    return when {
+        active.isNotEmpty() && hasQuery ->
+            "Try removing one filter (such as \"${active.first().label}\") or broadening your search."
+        active.isNotEmpty() ->
+            "Try removing one filter (such as \"${active.first().label}\") to see more skill partners."
+        hasQuery ->
+            "Try searching another skill or clearing your search."
+        else ->
+            "No skill partners are available right now. Check back soon."
+    }
 }
 
 data class ReciprocalMatchResult(
