@@ -2220,6 +2220,25 @@ fun rollbackNotificationReadState(
     }
 }
 
+/**
+ * Resolves the unread badge count from the authoritative server notification count
+ * when available, falling back to unread state of loaded server rows.
+ */
+fun resolveUnreadNotificationBadgeCount(
+    serverUnreadCount: Int?,
+    loadedNotifications: List<UiNotification>
+): Int = (serverUnreadCount ?: loadedNotifications.count { it.unread }).coerceAtLeast(0)
+
+/**
+ * Returns true when a notification kind should render with the prominent dark unread badge.
+ */
+fun isProminentNotificationKind(kind: String): Boolean =
+    kind == "swap" ||
+        kind == "accept" ||
+        kind == "message" ||
+        kind == "class_reminder" ||
+        kind == "wallet"
+
 // ==================== SESSION RESET & PRIVACY POLICY (#35) ====================
 
 const val DEFAULT_REMEMBER_ME_ENABLED = false

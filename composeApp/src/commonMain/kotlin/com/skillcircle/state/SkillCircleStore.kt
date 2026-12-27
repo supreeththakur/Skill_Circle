@@ -175,6 +175,7 @@ import com.skillcircle.model.authDeepLinkFingerprint
 import com.skillcircle.model.classifyAuthDeepLinkError
 import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.mapBackendNotificationToUi
+import com.skillcircle.model.resolveUnreadNotificationBadgeCount
 import com.skillcircle.model.parseAuthDeepLink
 import com.skillcircle.model.validateAuthDeepLinkAccount
 import com.skillcircle.model.resetUserScopedCommunities
@@ -573,6 +574,12 @@ class SkillCircleStore {
     var isLoadingAdminReports by mutableStateOf(false)
     var adminReportsError by mutableStateOf<String?>(null)
     var hasSyncedNotifications by mutableStateOf(false)
+    var serverUnreadNotificationsCount by mutableStateOf<Int?>(null)
+        private set
+    var isLoadingNotifications by mutableStateOf(false)
+        private set
+    var notificationsError by mutableStateOf<String?>(null)
+        private set
     var reviewsRevision by mutableStateOf(0)
     var availabilityRevision by mutableStateOf(0)
     var bookedSlotsRevision by mutableStateOf(0)
@@ -628,7 +635,10 @@ class SkillCircleStore {
         get() = filterBlockedThreads(threads, blockedUserIds.toSet(), currentUserId)
 
     val unreadNotificationsCount: Int
-        get() = notifications.count { it.unread }
+        get() = resolveUnreadNotificationBadgeCount(
+            serverUnreadCount = serverUnreadNotificationsCount,
+            loadedNotifications = notifications
+        )
 
     val unreadMessagesCount: Int
         get() = visibleThreads.count { it.hasUnread }
@@ -700,6 +710,7 @@ class SkillCircleStore {
         val uid = currentUserId ?: return
         clockNowMs = currentEpochMillis()
         finalizeTimedOutCompletionsAndSync(uid)
+        dispatchDueClassRemindersAndRefresh(uid)
         refreshScheduledClasses(uid)
     }
 
@@ -995,7 +1006,7 @@ class SkillCircleStore {
     }
 
     private fun syncBadgeCount() {
-        updateAppBadgeCount(unreadMessagesCount + pendingReceivedSwapsCount)
+        updateAppBadgeCount(unreadNotificationsCount)
     }
 
     fun onAppForegroundChanged(inForeground: Boolean) {
@@ -1017,7 +1028,9 @@ class SkillCircleStore {
                 expireLocalSwapsAndSync(uid)
                 refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
                 finalizeTimedOutCompletionsAndSync(uid)
+                dispatchDueClassRemindersAndRefresh(uid)
                 refreshScheduledClasses(uid)
+                refreshNotifications(uid)
                 startRealtimeSync(uid)
                 if (notificationsEnabled) {
                     syncCurrentPushToken(uid)
@@ -1214,6 +1227,9 @@ class SkillCircleStore {
         selectedRecipientThreadIds.clear()
         notifications.clear()
         hasSyncedNotifications = false
+        serverUnreadNotificationsCount = null
+        isLoadingNotifications = false
+        notificationsError = null
         notificationsMutationSeq = 0L
         directoryUsers.clear()
         blockedUserIds.clear()
@@ -2333,6 +2349,9 @@ class SkillCircleStore {
             selectedRecipientThreadIds.clear()
             notifications.clear()
             hasSyncedNotifications = false
+            serverUnreadNotificationsCount = null
+            isLoadingNotifications = false
+            notificationsError = null
             notificationsMutationSeq = 0L
             blockedUserIds.clear()
             blockedUsers.clear()
@@ -2743,6 +2762,12 @@ class SkillCircleStore {
         if (backStack.lastOrNull() != route) {
             navTransitionKind = NavTransitionKind.PUSH
             backStack.add(route)
+        }
+        if (route == AppRoute.Notifications) {
+            currentUserId?.let { uid ->
+                dispatchDueClassRemindersAndRefresh(uid)
+                refreshNotifications(uid, showLoading = true)
+            }
         }
     }
 
@@ -5940,6 +5965,7 @@ class SkillCircleStore {
                         )
                     }
                     refreshWalletFromServer(uid)
+                    refreshNotifications(uid)
                     if (result.filledSeats == null) {
                         refreshWorkshops(uid)
                     }
@@ -6077,7 +6103,9 @@ class SkillCircleStore {
         val previousUnreadById = notifications
             .filter { it.id in targetIds }
             .associate { it.id to it.unread }
-        if (previousUnreadById.values.none { it }) return
+        val newlyReadCount = previousUnreadById.values.count { it }
+        if (newlyReadCount == 0) return
+        val previousServerCount = serverUnreadNotificationsCount
         notificationsMutationSeq += 1
         for (i in notifications.indices) {
             val n = notifications[i]
@@ -6085,15 +6113,21 @@ class SkillCircleStore {
                 notifications[i] = n.copy(unread = false)
             }
         }
+        serverUnreadNotificationsCount = previousServerCount?.let { (it - newlyReadCount).coerceAtLeast(0) }
         syncBadgeCount()
         val uid = currentUserId ?: return
         backendScope.launch {
             supabase.markNotificationsRead(targetIds, uid)
+                .onSuccess {
+                    if (currentUserId != uid) return@onSuccess
+                    refreshUnreadNotificationCount(uid)
+                }
                 .onFailure { err ->
                     if (currentUserId != uid) return@onFailure
                     val restored = rollbackNotificationReadState(notifications.toList(), previousUnreadById)
                     notifications.clear()
                     notifications.addAll(restored)
+                    serverUnreadNotificationsCount = previousServerCount
                     syncBadgeCount()
                     reportBackendError("Mark notification read", err)
                 }
@@ -6108,17 +6142,20 @@ class SkillCircleStore {
         }
         cancelSystemNotificationForSwaps()
         val previousUnreadById = notifications.associate { it.id to it.unread }
+        val previousServerCount = serverUnreadNotificationsCount
         notificationsMutationSeq += 1
         for (i in notifications.indices) {
             if (notifications[i].unread) {
                 notifications[i] = notifications[i].copy(unread = false)
             }
         }
+        serverUnreadNotificationsCount = 0
         syncBadgeCount()
         backendScope.launch {
             supabase.markAllNotificationsRead(uid)
                 .onSuccess {
                     if (currentUserId != uid) return@onSuccess
+                    refreshUnreadNotificationCount(uid)
                     showToast("All notifications marked read")
                 }
                 .onFailure { err ->
@@ -6126,6 +6163,7 @@ class SkillCircleStore {
                     val restored = rollbackNotificationReadState(notifications.toList(), previousUnreadById)
                     notifications.clear()
                     notifications.addAll(restored)
+                    serverUnreadNotificationsCount = previousServerCount
                     syncBadgeCount()
                     reportBackendError("Mark notifications read", err)
                 }
@@ -6139,10 +6177,43 @@ class SkillCircleStore {
         }
     }
 
-    private fun refreshNotifications(uid: String) {
+    fun refreshNotifications() {
+        val uid = currentUserId ?: return
+        dispatchDueClassRemindersAndRefresh(uid)
+        refreshNotifications(uid, showLoading = true)
+    }
+
+    private fun dispatchDueClassRemindersAndRefresh(uid: String) {
+        backendScope.launch {
+            val dispatched = supabase.dispatchDueClassReminders(60)
+            if (dispatched > 0 && currentUserId == uid) {
+                refreshNotifications(uid)
+            }
+        }
+    }
+
+    private fun refreshUnreadNotificationCount(uid: String) {
         val startedSeq = notificationsMutationSeq
         backendScope.launch {
-            supabase.fetchNotificationsResult(uid)
+            supabase.fetchUnreadNotificationCount(uid)
+                .onSuccess { count ->
+                    if (currentUserId != uid || notificationsMutationSeq != startedSeq) return@onSuccess
+                    serverUnreadNotificationsCount = count.coerceAtLeast(0)
+                    syncBadgeCount()
+                }
+        }
+    }
+
+    private fun refreshNotifications(uid: String, showLoading: Boolean = false) {
+        val startedSeq = notificationsMutationSeq
+        if (showLoading || !hasSyncedNotifications) {
+            isLoadingNotifications = true
+            notificationsError = null
+        }
+        backendScope.launch {
+            val listResult = supabase.fetchNotificationsResult(uid)
+            val countResult = supabase.fetchUnreadNotificationCount(uid)
+            listResult
                 .onSuccess { remoteNotifs ->
                     if (currentUserId != uid || notificationsMutationSeq != startedSeq) return@onSuccess
                     val today = currentLocalDate()
@@ -6164,8 +6235,17 @@ class SkillCircleStore {
                             )
                         }
                     )
+                    serverUnreadNotificationsCount = countResult.getOrNull()?.coerceAtLeast(0)
+                        ?: remoteNotifs.count { !it.isRead }
                     hasSyncedNotifications = true
+                    isLoadingNotifications = false
+                    notificationsError = null
                     syncBadgeCount()
+                }
+                .onFailure { err ->
+                    if (currentUserId != uid || notificationsMutationSeq != startedSeq) return@onFailure
+                    isLoadingNotifications = false
+                    notificationsError = friendlyBackendError(err)
                 }
         }
     }
@@ -6298,6 +6378,7 @@ class SkillCircleStore {
     }
 
     private fun refreshSecondaryFeatures(uid: String) {
+        dispatchDueClassRemindersAndRefresh(uid)
         refreshNotifications(uid)
         refreshBlockedUsers(uid)
         refreshWorkshops(uid)

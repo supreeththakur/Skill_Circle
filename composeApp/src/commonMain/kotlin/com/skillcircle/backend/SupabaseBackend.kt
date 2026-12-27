@@ -1814,15 +1814,44 @@ class SupabaseBackend {
 
     suspend fun markNotificationRead(notificationId: String, userId: String): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["notifications"].update(
-            buildJsonObject { put("is_read", true) }
-        ) {
-            filter {
-                eq("id", notificationId)
-                eq("recipient_id", userId)
+        runCatching {
+            c.postgrest.rpc(
+                "mark_notification_read",
+                buildJsonObject { put("p_notification_id", notificationId.trim()) }
+            )
+        }.getOrElse {
+            c.postgrest["notifications"].update(
+                buildJsonObject { put("is_read", true) }
+            ) {
+                filter {
+                    eq("id", notificationId)
+                    eq("recipient_id", userId)
+                }
             }
         }
     }
+
+    suspend fun fetchUnreadNotificationCount(userId: String): Result<Int> = runCatching {
+        val c = ensureClient()
+        runCatching {
+            c.postgrest.rpc("get_unread_notification_count").decodeAs<Int>()
+        }.getOrElse {
+            c.postgrest["notifications"].select {
+                filter {
+                    eq("recipient_id", userId)
+                    eq("is_read", false)
+                }
+            }.decodeList<NotificationRow>().size
+        }
+    }
+
+    suspend fun dispatchDueClassReminders(windowMinutes: Int = 60): Int = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "dispatch_due_class_reminders",
+            buildJsonObject { put("p_window_minutes", windowMinutes.coerceIn(5, 1440)) }
+        ).decodeAs<Int>()
+    }.getOrDefault(0)
 
     suspend fun markNotificationsRead(notificationIds: Collection<String>, userId: String): Result<Unit> = runCatching {
         val ids = notificationIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()

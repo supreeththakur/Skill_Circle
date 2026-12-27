@@ -88,6 +88,7 @@ import com.skillcircle.model.ScheduledClassStatus
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.UiNotification
+import com.skillcircle.model.isProminentNotificationKind
 import com.skillcircle.model.WEEKLY_CREDITS_ALLOWANCE
 import com.skillcircle.model.canCancelScheduledClass
 import com.skillcircle.model.canReportNoShowClass
@@ -1420,7 +1421,7 @@ fun NotificationsScreen(
                 store.onSwapTabViewed(targetTab)
                 store.navigate(AppRoute.Swap(targetTab))
             }
-            "clock" -> store.navigate(AppRoute.TimeTable)
+            "clock", "class_reminder" -> store.navigate(AppRoute.TimeTable)
             "community", "workshop" -> store.navigate(AppRoute.Community())
             "wallet" -> store.navigate(AppRoute.Wallet)
             else -> store.navigate(AppRoute.History)
@@ -1436,7 +1437,53 @@ fun NotificationsScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (combinedNotifications.isEmpty()) {
+            store.notificationsError?.let { err ->
+                item(key = "notifications_error") {
+                    GlassCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Could not load notifications",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Ink
+                            )
+                            Text(
+                                text = err,
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                            SecondaryButton(
+                                text = "Retry",
+                                height = 40.dp,
+                                onClick = { store.refreshNotifications() },
+                                modifier = Modifier.width(120.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (store.isLoadingNotifications && combinedNotifications.isEmpty()) {
+                item(key = "notifications_loading") {
+                    GlassCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Loading notifications…",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SkillCircleColors.Secondary
+                            )
+                        }
+                    }
+                }
+            } else if (combinedNotifications.isEmpty() && store.notificationsError == null) {
                 item {
                     GlassCard {
                         Column(
@@ -1451,33 +1498,63 @@ fun NotificationsScreen(
                                 color = SkillCircleColors.Ink
                             )
                             Text(
-                                text = "Swap updates, chat messages, and credit alerts will appear here.",
+                                text = "Swap updates, chat messages, class reminders, and credit alerts will appear here.",
                                 fontSize = 13.sp,
                                 color = SkillCircleColors.Secondary
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            SecondaryButton(
+                                text = "Refresh",
+                                height = 38.dp,
+                                onClick = { store.refreshNotifications() },
+                                modifier = Modifier.width(120.dp)
                             )
                         }
                     }
                 }
             } else {
                 item {
+                    val unreadCount = store.unreadNotificationsCount
+                    val sectionLabel = buildString {
+                        append(if (todayItems.isNotEmpty()) "Recent" else "Notifications")
+                        if (unreadCount > 0) {
+                            append(" · ")
+                            append(unreadCount)
+                            append(" unread")
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (todayItems.isNotEmpty()) "Recent" else "Notifications",
+                            text = sectionLabel,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = SkillCircleColors.Secondary
                         )
-                        Text(
-                            text = "Mark all read",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = SkillCircleColors.Accent,
-                            modifier = Modifier.clickable { store.markAllNotificationsRead() }
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Refresh",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SkillCircleColors.Secondary,
+                                modifier = Modifier.clickable { store.refreshNotifications() }
+                            )
+                            if (unreadCount > 0) {
+                                Text(
+                                    text = "Mark all read",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SkillCircleColors.Accent,
+                                    modifier = Modifier.clickable { store.markAllNotificationsRead() }
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1515,7 +1592,7 @@ private fun NotificationGlassCard(
     item: UiNotification,
     onClick: () -> Unit
 ) {
-    val darkBadge = item.unread && (item.kind == "swap" || item.kind == "accept" || item.kind == "message")
+    val darkBadge = item.unread && isProminentNotificationKind(item.kind)
     GlassCard(
         cornerRadius = 22.dp,
         contentPadding = PaddingValues(16.dp),
@@ -1542,7 +1619,7 @@ private fun NotificationGlassCard(
                     "message" -> ChatBubbleOutlineIcon(tint = tint, size = 18.dp)
                     "swap" -> SwapArrowsIcon(tint = tint, size = 18.dp)
                     "accept" -> CheckIcon(tint = tint, size = 18.dp)
-                    "clock" -> ClockHistoryIcon(tint = tint, size = 18.dp)
+                    "clock", "class_reminder" -> ClockHistoryIcon(tint = tint, size = 18.dp)
                     "star" -> SingleStarIcon(filled = false, tint = tint, size = 18.dp)
                     "community", "workshop" -> UsersGroupIcon(tint = tint, size = 18.dp)
                     else -> WalletCardIcon(tint = tint, size = 18.dp)

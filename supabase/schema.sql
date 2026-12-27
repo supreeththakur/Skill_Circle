@@ -7184,3 +7184,244 @@ $$;
 
 revoke execute on function public.get_mentor_contact(text) from public, anon;
 grant execute on function public.get_mentor_contact(text) to authenticated;
+
+-- 13p. Persistent server notifications: class reminders, full credit events, server unread badge RPC (#70)
+revoke all on table public.notifications from public, anon;
+revoke insert, truncate on table public.notifications from authenticated;
+grant select, update, delete on table public.notifications to authenticated;
+
+create index if not exists idx_notifications_recipient_unread
+    on public.notifications (recipient_id, created_at desc)
+    where is_read = false;
+
+-- Complete credit event notifications across earned, starter, refund, and spent ledger entries.
+create or replace function public.notify_on_credit_ledger()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if new.entry_type = 'STARTER' and new.amount > 0 then
+        perform public.create_notification_internal(
+            new.user_id,
+            'wallet',
+            'Welcome credits added (+' || new.amount::text || ')',
+            coalesce(nullif(btrim(new.title), ''), 'Starter time credits'),
+            new.reference_id
+        );
+    elsif new.entry_type in ('CLASS_COMPLETED', 'WEEKLY_REFILL', 'WORKSHOP_REFUND') and new.amount > 0 then
+        perform public.create_notification_internal(
+            new.user_id,
+            'wallet',
+            'You received +' || new.amount::text || ' time credit' || case when new.amount > 1 then 's' else '' end,
+            coalesce(nullif(btrim(new.title), ''), 'Time credit update'),
+            new.reference_id
+        );
+    elsif new.entry_type = 'WORKSHOP_JOINED' and new.amount < 0 then
+        perform public.create_notification_internal(
+            new.user_id,
+            'wallet',
+            'Spent ' || abs(new.amount)::text || ' time credit' || case when abs(new.amount) > 1 then 's' else '' end,
+            coalesce(nullif(btrim(new.title), ''), 'Workshop registration'),
+            new.reference_id
+        );
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_notify_credit_ledger on public.credit_ledger;
+create trigger trg_notify_credit_ledger
+    after insert on public.credit_ledger
+    for each row execute procedure public.notify_on_credit_ledger();
+
+-- Authoritative server-side unread count & single mark-read RPCs scoped to auth.uid().
+create or replace function public.get_unread_notification_count()
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_count int := 0;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    select count(*)::int into v_count
+    from public.notifications
+    where recipient_id = v_uid
+      and is_read = false;
+    return coalesce(v_count, 0);
+end;
+$$;
+
+revoke execute on function public.get_unread_notification_count() from public, anon;
+grant execute on function public.get_unread_notification_count() to authenticated;
+
+create or replace function public.mark_notification_read(p_notification_id text)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_count int := 0;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if nullif(btrim(coalesce(p_notification_id, '')), '') is null then
+        return false;
+    end if;
+    update public.notifications
+    set is_read = true
+    where id = btrim(p_notification_id)
+      and recipient_id = v_uid
+      and is_read = false;
+    get diagnostics v_count = row_count;
+    return v_count > 0;
+end;
+$$;
+
+revoke execute on function public.mark_notification_read(text) from public, anon;
+grant execute on function public.mark_notification_read(text) to authenticated;
+
+-- Server-side class reminder tracking & idempotent dispatch RPC (#70).
+alter table public.scheduled_classes
+    add column if not exists reminder_sent_at timestamptz;
+
+create index if not exists idx_scheduled_classes_reminder_pending
+    on public.scheduled_classes (class_date)
+    where status in ('scheduled', 'rescheduled') and reminder_sent_at is null;
+
+create or replace function public.enforce_scheduled_class_reminder_invariants()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' then
+        if current_user in ('anon', 'authenticated') then
+            new.reminder_sent_at := null;
+        end if;
+        return new;
+    end if;
+
+    if new.class_date is distinct from old.class_date
+       or new.timing_label is distinct from old.timing_label
+       or (new.status = 'rescheduled' and old.status is distinct from 'rescheduled') then
+        new.reminder_sent_at := null;
+    elsif current_user in ('anon', 'authenticated')
+          and new.reminder_sent_at is distinct from old.reminder_sent_at then
+        raise exception 'Class reminder state is managed by the server';
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.enforce_scheduled_class_reminder_invariants() from public, anon, authenticated;
+
+drop trigger if exists trg_scheduled_classes_reminder_invariants on public.scheduled_classes;
+create trigger trg_scheduled_classes_reminder_invariants
+    before insert or update on public.scheduled_classes
+    for each row execute procedure public.enforce_scheduled_class_reminder_invariants();
+
+create or replace function public.dispatch_due_class_reminders(p_window_minutes int default 60)
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_jwt_role text := coalesce(
+        nullif(current_setting('request.jwt.claim.role', true), ''),
+        case
+            when nullif(current_setting('request.jwt.claims', true), '') is not null
+                then (current_setting('request.jwt.claims', true)::jsonb ->> 'role')
+            else null
+        end,
+        ''
+    );
+    v_window int := greatest(5, least(coalesce(p_window_minutes, 60), 1440));
+    v_now timestamptz := now();
+    v_row record;
+    v_start_at timestamptz;
+    v_class_date date;
+    v_start_min int;
+    v_updated_id text;
+    v_count int := 0;
+begin
+    if v_uid is null and (v_jwt_role = 'anon' or v_jwt_role = 'authenticated') then
+        raise exception 'Authentication required';
+    end if;
+
+    for v_row in
+        select
+            sc.id,
+            sc.user_id,
+            sc.partner_id,
+            sc.month_name,
+            sc.day_of_month,
+            sc.year,
+            sc.class_date,
+            sc.timing_label,
+            sc.topic
+        from public.scheduled_classes sc
+        where sc.status in ('scheduled', 'rescheduled')
+          and sc.reminder_sent_at is null
+          and (v_uid is null or sc.user_id = v_uid or sc.partner_id = v_uid)
+        for update skip locked
+    loop
+        v_class_date := coalesce(
+            v_row.class_date,
+            public.parse_scheduled_class_date(v_row.year, v_row.month_name, v_row.day_of_month)
+        );
+        v_start_min := public.parse_timing_start_minutes(v_row.timing_label);
+        if v_class_date is null or v_start_min is null then
+            continue;
+        end if;
+
+        v_start_at := (v_class_date::timestamp + make_interval(mins => v_start_min)) at time zone 'UTC';
+        if v_start_at >= (v_now - interval '5 minutes')
+           and v_start_at <= (v_now + make_interval(mins => v_window)) then
+            update public.scheduled_classes
+            set reminder_sent_at = v_now
+            where id = v_row.id
+              and reminder_sent_at is null
+            returning id into v_updated_id;
+
+            if v_updated_id is not null then
+                perform public.create_notification_internal(
+                    v_row.user_id,
+                    'class_reminder',
+                    'Upcoming class: ' || coalesce(nullif(btrim(v_row.topic), ''), 'SkillCircle session'),
+                    v_row.day_of_month::text || ' ' || v_row.month_name || ' · ' || v_row.timing_label,
+                    v_row.id
+                );
+                v_count := v_count + 1;
+
+                if v_row.partner_id is not null and v_row.partner_id <> v_row.user_id then
+                    perform public.create_notification_internal(
+                        v_row.partner_id,
+                        'class_reminder',
+                        'Upcoming class: ' || coalesce(nullif(btrim(v_row.topic), ''), 'SkillCircle session'),
+                        v_row.day_of_month::text || ' ' || v_row.month_name || ' · ' || v_row.timing_label,
+                        v_row.id
+                    );
+                    v_count := v_count + 1;
+                end if;
+            end if;
+        end if;
+    end loop;
+
+    return v_count;
+end;
+$$;
+
+revoke execute on function public.dispatch_due_class_reminders(int) from public, anon;
+grant execute on function public.dispatch_due_class_reminders(int) to authenticated;

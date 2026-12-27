@@ -189,7 +189,9 @@ import com.skillcircle.model.isAllowedExternalWebUrl
 import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.isFutureScheduledSlot
 import com.skillcircle.model.isUserScopedStorageKey
+import com.skillcircle.model.isProminentNotificationKind
 import com.skillcircle.model.mapBackendNotificationToUi
+import com.skillcircle.model.resolveUnreadNotificationBadgeCount
 import com.skillcircle.model.matchesMemberSearchLiterally
 import com.skillcircle.model.normalizeSearchPage
 import com.skillcircle.model.parseAuthDeepLink
@@ -2803,5 +2805,54 @@ class SkillCircleFeaturesTest {
         assertNotNull(validatePasswordChange("StrongPass1", ""))
         assertNotNull(validatePasswordChange("StrongPass1", "StrongPass2"))
         assertNull(validatePasswordChange("StrongPass1", "StrongPass1"))
+    }
+
+    @Test
+    fun serverNotificationBadgeAndClassReminderKindRulesWork() {
+        val today = CalendarDate(2026, 12, 27)
+        val utcConverter: (Long) -> Pair<CalendarDate, Int> = { ms ->
+            val daySize = 86_400_000L
+            val day = ms / daySize
+            val mod = (ms % daySize).coerceAtLeast(0L)
+            CalendarDate.fromEpochDay(day) to (mod / 60_000L).toInt()
+        }
+        val reminder = mapBackendNotificationToUi(
+            id = "ntf_rem_1",
+            type = "class_reminder",
+            title = "Upcoming class: Coroutines",
+            body = "27 Dec · 17:00 - 18:00",
+            relatedId = "cls_1",
+            isRead = false,
+            createdAt = "2026-12-27T16:30:00Z",
+            today = today,
+            toLocalDateTime = utcConverter,
+            swaps = emptyList()
+        )
+        val readWallet = mapBackendNotificationToUi(
+            id = "ntf_wal_1",
+            type = "wallet",
+            title = "Spent 2 time credits",
+            body = "Design Systems Lab",
+            relatedId = "ws_1",
+            isRead = true,
+            createdAt = "2026-12-27T10:00:00Z",
+            today = today,
+            toLocalDateTime = utcConverter,
+            swaps = emptyList()
+        )
+
+        // Authoritative server count takes precedence over local list length; falls back to loaded rows
+        assertEquals(7, resolveUnreadNotificationBadgeCount(serverUnreadCount = 7, loadedNotifications = listOf(reminder, readWallet)))
+        assertEquals(0, resolveUnreadNotificationBadgeCount(serverUnreadCount = -3, loadedNotifications = listOf(reminder)))
+        assertEquals(1, resolveUnreadNotificationBadgeCount(serverUnreadCount = null, loadedNotifications = listOf(reminder, readWallet)))
+
+        // Prominent unread badge styling covers swap, accept, message, class_reminder, and wallet
+        assertTrue(isProminentNotificationKind("swap"))
+        assertTrue(isProminentNotificationKind("accept"))
+        assertTrue(isProminentNotificationKind("message"))
+        assertTrue(isProminentNotificationKind("class_reminder"))
+        assertTrue(isProminentNotificationKind("wallet"))
+        assertFalse(isProminentNotificationKind("info"))
+        assertFalse(isProminentNotificationKind("star"))
     }
 }

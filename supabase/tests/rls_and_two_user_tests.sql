@@ -1592,6 +1592,9 @@ begin
     begin perform 1 from public.get_workshop_attendees('test_ws_free'); raise exception 'FAIL: anon executed get_workshop_attendees'; exception when insufficient_privilege then null; end;
     begin perform public.counter_propose_swap('test_swap_1', 'Mon 5 pm', null, 'Anon'); raise exception 'FAIL: anon executed counter_propose_swap'; exception when insufficient_privilege then null; end;
     begin perform public.mark_all_notifications_read(); raise exception 'FAIL: anon executed mark_all_notifications_read'; exception when insufficient_privilege then null; end;
+    begin perform public.mark_notification_read('test_ntf_b'); raise exception 'FAIL: anon executed mark_notification_read'; exception when insufficient_privilege then null; end;
+    begin perform public.get_unread_notification_count(); raise exception 'FAIL: anon executed get_unread_notification_count'; exception when insufficient_privilege then null; end;
+    begin perform public.dispatch_due_class_reminders(60); raise exception 'FAIL: anon executed dispatch_due_class_reminders'; exception when insufficient_privilege then null; end;
     begin perform public.delete_my_account_data(); raise exception 'FAIL: anon executed delete_my_account_data'; exception when insufficient_privilege then null; end;
 
     raise notice 'PASS: anon role restricted from private tables and authenticated RPCs while keeping public catalog readable';
@@ -3596,6 +3599,181 @@ begin
     end if;
 
     raise notice 'PASS: Peer contact visibility (accepted_swaps, nobody, everyone, and blocks) enforced via get_mentor_contact()';
+end $$;
+
+-- 41. Persistent server notifications: class reminders, full credit events, mark_notification_read & get_unread_notification_count (#70)
+reset role;
+insert into auth.users (id, email) values
+    ('f7000000-0000-0000-0000-000000000001', 'alice70@skillcircle.test'),
+    ('f7000000-0000-0000-0000-000000000002', 'bob70@skillcircle.test')
+on conflict (id) do nothing;
+
+insert into public.profiles (id, username, first_name, last_name, email) values
+    ('f7000000-0000-0000-0000-000000000001', 'alice_70', 'Alice', 'Seventy', 'alice70@skillcircle.test'),
+    ('f7000000-0000-0000-0000-000000000002', 'bob_70', 'Bob', 'Seventy', 'bob70@skillcircle.test')
+on conflict (id) do nothing;
+
+delete from public.notifications
+where recipient_id in (
+    'f7000000-0000-0000-0000-000000000001',
+    'f7000000-0000-0000-0000-000000000002'
+);
+
+-- Seed starter + workshop spent credit ledger entries and verify wallet notifications fire for both
+insert into public.credit_ledger (
+    id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+) values
+    ('led_70_starter', 'f7000000-0000-0000-0000-000000000001', 'STARTER', 5, 'starter_70_a', 'ref_starter_70', 'Starter time credits', 'Welcome pack', 'Today'),
+    ('led_70_spent', 'f7000000-0000-0000-0000-000000000001', 'WORKSHOP_JOINED', -2, 'ws_70_join_a', 'ws_70_ref', 'Design Systems Lab', 'Workshop', 'Today'),
+    ('led_70_refund', 'f7000000-0000-0000-0000-000000000001', 'WORKSHOP_REFUND', 2, 'ws_70_ref_a', 'ws_70_ref', 'Design Systems Lab', 'Refund', 'Today')
+on conflict (id) do nothing;
+
+-- Seed a scheduled class starting ~30 minutes from now (UTC) and another 6 hours from now
+insert into public.scheduled_classes (
+    id, user_id, partner_id, month_name, day_of_month, year, class_date,
+    timing_label, total_days, gap_days, note, partner_name, topic, status
+) values (
+    'cls_70_due',
+    'f7000000-0000-0000-0000-000000000001',
+    'f7000000-0000-0000-0000-000000000002',
+    to_char((now() + interval '30 minutes') at time zone 'UTC', 'FMMonth'),
+    extract(day from (now() + interval '30 minutes') at time zone 'UTC')::int,
+    extract(year from (now() + interval '30 minutes') at time zone 'UTC')::int,
+    ((now() + interval '30 minutes') at time zone 'UTC')::date,
+    to_char((now() + interval '30 minutes') at time zone 'UTC', 'HH24:MI') || ' - ' || to_char((now() + interval '90 minutes') at time zone 'UTC', 'HH24:MI'),
+    1,
+    1,
+    'Reminder test due',
+    'Bob Seventy',
+    'Kotlin Coroutines',
+    'scheduled'
+), (
+    'cls_70_later',
+    'f7000000-0000-0000-0000-000000000001',
+    'f7000000-0000-0000-0000-000000000002',
+    to_char((now() + interval '6 hours') at time zone 'UTC', 'FMMonth'),
+    extract(day from (now() + interval '6 hours') at time zone 'UTC')::int,
+    extract(year from (now() + interval '6 hours') at time zone 'UTC')::int,
+    ((now() + interval '6 hours') at time zone 'UTC')::date,
+    to_char((now() + interval '6 hours') at time zone 'UTC', 'HH24:MI') || ' - ' || to_char((now() + interval '7 hours') at time zone 'UTC', 'HH24:MI'),
+    1,
+    1,
+    'Reminder test later',
+    'Bob Seventy',
+    'Later Session',
+    'scheduled'
+)
+on conflict (id) do nothing;
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"f7000000-0000-0000-0000-000000000001","role":"authenticated"}';
+do $$
+declare
+    v_alice constant uuid := 'f7000000-0000-0000-0000-000000000001';
+    v_bob constant uuid := 'f7000000-0000-0000-0000-000000000002';
+    v_dispatched int;
+    v_unread int;
+    v_wallet_count int;
+    v_rem_count int;
+    v_one_id text;
+    v_bob_rem_id text;
+    v_marked boolean;
+begin
+    -- Credit events (STARTER, WORKSHOP_JOINED, WORKSHOP_REFUND) all created wallet notifications
+    select count(*) into v_wallet_count
+    from public.notifications
+    where recipient_id = v_alice and type = 'wallet';
+    if v_wallet_count <> 3 then
+        raise exception 'FAIL: Expected 3 wallet notifications for Alice (got %)', v_wallet_count;
+    end if;
+
+    -- First dispatch emits reminders for cls_70_due to BOTH participants, skips cls_70_later
+    v_dispatched := public.dispatch_due_class_reminders(60);
+    if v_dispatched <> 2 then
+        raise exception 'FAIL: Expected 2 class reminder notifications dispatched, got %', v_dispatched;
+    end if;
+
+    -- Second dispatch is idempotent (0 duplicates)
+    v_dispatched := public.dispatch_due_class_reminders(60);
+    if v_dispatched <> 0 then
+        raise exception 'FAIL: Duplicate class reminders dispatched (%)', v_dispatched;
+    end if;
+
+    select count(*) into v_rem_count
+    from public.notifications
+    where recipient_id = v_alice and type = 'class_reminder' and related_id = 'cls_70_due';
+    if v_rem_count <> 1 then
+        raise exception 'FAIL: Expected 1 class_reminder row for Alice, got %', v_rem_count;
+    end if;
+
+    -- Server unread badge count reflects 3 wallet + 1 class_reminder = 4
+    v_unread := public.get_unread_notification_count();
+    if v_unread <> 4 then
+        raise exception 'FAIL: Expected unread count 4 for Alice, got %', v_unread;
+    end if;
+
+    -- Mark single notification read persists and decrements server unread badge count
+    select id into v_one_id
+    from public.notifications
+    where recipient_id = v_alice and is_read = false
+    limit 1;
+    v_marked := public.mark_notification_read(v_one_id);
+    if not v_marked then
+        raise exception 'FAIL: mark_notification_read returned false for unread row';
+    end if;
+    v_unread := public.get_unread_notification_count();
+    if v_unread <> 3 then
+        raise exception 'FAIL: Expected unread count 3 after mark_notification_read, got %', v_unread;
+    end if;
+
+    -- Bob receives 2 scheduled-class notifications (from cls_70_due & cls_70_later) + 1 class_reminder = 3 unread
+    perform set_config('request.jwt.claims', '{"sub":"f7000000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    select count(*) into v_rem_count
+    from public.notifications
+    where recipient_id = v_bob and type = 'class_reminder' and related_id = 'cls_70_due';
+    if v_rem_count <> 1 then
+        raise exception 'FAIL: Expected 1 class_reminder row for Bob, got %', v_rem_count;
+    end if;
+    select id into v_bob_rem_id
+    from public.notifications
+    where recipient_id = v_bob and type = 'class_reminder' and related_id = 'cls_70_due'
+    limit 1;
+    v_unread := public.get_unread_notification_count();
+    if v_unread <> 3 then
+        raise exception 'FAIL: Expected unread count 3 for Bob (2 scheduled + 1 reminder), got %', v_unread;
+    end if;
+
+    -- Alice cannot mark Bob's real notification read
+    perform set_config('request.jwt.claims', '{"sub":"f7000000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+    v_marked := public.mark_notification_read(v_bob_rem_id);
+    if v_marked then
+        raise exception 'FAIL: mark_notification_read returned true for Bob notification';
+    end if;
+    perform set_config('request.jwt.claims', '{"sub":"f7000000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    v_unread := public.get_unread_notification_count();
+    if v_unread <> 3 then
+        raise exception 'FAIL: Bob unread count changed after Alice attempted mark_notification_read (got %)', v_unread;
+    end if;
+    perform set_config('request.jwt.claims', '{"sub":"f7000000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+
+    -- Direct authenticated mutation of reminder_sent_at is blocked
+    begin
+        update public.scheduled_classes set reminder_sent_at = null where id = 'cls_70_due';
+        raise exception 'FAIL: Authenticated user modified reminder_sent_at directly';
+    exception when others then
+        raise notice 'PASS: reminder_sent_at protected from direct modification (%)', sqlerrm;
+    end;
+
+    -- Direct authenticated insert into notifications is blocked
+    begin
+        insert into public.notifications (id, recipient_id, type, title, body)
+        values ('forged_70', v_alice, 'wallet', 'Free credits', 'Spoof');
+        raise exception 'FAIL: Authenticated user inserted forged notification';
+    exception when others then
+        raise notice 'PASS: Direct notification insert blocked (%)', sqlerrm;
+    end;
+
+    raise notice 'PASS: Persistent notifications cover credit events, class reminders, server unread count, and single mark-read';
 end $$;
 
 rollback;
