@@ -73,12 +73,43 @@ object AppleChromeBridge {
     var onUserTabSelected: ((Int) -> Unit)? = null
     var onAdminTabSelected: ((Int) -> Unit)? = null
 
+    val isNativeChromeActive: Boolean
+        get() = usesNativeAppleChrome
+
     fun selectTabFromSwift(index: Int, isAdmin: Boolean) {
         if (isAdmin) {
             onAdminTabSelected?.invoke(index)
         } else {
             onUserTabSelected?.invoke(index)
         }
+    }
+
+    fun syncState(
+        showTabBar: Boolean,
+        isAdminBar: Boolean,
+        selectedTabIndex: Int,
+        hasUnreadMessages: Boolean,
+        hasPendingSwaps: Boolean,
+        toastMessage: String?
+    ) {
+        syncAppleChrome(
+            showTabBar = showTabBar,
+            isAdminBar = isAdminBar,
+            selectedTabIndex = selectedTabIndex,
+            hasUnreadMessages = hasUnreadMessages,
+            hasPendingSwaps = hasPendingSwaps,
+            toastMessage = toastMessage
+        )
+    }
+
+    fun bindTabCallbacks(
+        onSelectUserTab: (Int) -> Unit,
+        onSelectAdminTab: (Int) -> Unit
+    ) {
+        bindNativeAppleTabCallbacks(
+            onSelectUserTab = onSelectUserTab,
+            onSelectAdminTab = onSelectAdminTab
+        )
     }
 }
 
@@ -522,6 +553,68 @@ private fun findTopViewController(): UIViewController? {
     return controller
 }
 
+private fun presentIosPhotoPicker(
+    topController: UIViewController?,
+    animated: Boolean = true,
+    onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit,
+    onError: (String) -> Unit
+): Boolean {
+    if (topController == null) {
+        onError("Unable to open the photo picker right now. Please try again.")
+        return false
+    }
+    if (topController is PHPickerViewController || topController.isBeingPresented()) {
+        return false
+    }
+    if (topController.presentedViewController?.isBeingDismissed() == true) {
+        onError("Please wait a moment and try opening the photo picker again.")
+        return false
+    }
+    // PHPickerViewController runs out-of-process without requiring photo library permission
+    // (including when access is not determined, limited, or denied), sharing only the selected image (#49).
+    if (activePickerDelegate != null) {
+        // Recover cleanly if a previous picker was dismissed externally without firing a callback.
+        activePickerDelegate = null
+    }
+    val requestId = ++currentPickRequestId
+    val config = PHPickerConfiguration().apply {
+        selectionLimit = 1
+        filter = PHPickerFilter.imagesFilter()
+    }
+    val picker = PHPickerViewController(configuration = config)
+    val delegate = IosPHPickerDelegate(
+        requestId = requestId,
+        onResult = onImagePicked,
+        onError = onError,
+        onFinished = { finishedDelegate ->
+            if (activePickerDelegate === finishedDelegate) {
+                activePickerDelegate = null
+            }
+        }
+    )
+    activePickerDelegate = delegate
+    picker.delegate = delegate
+    picker.presentationController?.delegate = delegate
+    topController.presentViewController(picker, animated = animated, completion = null)
+    return true
+}
+
+object ApplePhotoPickerBridge {
+    val hasActiveDelegate: Boolean
+        get() = activePickerDelegate != null
+
+    fun presentFromSwift(
+        presenter: UIViewController?,
+        animated: Boolean,
+        onError: (String) -> Unit
+    ): Boolean = presentIosPhotoPicker(
+        topController = presenter,
+        animated = animated,
+        onImagePicked = { _, _, _ -> },
+        onError = onError
+    )
+}
+
 @Composable
 actual fun rememberPhotoPicker(
     onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit,
@@ -531,48 +624,16 @@ actual fun rememberPhotoPicker(
     val currentOnError by rememberUpdatedState(onError)
     return remember {
         launch@{
-            val topController = findTopViewController()
-            if (topController == null) {
-                currentOnError("Unable to open the photo picker right now. Please try again.")
-                return@launch
-            }
-            if (topController is PHPickerViewController || topController.isBeingPresented()) {
-                return@launch
-            }
-            if (topController.presentedViewController?.isBeingDismissed() == true) {
-                currentOnError("Please wait a moment and try opening the photo picker again.")
-                return@launch
-            }
-            // PHPickerViewController runs out-of-process without requiring photo library permission
-            // (including when access is not determined, limited, or denied), sharing only the selected image (#49).
-            if (activePickerDelegate != null) {
-                // Recover cleanly if a previous picker was dismissed externally without firing a callback.
-                activePickerDelegate = null
-            }
-            val requestId = ++currentPickRequestId
-            val config = PHPickerConfiguration().apply {
-                selectionLimit = 1
-                filter = PHPickerFilter.imagesFilter()
-            }
-            val picker = PHPickerViewController(configuration = config)
-            val delegate = IosPHPickerDelegate(
-                requestId = requestId,
-                onResult = { bmp, rawBytes, tag ->
+            presentIosPhotoPicker(
+                topController = findTopViewController(),
+                animated = true,
+                onImagePicked = { bmp, rawBytes, tag ->
                     currentOnImagePicked(bmp, rawBytes, tag)
                 },
                 onError = { message ->
                     currentOnError(message)
-                },
-                onFinished = { finishedDelegate ->
-                    if (activePickerDelegate === finishedDelegate) {
-                        activePickerDelegate = null
-                    }
                 }
             )
-            activePickerDelegate = delegate
-            picker.delegate = delegate
-            picker.presentationController?.delegate = delegate
-            topController.presentViewController(picker, animated = true, completion = null)
         }
     }
 }

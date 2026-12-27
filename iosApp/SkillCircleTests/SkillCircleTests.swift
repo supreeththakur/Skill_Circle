@@ -1,14 +1,227 @@
 import XCTest
 import CoreGraphics
+import PhotosUI
 import Security
+import UIKit
 import UserNotifications
 @testable import SkillCircle
 import ComposeApp
 
 final class SkillCircleTests: XCTestCase {
+    func testAppLaunchInitializesBridgesAndRootViewController() {
+        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.supreeththakur.skillcircle")
+        XCTAssertNotNil(AppleKeychainBridge.shared.onSave, "Keychain save bridge must be bound on app launch")
+        XCTAssertNotNil(AppleKeychainBridge.shared.onLoad, "Keychain load bridge must be bound on app launch")
+        XCTAssertNotNil(AppleKeychainBridge.shared.onDelete, "Keychain delete bridge must be bound on app launch")
+        XCTAssertNotNil(AppleNotificationBridge.shared.onRequestPermission, "Notification permission bridge must be bound on app launch")
+        XCTAssertNotNil(AppleNotificationBridge.shared.onShowNotification, "Notification display bridge must be bound on app launch")
+        XCTAssertNotNil(AppleNotificationBridge.shared.onScheduleReminder, "Reminder scheduling bridge must be bound on app launch")
+        XCTAssertNotNil(AppleNotificationBridge.shared.onCancelReminder, "Reminder cancellation bridge must be bound on app launch")
+        XCTAssertNotNil(AppleNotificationBridge.shared.onUpdateBadge, "Badge update bridge must be bound on app launch")
+
+        let composeController = MainViewControllerKt.MainViewController()
+        XCTAssertNotNil(composeController, "MainViewController() must construct a UIViewController host")
+
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        if let rootController = windows.first(where: { $0.isKeyWindow })?.rootViewController ?? windows.first?.rootViewController {
+            XCTAssertNotNil(rootController.view, "Hosted root view controller must load a view")
+        }
+    }
+
     func testChromeBridgeInitialState() {
         let state = AppleChromeBridge.shared.lastState
         XCTAssertNotNil(state)
+    }
+
+    func testChromeBridgeSyncsTabStateAndDeduplicatesUnchangedState() {
+        let bridge = AppleChromeBridge.shared
+        let prevOnStateChanged = bridge.onStateChanged
+        let prevState = bridge.lastState
+        defer {
+            bridge.onStateChanged = prevOnStateChanged
+            bridge.lastState = prevState
+        }
+
+        bridge.onStateChanged = nil
+        XCTAssertFalse(bridge.isNativeChromeActive)
+
+        var received: [AppleChromeState] = []
+        bridge.onStateChanged = { state in
+            received.append(state)
+        }
+        XCTAssertTrue(bridge.isNativeChromeActive)
+
+        bridge.syncState(
+            showTabBar: true,
+            isAdminBar: false,
+            selectedTabIndex: 2,
+            hasUnreadMessages: true,
+            hasPendingSwaps: true,
+            toastMessage: "Saved"
+        )
+        XCTAssertEqual(received.count, 1)
+        XCTAssertTrue(bridge.lastState.showTabBar)
+        XCTAssertFalse(bridge.lastState.isAdminBar)
+        XCTAssertEqual(bridge.lastState.selectedTabIndex, 2)
+        XCTAssertTrue(bridge.lastState.hasUnreadMessages)
+        XCTAssertTrue(bridge.lastState.hasPendingSwaps)
+        XCTAssertEqual(bridge.lastState.toastMessage, "Saved")
+
+        // Identical consecutive state must be deduplicated and not re-emitted.
+        bridge.syncState(
+            showTabBar: true,
+            isAdminBar: false,
+            selectedTabIndex: 2,
+            hasUnreadMessages: true,
+            hasPendingSwaps: true,
+            toastMessage: "Saved"
+        )
+        XCTAssertEqual(received.count, 1)
+
+        bridge.syncState(
+            showTabBar: true,
+            isAdminBar: true,
+            selectedTabIndex: 1,
+            hasUnreadMessages: false,
+            hasPendingSwaps: false,
+            toastMessage: nil
+        )
+        XCTAssertEqual(received.count, 2)
+        XCTAssertTrue(bridge.lastState.isAdminBar)
+        XCTAssertEqual(bridge.lastState.selectedTabIndex, 1)
+        XCTAssertFalse(bridge.lastState.hasUnreadMessages)
+        XCTAssertFalse(bridge.lastState.hasPendingSwaps)
+        XCTAssertNil(bridge.lastState.toastMessage)
+    }
+
+    func testChromeBridgeRoutesUserAndAdminTabSelections() {
+        let bridge = AppleChromeBridge.shared
+        let prevUserHandler = bridge.onUserTabSelected
+        let prevAdminHandler = bridge.onAdminTabSelected
+        defer {
+            bridge.onUserTabSelected = prevUserHandler
+            bridge.onAdminTabSelected = prevAdminHandler
+        }
+
+        var userTabs: [Int32] = []
+        var adminTabs: [Int32] = []
+        bridge.bindTabCallbacks(
+            onSelectUserTab: { idx in
+                userTabs.append(idx.intValue)
+            },
+            onSelectAdminTab: { idx in
+                adminTabs.append(idx.intValue)
+            }
+        )
+
+        bridge.selectTabFromSwift(index: 0, isAdmin: false)
+        bridge.selectTabFromSwift(index: 2, isAdmin: false)
+        // Re-tapping Home (0) must still forward so nested sub-routes reset to the tab root.
+        bridge.selectTabFromSwift(index: 0, isAdmin: false)
+        XCTAssertEqual(userTabs, [0, 2, 0])
+        XCTAssertTrue(adminTabs.isEmpty)
+
+        bridge.selectTabFromSwift(index: 1, isAdmin: true)
+        bridge.selectTabFromSwift(index: 3, isAdmin: true)
+        XCTAssertEqual(adminTabs, [1, 3])
+        XCTAssertEqual(userTabs, [0, 2, 0])
+    }
+
+    func testApplePhotoPickerBridgePresentsConfiguresAndCleansUp() throws {
+        var errors: [String] = []
+        let missingPresenterResult = ApplePhotoPickerBridge.shared.presentFromSwift(
+            presenter: nil,
+            animated: false,
+            onError: { message in
+                errors.append(message)
+            }
+        )
+        XCTAssertFalse(missingPresenterResult)
+        XCTAssertFalse(errors.isEmpty, "Missing presenter must report an error instead of failing silently")
+        XCTAssertFalse(ApplePhotoPickerBridge.shared.hasActiveDelegate)
+
+        errors.removeAll()
+        let activeScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive })
+            ?? UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        let prevKeyWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })
+
+        let window: UIWindow
+        if let scene = activeScene {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: UIScreen.main.bounds)
+        }
+        let hostVC = UIViewController()
+        window.rootViewController = hostVC
+        window.makeKeyAndVisible()
+        defer {
+            hostVC.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+            prevKeyWindow?.makeKeyAndVisible()
+        }
+
+        let presented = ApplePhotoPickerBridge.shared.presentFromSwift(
+            presenter: hostVC,
+            animated: false,
+            onError: { message in
+                errors.append(message)
+            }
+        )
+        XCTAssertTrue(presented)
+        XCTAssertTrue(errors.isEmpty)
+        XCTAssertTrue(ApplePhotoPickerBridge.shared.hasActiveDelegate)
+
+        let picker = try XCTUnwrap(hostVC.presentedViewController as? PHPickerViewController)
+        XCTAssertEqual(picker.configuration.selectionLimit, 1)
+        XCTAssertEqual(picker.configuration.filter, .images)
+        XCTAssertNotNil(picker.delegate)
+        XCTAssertNotNil(picker.presentationController?.delegate)
+
+        // Duplicate presentation while picker is already visible must be ignored.
+        let duplicateResult = ApplePhotoPickerBridge.shared.presentFromSwift(
+            presenter: picker,
+            animated: false,
+            onError: { message in
+                errors.append(message)
+            }
+        )
+        XCTAssertFalse(duplicateResult)
+        XCTAssertTrue(errors.isEmpty)
+
+        // Cancelling the picker must dismiss it and clear activePickerDelegate (#49).
+        picker.delegate?.picker(picker, didFinishPicking: [])
+        let clearedPredicate = NSPredicate(block: { _, _ in
+            !ApplePhotoPickerBridge.shared.hasActiveDelegate && hostVC.presentedViewController == nil
+        })
+        let clearedExpectation = XCTNSPredicateExpectation(predicate: clearedPredicate, object: nil)
+        wait(for: [clearedExpectation], timeout: 6.0)
+        XCTAssertFalse(ApplePhotoPickerBridge.shared.hasActiveDelegate)
+        XCTAssertNil(hostVC.presentedViewController)
+
+        // Interactive swipe-down dismissal must also clear activePickerDelegate (#49).
+        let presentedSecond = ApplePhotoPickerBridge.shared.presentFromSwift(
+            presenter: hostVC,
+            animated: false,
+            onError: { message in
+                errors.append(message)
+            }
+        )
+        XCTAssertTrue(presentedSecond)
+        XCTAssertTrue(ApplePhotoPickerBridge.shared.hasActiveDelegate)
+        let secondPicker = try XCTUnwrap(hostVC.presentedViewController as? PHPickerViewController)
+        let presentationController = try XCTUnwrap(secondPicker.presentationController)
+        secondPicker.presentationController?.delegate?.presentationControllerDidDismiss?(presentationController)
+        XCTAssertFalse(ApplePhotoPickerBridge.shared.hasActiveDelegate)
     }
 
     func testBackHandlerBridgeRespectsEnabledFlag() {

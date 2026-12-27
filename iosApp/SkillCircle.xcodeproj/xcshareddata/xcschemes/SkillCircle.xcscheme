@@ -21,6 +21,20 @@
                ReferencedContainer = "container:SkillCircle.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "B01A00062B00000100000002"
+               BuildableName = "SkillCircleTests.xctest"
+               BlueprintName = "SkillCircleTests"
+               ReferencedContainer = "container:SkillCircle.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction

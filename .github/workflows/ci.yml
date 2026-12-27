@@ -114,8 +114,8 @@ jobs:
 
   ios:
     name: iOS Build & Smoke Tests
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -130,7 +130,7 @@ jobs:
       - name: Build and test iOS simulator target
         run: |
           set -euo pipefail
-          SIM_ID="$(xcrun simctl list devices available -j | python3 -c '
+          SIM_INFO="$(xcrun simctl list devices available -j | python3 -c '
           import json, re, sys
           data = json.load(sys.stdin)
           candidates = []
@@ -145,24 +145,36 @@ jobs:
                   name = d.get("name", "")
                   if "iPhone" in name:
                       is_base = 1 if ("Pro" not in name and "Plus" not in name and "mini" not in name and "e" != name[-1:]) else 0
-                      candidates.append((version, is_base, name, d["udid"]))
+                      candidates.append((version, is_base, name, runtime, d["udid"]))
           if not candidates:
               sys.exit("No available iPhone simulator found.")
           candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-          print(candidates[0][3])
+          _, _, name, runtime, udid = candidates[0]
+          print(f"{udid}|{name}|{runtime}")
           ')"
+          SIM_ID="${SIM_INFO%%|*}"
           if [ -z "$SIM_ID" ]; then
             echo "::error::Could not determine an available iOS simulator UDID."
             exit 1
           fi
-          echo "Selected iOS Simulator UDID: ${SIM_ID}"
+          echo "Selected iOS Simulator: ${SIM_INFO}"
+          mkdir -p "${RUNNER_TEMP}/ios-results"
           xcodebuild \
             -project iosApp/SkillCircle.xcodeproj \
             -scheme SkillCircle \
             -sdk iphonesimulator \
             -destination "platform=iOS Simulator,id=${SIM_ID}" \
+            -resultBundlePath "${RUNNER_TEMP}/ios-results/SkillCircleTests.xcresult" \
             CODE_SIGNING_ALLOWED=NO \
             build test
+
+      - name: Upload iOS test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skillcircle-ios-test-results
+          path: ${{ runner.temp }}/ios-results/SkillCircleTests.xcresult
+          if-no-files-found: warn
 
   supabase-rls:
     name: Supabase Schema & Two-User RLS Tests
