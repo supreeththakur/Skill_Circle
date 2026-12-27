@@ -1,4 +1,5 @@
 import XCTest
+import CoreGraphics
 import Security
 import UserNotifications
 @testable import SkillCircle
@@ -23,6 +24,99 @@ final class SkillCircleTests: XCTestCase {
 
         AppleBackHandlerBridge.shared.isEnabled = false
         AppleBackHandlerBridge.shared.onBackAction = nil
+    }
+
+    func testBackHandlerBridgeStackPrefersNestedDialogAndMatchesDismissalOrder() {
+        let bridge = AppleBackHandlerBridge.shared
+        let prevModal = bridge.hasGlobalModalOrDialog
+        let prevDrawer = bridge.hasGlobalDrawer
+        var events: [String] = []
+        let rootId = bridge.registerHandler(isEnabled: true) { events.append("root") }
+        let localDialogId = bridge.registerHandler(isEnabled: true) { events.append("local_dialog") }
+        defer {
+            bridge.unregisterHandler(id: localDialogId)
+            bridge.unregisterHandler(id: rootId)
+            bridge.hasGlobalModalOrDialog = prevModal
+            bridge.hasGlobalDrawer = prevDrawer
+        }
+
+        // Wait: if the host app already mounted a root handler at index 0, verify nested behavior relative to it.
+        bridge.hasGlobalModalOrDialog = false
+        bridge.hasGlobalDrawer = true
+        XCTAssertTrue(bridge.hasNestedEnabledHandler())
+        XCTAssertTrue(bridge.hasOverlayBackTarget())
+        XCTAssertTrue(bridge.shouldHandleEdgeBackFromSwift())
+
+        // Local dialog intercepts before drawer (matches Android ComponentDialog).
+        XCTAssertTrue(bridge.triggerOverlayBackFromSwift())
+        XCTAssertEqual(events, ["local_dialog"])
+
+        // Disposing the local dialog must not wipe the parent handler.
+        bridge.unregisterHandler(id: localDialogId)
+        XCTAssertTrue(bridge.handleEdgeBackFromSwift())
+        XCTAssertEqual(events, ["local_dialog", "root"])
+    }
+
+    func testBackHandlerBridgeSkipsNonOverlayEdgeBackWhenNativeChromeActive() {
+        let bridge = AppleBackHandlerBridge.shared
+        let prevModal = bridge.hasGlobalModalOrDialog
+        let prevDrawer = bridge.hasGlobalDrawer
+        let prevChrome = AppleChromeBridge.shared.onStateChanged
+        let prevEnabled = bridge.isEnabled
+        defer {
+            bridge.hasGlobalModalOrDialog = prevModal
+            bridge.hasGlobalDrawer = prevDrawer
+            AppleChromeBridge.shared.onStateChanged = prevChrome
+            bridge.isEnabled = prevEnabled
+        }
+
+        AppleChromeBridge.shared.onStateChanged = { _ in }
+        bridge.hasGlobalModalOrDialog = false
+        bridge.hasGlobalDrawer = false
+        bridge.isEnabled = true
+
+        if !bridge.hasNestedEnabledHandler() {
+            XCTAssertFalse(bridge.shouldHandleEdgeBackFromSwift())
+            XCTAssertFalse(bridge.handleEdgeBackFromSwift())
+        }
+
+        bridge.hasGlobalModalOrDialog = true
+        XCTAssertTrue(bridge.shouldHandleEdgeBackFromSwift())
+    }
+
+    func testEdgeBackGestureLogicExcludesTabBarAndVerticalSwipes() {
+        XCTAssertTrue(
+            EdgeBackGestureLogic.isInsideTabBarZone(
+                locationY: 800,
+                windowHeight: 852,
+                bottomSafeArea: 34,
+                isTabBarVisible: true
+            )
+        )
+        XCTAssertFalse(
+            EdgeBackGestureLogic.isInsideTabBarZone(
+                locationY: 700,
+                windowHeight: 852,
+                bottomSafeArea: 34,
+                isTabBarVisible: true
+            )
+        )
+        XCTAssertFalse(
+            EdgeBackGestureLogic.isInsideTabBarZone(
+                locationY: 820,
+                windowHeight: 852,
+                bottomSafeArea: 34,
+                isTabBarVisible: false
+            )
+        )
+
+        // Valid distance swipe and fast flick.
+        XCTAssertTrue(EdgeBackGestureLogic.shouldTrigger(translation: CGPoint(x: 90, y: 12), velocity: CGPoint(x: 150, y: 0)))
+        XCTAssertTrue(EdgeBackGestureLogic.shouldTrigger(translation: CGPoint(x: 42, y: 8), velocity: CGPoint(x: 520, y: 10)))
+        // Reject vertical, short, or leftward drags.
+        XCTAssertFalse(EdgeBackGestureLogic.shouldTrigger(translation: CGPoint(x: 90, y: 80), velocity: CGPoint(x: 300, y: 300)))
+        XCTAssertFalse(EdgeBackGestureLogic.shouldTrigger(translation: CGPoint(x: 30, y: 0), velocity: CGPoint(x: 600, y: 0)))
+        XCTAssertFalse(EdgeBackGestureLogic.shouldTrigger(translation: CGPoint(x: -90, y: 0), velocity: CGPoint(x: -500, y: 0)))
     }
 
     func testInfoPlistRegistersSupabaseAuthUrlScheme() {

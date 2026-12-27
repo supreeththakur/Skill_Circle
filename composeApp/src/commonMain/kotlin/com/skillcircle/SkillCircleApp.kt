@@ -86,8 +86,10 @@ import com.skillcircle.platform.bindPushTokenCallback
 import com.skillcircle.platform.consumePendingAuthDeepLink
 import com.skillcircle.platform.consumePendingNotificationSwapTab
 import com.skillcircle.platform.consumePendingNotificationThreadId
+import com.skillcircle.platform.hasNestedOverlayBackHandler
 import com.skillcircle.platform.pushTokenPlatformName
 import com.skillcircle.platform.syncAppleChrome
+import com.skillcircle.platform.syncBackOverlayState
 import com.skillcircle.platform.triggerSelectionHaptic
 import com.skillcircle.platform.usesNativeAppleChrome
 import com.skillcircle.state.NavTransitionKind
@@ -176,36 +178,15 @@ fun SkillCircleApp() {
     val route = store.currentRoute
 
     // Active on both Android AND iOS so modals/dialogs/drawer/back follow the exact same order (#50).
-    PlatformBackHandler(
-        enabled = (
-            store.isDrawerOpen ||
-                store.selectedCourseModal != null ||
-                store.selectedArticleModal != null ||
-                store.showLanguageDialog ||
-                store.showSettingsDialog ||
-                store.showHelpDialog ||
-                store.showPolicyDialog ||
-                store.showPasswordResetModal ||
-                store.showDeleteAccountConfirm ||
-                store.reportTargetMentor != null ||
-                store.rateSheetClass != null ||
-                store.canNavigateBack
-            )
-    ) {
-        when {
-            store.rateSheetClass != null -> store.rateSheetClass = null
-            store.selectedCourseModal != null -> store.selectedCourseModal = null
-            store.selectedArticleModal != null -> store.selectedArticleModal = null
-            store.reportTargetMentor != null -> store.reportTargetMentor = null
-            store.showPasswordResetModal -> store.showPasswordResetModal = false
-            store.showDeleteAccountConfirm -> store.showDeleteAccountConfirm = false
-            store.showLanguageDialog -> store.showLanguageDialog = false
-            store.showSettingsDialog -> store.showSettingsDialog = false
-            store.showHelpDialog -> store.showHelpDialog = false
-            store.showPolicyDialog -> store.showPolicyDialog = false
-            store.isDrawerOpen -> store.isDrawerOpen = false
-            else -> store.navigateBack()
-        }
+    PlatformBackHandler(enabled = store.hasActiveOverlay || store.canNavigateBack) {
+        store.handleBackPress()
+    }
+
+    SideEffect {
+        syncBackOverlayState(
+            hasModalOrDialog = store.hasActiveModalOrDialog,
+            hasDrawer = store.isDrawerOpen
+        )
     }
 
     DisposableEffect(store) {
@@ -884,7 +865,8 @@ private fun IosNavigationStackHost(
 
     val canEdgeSwipeBack = prevEntry != null &&
         !isPrimaryTabRoute(route) &&
-        store.rateSheetClass == null &&
+        !store.hasActiveOverlay &&
+        !hasNestedOverlayBackHandler() &&
         activeTransition == IosActiveTransition.IDLE
 
     val currentCanSwipe by rememberUpdatedState(canEdgeSwipeBack)
@@ -951,7 +933,7 @@ private fun IosNavigationStackHost(
         val widthPx = size.width.toFloat().coerceAtLeast(1f)
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            if (isSettling || !currentCanSwipe || down.position.x > edgeSlopPx) {
+            if (isSettling || !currentCanSwipe || hasNestedOverlayBackHandler() || down.position.x > edgeSlopPx) {
                 return@awaitEachGesture
             }
 
@@ -964,7 +946,7 @@ private fun IosNavigationStackHost(
                     change.consume()
                 }
             }
-            if (dragChange == null || !detectedRightSwipe) return@awaitEachGesture
+            if (dragChange == null || !detectedRightSwipe || !currentCanSwipe || hasNestedOverlayBackHandler()) return@awaitEachGesture
 
             val swipedEntry = currentEntryState.value
             val underEntry = currentPrevEntryState.value ?: return@awaitEachGesture

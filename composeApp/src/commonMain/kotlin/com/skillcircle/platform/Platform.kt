@@ -17,6 +17,10 @@ expect object AppStorage {
 @Composable
 expect fun PlatformBackHandler(enabled: Boolean = true, onBack: () -> Unit)
 
+expect fun syncBackOverlayState(hasModalOrDialog: Boolean, hasDrawer: Boolean)
+
+expect fun hasNestedOverlayBackHandler(): Boolean
+
 @Composable
 expect fun rememberPhotoPicker(
     onImagePicked: (ImageBitmap?, ByteArray?, String) -> Unit,

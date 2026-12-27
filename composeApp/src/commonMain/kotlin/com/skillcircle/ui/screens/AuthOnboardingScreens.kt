@@ -77,6 +77,7 @@ import com.skillcircle.model.validateProfileDob
 import com.skillcircle.model.validateTextLength
 import com.skillcircle.model.validateUsernameFull
 import com.skillcircle.model.normalizeUsername
+import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.rememberPhotoPicker
 import com.skillcircle.state.SkillCircleStore
@@ -488,6 +489,7 @@ fun LoginScreen(store: SkillCircleStore) {
     }
 
     if (showForgotDialog) {
+        PlatformBackHandler(enabled = true) { showForgotDialog = false }
         AlertDialog(
             onDismissRequest = { showForgotDialog = false },
             containerColor = SkillCircleColors.Base,
@@ -1044,6 +1046,7 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
     }
 
     if (showAddTeachDialog) {
+        PlatformBackHandler(enabled = true) { showAddTeachDialog = false }
         var newSkillName by remember { mutableStateOf("") }
         var newLevel by remember { mutableStateOf("Intermediate") }
         AlertDialog(
@@ -1091,6 +1094,7 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
     }
 
     if (showAddWantDialog) {
+        PlatformBackHandler(enabled = true) { showAddWantDialog = false }
         var wantInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAddWantDialog = false },

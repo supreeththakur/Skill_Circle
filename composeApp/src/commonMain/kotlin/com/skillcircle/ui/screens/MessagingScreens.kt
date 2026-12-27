@@ -68,6 +68,7 @@ import com.skillcircle.model.isScheduleInviteSender
 import com.skillcircle.model.resolveScheduleInviteAcceptanceLabel
 import com.skillcircle.model.resolveThreadById
 import com.skillcircle.model.validateCommunityName
+import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.state.SkillCircleStore
 import com.skillcircle.theme.SkillCircleColors
 import com.skillcircle.ui.components.DarkGlassCard
@@ -606,6 +607,7 @@ fun ChatThreadScreen(
     }
 
     if (showCreateCommunityDialog) {
+        PlatformBackHandler(enabled = true) { showCreateCommunityDialog = false }
         val communityNameError = if (newCommunityName.isNotBlank()) {
             validateCommunityName(newCommunityName, store.communities.map { it.name })
         } else {
@@ -674,6 +676,7 @@ fun ChatThreadScreen(
     }
 
     if (showAddCommunityDialog) {
+        PlatformBackHandler(enabled = true) { showAddCommunityDialog = false }
         AlertDialog(
             onDismissRequest = { showAddCommunityDialog = false },
             containerColor = SkillCircleColors.Base,

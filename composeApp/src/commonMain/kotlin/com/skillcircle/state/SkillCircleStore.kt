@@ -34,7 +34,9 @@ import com.skillcircle.backend.WorkshopRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.BackDismissalTarget
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.resolveBackDismissalTarget
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.CatalogSource
 import com.skillcircle.model.ChatMessage
@@ -2234,6 +2236,86 @@ class SkillCircleStore {
         navTransitionKind = NavTransitionKind.REPLACE
         backStack.clear()
         backStack.add(route)
+    }
+
+    val hasActiveModalOrDialog: Boolean
+        get() = rateSheetClass != null ||
+            selectedCourseModal != null ||
+            selectedArticleModal != null ||
+            reportTargetMentor != null ||
+            showPasswordResetModal ||
+            showDeleteAccountConfirm ||
+            showLanguageDialog ||
+            showSettingsDialog ||
+            showHelpDialog ||
+            showPolicyDialog
+
+    val hasActiveOverlay: Boolean
+        get() = hasActiveModalOrDialog || isDrawerOpen
+
+    fun currentBackDismissalTarget(): BackDismissalTarget =
+        resolveBackDismissalTarget(
+            hasRateSheet = rateSheetClass != null,
+            hasCourseModal = selectedCourseModal != null,
+            hasArticleModal = selectedArticleModal != null,
+            hasReportDialog = reportTargetMentor != null,
+            hasPasswordResetModal = showPasswordResetModal,
+            hasDeleteAccountDialog = showDeleteAccountConfirm,
+            hasLanguageDialog = showLanguageDialog,
+            hasSettingsDialog = showSettingsDialog,
+            hasHelpDialog = showHelpDialog,
+            hasPolicyDialog = showPolicyDialog,
+            isDrawerOpen = isDrawerOpen,
+            canNavigateBack = canNavigateBack
+        )
+
+    fun handleBackPress(): Boolean = when (currentBackDismissalTarget()) {
+        BackDismissalTarget.RATE_SHEET -> {
+            rateSheetClass = null
+            true
+        }
+        BackDismissalTarget.COURSE_MODAL -> {
+            selectedCourseModal = null
+            true
+        }
+        BackDismissalTarget.ARTICLE_MODAL -> {
+            selectedArticleModal = null
+            true
+        }
+        BackDismissalTarget.REPORT_DIALOG -> {
+            reportTargetMentor = null
+            true
+        }
+        BackDismissalTarget.PASSWORD_RESET_MODAL -> {
+            showPasswordResetModal = false
+            true
+        }
+        BackDismissalTarget.DELETE_ACCOUNT_DIALOG -> {
+            showDeleteAccountConfirm = false
+            true
+        }
+        BackDismissalTarget.LANGUAGE_DIALOG -> {
+            showLanguageDialog = false
+            true
+        }
+        BackDismissalTarget.SETTINGS_DIALOG -> {
+            showSettingsDialog = false
+            true
+        }
+        BackDismissalTarget.HELP_DIALOG -> {
+            showHelpDialog = false
+            true
+        }
+        BackDismissalTarget.POLICY_DIALOG -> {
+            showPolicyDialog = false
+            true
+        }
+        BackDismissalTarget.DRAWER -> {
+            isDrawerOpen = false
+            true
+        }
+        BackDismissalTarget.ROUTE_BACK -> navigateBack()
+        BackDismissalTarget.NONE -> false
     }
 
     fun navigateBack(): Boolean {

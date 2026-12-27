@@ -1793,3 +1793,53 @@ fun selectNextUpcomingClass(
         )
         .firstOrNull()
         ?.first
+
+/**
+ * Deterministic back-dismissal target shared by Android and iOS (#50).
+ * Matches the documented priority order: rate sheet, course modal, article modal,
+ * dialogs, drawer, then route back. (No call screen exists in this repository.)
+ */
+enum class BackDismissalTarget {
+    RATE_SHEET,
+    COURSE_MODAL,
+    ARTICLE_MODAL,
+    REPORT_DIALOG,
+    PASSWORD_RESET_MODAL,
+    DELETE_ACCOUNT_DIALOG,
+    LANGUAGE_DIALOG,
+    SETTINGS_DIALOG,
+    HELP_DIALOG,
+    POLICY_DIALOG,
+    DRAWER,
+    ROUTE_BACK,
+    NONE
+}
+
+fun resolveBackDismissalTarget(
+    hasRateSheet: Boolean,
+    hasCourseModal: Boolean,
+    hasArticleModal: Boolean,
+    hasReportDialog: Boolean,
+    hasPasswordResetModal: Boolean,
+    hasDeleteAccountDialog: Boolean,
+    hasLanguageDialog: Boolean,
+    hasSettingsDialog: Boolean,
+    hasHelpDialog: Boolean,
+    hasPolicyDialog: Boolean,
+    isDrawerOpen: Boolean,
+    canNavigateBack: Boolean
+): BackDismissalTarget = when {
+    hasRateSheet -> BackDismissalTarget.RATE_SHEET
+    hasCourseModal -> BackDismissalTarget.COURSE_MODAL
+    hasArticleModal -> BackDismissalTarget.ARTICLE_MODAL
+    hasReportDialog -> BackDismissalTarget.REPORT_DIALOG
+    hasPasswordResetModal -> BackDismissalTarget.PASSWORD_RESET_MODAL
+    hasDeleteAccountDialog -> BackDismissalTarget.DELETE_ACCOUNT_DIALOG
+    hasLanguageDialog -> BackDismissalTarget.LANGUAGE_DIALOG
+    hasSettingsDialog -> BackDismissalTarget.SETTINGS_DIALOG
+    hasHelpDialog -> BackDismissalTarget.HELP_DIALOG
+    hasPolicyDialog -> BackDismissalTarget.POLICY_DIALOG
+    isDrawerOpen -> BackDismissalTarget.DRAWER
+    canNavigateBack -> BackDismissalTarget.ROUTE_BACK
+    else -> BackDismissalTarget.NONE
+}

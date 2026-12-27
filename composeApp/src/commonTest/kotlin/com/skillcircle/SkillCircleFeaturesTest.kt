@@ -7,6 +7,7 @@ import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AuthDeepLinkErrorKind
+import com.skillcircle.model.BackDismissalTarget
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.ContactVisibility
@@ -67,6 +68,7 @@ import com.skillcircle.model.parseIsoInstantToEpochMillis
 import com.skillcircle.model.validateAuthDeepLinkAccount
 import com.skillcircle.model.resetUserScopedCommunities
 import com.skillcircle.model.resetUserScopedWorkshops
+import com.skillcircle.model.resolveBackDismissalTarget
 import com.skillcircle.model.resolveDisplayedRating
 import com.skillcircle.model.resolveNotificationSwapTab
 import com.skillcircle.model.resolvePushTokenSyncPlan
@@ -994,6 +996,51 @@ class SkillCircleFeaturesTest {
         )
         assertTrue(switchedAccount.shouldUpsert)
         assertNull(switchedAccount.tokenToDeleteForRotation)
+    }
+
+    @Test
+    fun resolveBackDismissalTargetFollowsAndroidPriorityOrder() {
+        var hasRateSheet = true
+        var hasCourseModal = true
+        var hasArticleModal = true
+        var hasReportDialog = true
+        var hasPasswordResetModal = true
+        var hasDeleteAccountDialog = true
+        var hasLanguageDialog = true
+        var hasSettingsDialog = true
+        var hasHelpDialog = true
+        var hasPolicyDialog = true
+        var isDrawerOpen = true
+        var canNavigateBack = true
+
+        fun next() = resolveBackDismissalTarget(
+            hasRateSheet = hasRateSheet,
+            hasCourseModal = hasCourseModal,
+            hasArticleModal = hasArticleModal,
+            hasReportDialog = hasReportDialog,
+            hasPasswordResetModal = hasPasswordResetModal,
+            hasDeleteAccountDialog = hasDeleteAccountDialog,
+            hasLanguageDialog = hasLanguageDialog,
+            hasSettingsDialog = hasSettingsDialog,
+            hasHelpDialog = hasHelpDialog,
+            hasPolicyDialog = hasPolicyDialog,
+            isDrawerOpen = isDrawerOpen,
+            canNavigateBack = canNavigateBack
+        )
+
+        assertEquals(BackDismissalTarget.RATE_SHEET, next()); hasRateSheet = false
+        assertEquals(BackDismissalTarget.COURSE_MODAL, next()); hasCourseModal = false
+        assertEquals(BackDismissalTarget.ARTICLE_MODAL, next()); hasArticleModal = false
+        assertEquals(BackDismissalTarget.REPORT_DIALOG, next()); hasReportDialog = false
+        assertEquals(BackDismissalTarget.PASSWORD_RESET_MODAL, next()); hasPasswordResetModal = false
+        assertEquals(BackDismissalTarget.DELETE_ACCOUNT_DIALOG, next()); hasDeleteAccountDialog = false
+        assertEquals(BackDismissalTarget.LANGUAGE_DIALOG, next()); hasLanguageDialog = false
+        assertEquals(BackDismissalTarget.SETTINGS_DIALOG, next()); hasSettingsDialog = false
+        assertEquals(BackDismissalTarget.HELP_DIALOG, next()); hasHelpDialog = false
+        assertEquals(BackDismissalTarget.POLICY_DIALOG, next()); hasPolicyDialog = false
+        assertEquals(BackDismissalTarget.DRAWER, next()); isDrawerOpen = false
+        assertEquals(BackDismissalTarget.ROUTE_BACK, next()); canNavigateBack = false
+        assertEquals(BackDismissalTarget.NONE, next())
     }
 
     @Test

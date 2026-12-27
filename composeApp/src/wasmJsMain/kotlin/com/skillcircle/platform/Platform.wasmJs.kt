@@ -59,6 +59,10 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
     // Web uses in-app back navigation.
 }
 
+actual fun syncBackOverlayState(hasModalOrDialog: Boolean, hasDrawer: Boolean) = Unit
+
+actual fun hasNestedOverlayBackHandler(): Boolean = false
+
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun jsTriggerPhotoPicker(
     maxBytes: Int,

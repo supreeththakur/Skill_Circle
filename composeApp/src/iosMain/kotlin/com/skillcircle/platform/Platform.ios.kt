@@ -1,6 +1,8 @@
 package com.skillcircle.platform
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -177,11 +179,118 @@ object AppleAuthLinkBridge {
     }
 }
 
+private class BackHandlerEntry(
+    val id: Long,
+    var isEnabled: Boolean,
+    var onBack: () -> Unit
+)
+
 object AppleBackHandlerBridge {
     var isEnabled: Boolean = false
     var onBackAction: (() -> Unit)? = null
+    var hasGlobalModalOrDialog: Boolean = false
+    var hasGlobalDrawer: Boolean = false
+
+    private var nextId: Long = 1L
+    private val entries = mutableListOf<BackHandlerEntry>()
+
+    fun registerHandler(isEnabled: Boolean, onBack: () -> Unit): Long {
+        val id = nextId++
+        entries.add(BackHandlerEntry(id = id, isEnabled = isEnabled, onBack = onBack))
+        return id
+    }
+
+    fun updateHandler(id: Long, isEnabled: Boolean, onBack: () -> Unit) {
+        val entry = entries.firstOrNull { it.id == id } ?: return
+        entry.isEnabled = isEnabled
+        entry.onBack = onBack
+    }
+
+    fun unregisterHandler(id: Long) {
+        entries.removeAll { it.id == id }
+    }
+
+    private fun rootEntry(): BackHandlerEntry? = entries.firstOrNull()
+
+    private fun topNestedEnabledEntry(): BackHandlerEntry? {
+        if (entries.size <= 1) return null
+        for (i in entries.lastIndex downTo 1) {
+            val candidate = entries[i]
+            if (candidate.isEnabled) return candidate
+        }
+        return null
+    }
+
+    fun hasNestedEnabledHandler(): Boolean = topNestedEnabledEntry() != null
+
+    fun hasOverlayBackTarget(): Boolean =
+        hasGlobalModalOrDialog || hasGlobalDrawer || hasNestedEnabledHandler()
+
+    fun shouldHandleEdgeBackFromSwift(): Boolean {
+        if (hasOverlayBackTarget()) return true
+        // When native Apple chrome hosts IosNavigationStackHost, normal route back is handled
+        // interactively in Compose so UIKit/SwiftUI does not double-pop (#13, #50).
+        if (usesNativeAppleChrome) return false
+        return isEnabled || entries.any { it.isEnabled }
+    }
+
+    fun triggerOverlayBackFromSwift(): Boolean {
+        // Priority matches Android dismissal order (#50):
+        // 1. Global rate sheet, course modal, article modal, global dialogs.
+        if (hasGlobalModalOrDialog) {
+            val root = rootEntry()
+            if (root != null && root.isEnabled) {
+                root.onBack()
+                return true
+            }
+        }
+        // 2. Local screen AlertDialogs (Android ComponentDialog intercepts Back before Activity).
+        val nested = topNestedEnabledEntry()
+        if (nested != null) {
+            nested.onBack()
+            return true
+        }
+        // 3. Drawer.
+        if (hasGlobalDrawer) {
+            val root = rootEntry()
+            if (root != null && root.isEnabled) {
+                root.onBack()
+                return true
+            }
+        }
+        return false
+    }
+
+    fun handleEdgeBackFromSwift(): Boolean {
+        if (hasOverlayBackTarget()) {
+            return triggerOverlayBackFromSwift()
+        }
+        if (usesNativeAppleChrome) {
+            return false
+        }
+        return triggerBackFromSwift()
+    }
 
     fun triggerBackFromSwift(): Boolean {
+        if (entries.isNotEmpty()) {
+            if (hasGlobalModalOrDialog) {
+                val root = rootEntry()
+                if (root != null && root.isEnabled) {
+                    root.onBack()
+                    return true
+                }
+            }
+            val nested = topNestedEnabledEntry()
+            if (nested != null) {
+                nested.onBack()
+                return true
+            }
+            val root = rootEntry()
+            if (root != null && root.isEnabled) {
+                root.onBack()
+                return true
+            }
+        }
         if (!isEnabled) return false
         val action = onBackAction ?: return false
         action()
@@ -258,17 +367,39 @@ actual object AppStorage {
 
 @Composable
 actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
-    androidx.compose.runtime.SideEffect {
-        AppleBackHandlerBridge.isEnabled = enabled
-        AppleBackHandlerBridge.onBackAction = if (enabled) onBack else null
-    }
-    androidx.compose.runtime.DisposableEffect(Unit) {
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnBack by rememberUpdatedState(onBack)
+    val handlerIdHolder = remember { LongArray(1) }
+    DisposableEffect(Unit) {
+        val id = AppleBackHandlerBridge.registerHandler(
+            isEnabled = currentEnabled,
+            onBack = { currentOnBack() }
+        )
+        handlerIdHolder[0] = id
         onDispose {
-            AppleBackHandlerBridge.isEnabled = false
-            AppleBackHandlerBridge.onBackAction = null
+            handlerIdHolder[0] = 0L
+            AppleBackHandlerBridge.unregisterHandler(id)
+        }
+    }
+    SideEffect {
+        val id = handlerIdHolder[0]
+        if (id != 0L) {
+            AppleBackHandlerBridge.updateHandler(
+                id = id,
+                isEnabled = currentEnabled,
+                onBack = { currentOnBack() }
+            )
         }
     }
 }
+
+actual fun syncBackOverlayState(hasModalOrDialog: Boolean, hasDrawer: Boolean) {
+    AppleBackHandlerBridge.hasGlobalModalOrDialog = hasModalOrDialog
+    AppleBackHandlerBridge.hasGlobalDrawer = hasDrawer
+}
+
+actual fun hasNestedOverlayBackHandler(): Boolean =
+    AppleBackHandlerBridge.hasNestedEnabledHandler()
 
 private var activePickerDelegate: IosPHPickerDelegate? = null
 private var currentPickRequestId: Long = 0L

@@ -304,6 +304,10 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
     BackHandler(enabled = enabled, onBack = onBack)
 }
 
+actual fun syncBackOverlayState(hasModalOrDialog: Boolean, hasDrawer: Boolean) = Unit
+
+actual fun hasNestedOverlayBackHandler(): Boolean = false
+
 private sealed interface DecodedAvatarResult {
     data class Success(val bitmap: ImageBitmap, val jpegBytes: ByteArray, val label: String) : DecodedAvatarResult
     data class Error(val message: String) : DecodedAvatarResult

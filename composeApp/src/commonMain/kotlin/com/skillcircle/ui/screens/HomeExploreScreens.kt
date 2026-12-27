@@ -70,6 +70,7 @@ import com.skillcircle.model.selectNextUpcomingClass
 import com.skillcircle.model.shouldDisplayMemberInExplore
 import com.skillcircle.model.swapRequestGuardMessage
 import com.skillcircle.model.validateFutureDateTime
+import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.currentTimeMinutesOfDay
@@ -684,6 +685,8 @@ fun JoinClassGlassDialog(
     onMarkCompleted: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    PlatformBackHandler(enabled = true) { onDismiss() }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SkillCircleColors.Base,

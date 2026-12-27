@@ -75,6 +75,7 @@ import com.skillcircle.model.UserProfile
 import com.skillcircle.model.formatLocalSlotLabel
 import com.skillcircle.model.formatTime12
 import com.skillcircle.model.validateFutureDateTime
+import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.currentTimeMinutesOfDay
 import com.skillcircle.platform.currentTimezoneLabel
@@ -1313,6 +1314,8 @@ fun SkillCircleDateTimePickerDialog(
         nowMinutesOfDay = nowMinutes
     )
 
+    PlatformBackHandler(enabled = true) { onDismiss() }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SkillCircleColors.Base,
@@ -1431,6 +1434,8 @@ fun FilterMentorsDialog(
 ) {
     var exp by remember { mutableStateOf(minExperience) }
     var rating by remember { mutableStateOf(minRating) }
+
+    PlatformBackHandler(enabled = true) { onDismiss() }
 
     AlertDialog(
         onDismissRequest = onDismiss,

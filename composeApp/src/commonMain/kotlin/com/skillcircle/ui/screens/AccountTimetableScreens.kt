@@ -90,6 +90,7 @@ import com.skillcircle.model.validateFutureScheduleProposal
 import com.skillcircle.model.validateTextLength
 import com.skillcircle.model.validateUsernameFull
 import com.skillcircle.model.validateWorkLink
+import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.currentTimeMinutesOfDay
 import com.skillcircle.platform.currentTimezoneLabel
@@ -1987,6 +1988,7 @@ fun ScheduleClassScreen(
     }
 
     if (showAddMeetingDialog) {
+        PlatformBackHandler(enabled = true) { showAddMeetingDialog = false }
         val meetingTiming = formatTimeRange12(meetingHour24, meetingMinute)
         val meetingError = validateFutureScheduleProposal(
             date = draftDate,

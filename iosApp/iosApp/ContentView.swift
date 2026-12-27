@@ -74,16 +74,13 @@ struct ContentView: View {
         ZStack(alignment: .bottom) {
             ComposeView()
                 .ignoresSafeArea()
-                .simultaneousGesture(
-                    // Leading-edge back gesture for modals/dialogs/drawer & pushed screens (#50).
-                    // Strictly gated to starting within 24pt of the left edge so carousels & tabs aren't affected.
-                    DragGesture(minimumDistance: 24, coordinateSpace: .local)
-                        .onEnded { value in
-                            if value.startLocation.x <= 24 && value.translation.width > 80 && abs(value.translation.height) < 60 {
-                                _ = AppleBackHandlerBridge.shared.triggerBackFromSwift()
-                            }
-                        }
-                )
+
+            // Native window-level leading-edge back gesture for modals, dialogs, and drawer (#50).
+            // Delegates to AppleBackHandlerBridge so IosNavigationStackHost owns smooth pushed-screen
+            // swipe back (#13) and horizontal carousels / the tab bar drag are never interrupted.
+            EdgeBackGestureInstaller(isTabBarVisible: chrome.showTabBar)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
 
             VStack(spacing: 10) {
                 if let toast = chrome.toastMessage, !toast.isEmpty {
@@ -369,6 +366,164 @@ private struct AppleGlassToast: View {
             label
                 .background(.ultraThinMaterial, in: Capsule())
                 .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
+        }
+    }
+}
+
+enum EdgeBackGestureLogic {
+    static let tabBarExclusionHeight: CGFloat = 84
+    static let minSwipeDistance: CGFloat = 64
+    static let minFlickDistance: CGFloat = 36
+    static let minFlickVelocity: CGFloat = 400
+    static let maxVerticalDrift: CGFloat = 72
+    static let horizontalDominanceRatio: CGFloat = 1.5
+
+    static func isInsideTabBarZone(
+        locationY: CGFloat,
+        windowHeight: CGFloat,
+        bottomSafeArea: CGFloat,
+        isTabBarVisible: Bool
+    ) -> Bool {
+        guard isTabBarVisible else { return false }
+        return locationY >= windowHeight - (bottomSafeArea + tabBarExclusionHeight)
+    }
+
+    static func shouldTrigger(translation: CGPoint, velocity: CGPoint) -> Bool {
+        guard translation.x > 0 else { return false }
+        let absY = abs(translation.y)
+        guard absY < maxVerticalDrift && translation.x > absY * horizontalDominanceRatio else {
+            return false
+        }
+        return translation.x > minSwipeDistance ||
+            (velocity.x > minFlickVelocity && translation.x > minFlickDistance)
+    }
+}
+
+private final class EdgeBackInstallerView: UIView {
+    var onWindowChanged: ((UIWindow?) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowChanged?(window)
+    }
+}
+
+private struct EdgeBackGestureInstaller: UIViewRepresentable {
+    let isTabBarVisible: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isTabBarVisible: isTabBarVisible)
+    }
+
+    func makeUIView(context: Context) -> EdgeBackInstallerView {
+        let view = EdgeBackInstallerView()
+        let coordinator = context.coordinator
+        view.onWindowChanged = { [weak coordinator] window in
+            coordinator?.attach(to: window)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: EdgeBackInstallerView, context: Context) {
+        context.coordinator.isTabBarVisible = isTabBarVisible
+        if context.coordinator.attachedWindow !== uiView.window {
+            context.coordinator.attach(to: uiView.window)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: EdgeBackInstallerView, coordinator: Coordinator) {
+        uiView.onWindowChanged = nil
+        coordinator.detach()
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isTabBarVisible: Bool
+        private(set) weak var attachedWindow: UIWindow?
+        private var edgeRecognizer: UIScreenEdgePanGestureRecognizer?
+
+        init(isTabBarVisible: Bool) {
+            self.isTabBarVisible = isTabBarVisible
+            super.init()
+        }
+
+        func attach(to window: UIWindow?) {
+            if attachedWindow === window { return }
+            detach()
+            guard let window else { return }
+            let recognizer = UIScreenEdgePanGestureRecognizer(
+                target: self,
+                action: #selector(handleEdgePan(_:))
+            )
+            recognizer.edges = .left
+            recognizer.cancelsTouchesInView = true
+            recognizer.delaysTouchesBegan = false
+            recognizer.delaysTouchesEnded = false
+            recognizer.delegate = self
+            window.addGestureRecognizer(recognizer)
+            edgeRecognizer = recognizer
+            attachedWindow = window
+        }
+
+        func detach() {
+            if let recognizer = edgeRecognizer, let window = attachedWindow {
+                window.removeGestureRecognizer(recognizer)
+            }
+            edgeRecognizer = nil
+            attachedWindow = nil
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIScreenEdgePanGestureRecognizer,
+                  let window = attachedWindow,
+                  AppleBackHandlerBridge.shared.shouldHandleEdgeBackFromSwift() else {
+                return false
+            }
+            let location = pan.location(in: window)
+            if EdgeBackGestureLogic.isInsideTabBarZone(
+                locationY: location.y,
+                windowHeight: window.bounds.height,
+                bottomSafeArea: window.safeAreaInsets.bottom,
+                isTabBarVisible: isTabBarVisible
+            ) {
+                return false
+            }
+            let velocity = pan.velocity(in: window)
+            if velocity.x < 0 { return false }
+            if abs(velocity.y) > 0 && velocity.x < abs(velocity.y) * 1.2 {
+                return false
+            }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        @objc private func handleEdgePan(_ recognizer: UIScreenEdgePanGestureRecognizer) {
+            guard recognizer.state == .ended else { return }
+            let view = attachedWindow ?? recognizer.view
+            let translation = recognizer.translation(in: view)
+            let velocity = recognizer.velocity(in: view)
+            guard EdgeBackGestureLogic.shouldTrigger(translation: translation, velocity: velocity) else {
+                return
+            }
+            if AppleBackHandlerBridge.shared.handleEdgeBackFromSwift() {
+                let haptic = UISelectionFeedbackGenerator()
+                haptic.selectionChanged()
+            }
         }
     }
 }

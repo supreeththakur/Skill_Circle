@@ -55,6 +55,7 @@ import com.skillcircle.model.WorkshopJoinGuard
 import com.skillcircle.model.evaluateWorkshopJoinGuard
 import com.skillcircle.model.resolveSwapDisplayTime
 import com.skillcircle.model.validateCommunityName
+import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.currentTimezoneLabel
 import com.skillcircle.platform.epochMillisToLocalDateTime
 import com.skillcircle.state.SkillCircleStore
@@ -445,6 +446,8 @@ private fun CreateCommunityGlassDialog(
     var name by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Music") }
     val nameError = if (name.isNotBlank()) validateCommunityName(name, existingNames) else null
+
+    PlatformBackHandler(enabled = true) { onDismiss() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
