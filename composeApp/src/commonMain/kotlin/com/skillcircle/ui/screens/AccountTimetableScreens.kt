@@ -1437,6 +1437,44 @@ fun NotificationsScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (store.notificationsEnabled && !store.hasNotificationPermission) {
+                item(key = "notification_permission_banner") {
+                    GlassCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Notifications are turned off",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Ink
+                            )
+                            Text(
+                                text = if (store.notificationPermissionDenied) {
+                                    "Allow SkillCircle in device settings to get chat messages, swap updates, and class reminders when the app is closed."
+                                } else {
+                                    "Turn on notifications to get chat messages, swap updates, and class reminders when the app is closed."
+                                },
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                            SecondaryButton(
+                                text = if (store.notificationPermissionDenied) "Open settings" else "Enable notifications",
+                                height = 38.dp,
+                                onClick = {
+                                    store.requestNotificationPermissionIfNeeded(
+                                        force = true,
+                                        openSettingsIfDenied = true
+                                    )
+                                },
+                                modifier = Modifier.width(180.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             store.notificationsError?.let { err ->
                 item(key = "notifications_error") {
                     GlassCard {
@@ -3816,6 +3854,32 @@ fun SettingsScreen(
                             onCheckedChange = { store.updateNotificationsEnabled(it) },
                             colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
                         )
+                    }
+                    if (store.notificationsEnabled && !store.hasNotificationPermission) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Device notifications are off",
+                                fontSize = 12.sp,
+                                color = SkillCircleColors.Secondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (store.notificationPermissionDenied) "Open settings" else "Enable",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Accent,
+                                modifier = Modifier.clickable {
+                                    store.requestNotificationPermissionIfNeeded(
+                                        force = true,
+                                        openSettingsIfDenied = true
+                                    )
+                                }
+                            )
+                        }
                     }
                     HorizontalDivider(color = SkillCircleColors.Hairline)
                     Row(

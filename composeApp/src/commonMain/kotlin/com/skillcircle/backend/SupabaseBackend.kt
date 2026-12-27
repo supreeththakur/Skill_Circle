@@ -11,6 +11,7 @@ import com.skillcircle.model.SessionVerificationResult
 import com.skillcircle.model.avatarStoragePath
 import com.skillcircle.model.deduplicateCatalogItems
 import com.skillcircle.model.extractRolesForUser
+import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.DEFAULT_NOTIFICATIONS_ENABLED
 import com.skillcircle.model.isAuthRejectionMessage
 import com.skillcircle.model.isAuthRejectionStatusCode
@@ -1876,6 +1877,7 @@ class SupabaseBackend {
                 put("user_id", userId)
                 put("token", token.trim())
                 put("platform", platform.trim().lowercase())
+                put("updated_at", formatEpochMillisAsIsoUtc(currentEpochMillis()))
             }
         ) {
             onConflict = "user_id,token"

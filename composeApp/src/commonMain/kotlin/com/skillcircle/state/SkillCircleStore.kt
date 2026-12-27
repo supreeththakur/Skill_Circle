@@ -88,6 +88,7 @@ import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.Course
 import com.skillcircle.model.CourseProgressSummary
 import com.skillcircle.model.computeCourseProgress
+import com.skillcircle.model.computeClassReminderPlans
 import com.skillcircle.model.normalizeCompletedLessonIndices
 import com.skillcircle.model.parseLessonsText
 import com.skillcircle.model.resolveOfflineArticlesFallback
@@ -280,11 +281,16 @@ import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.currentPushToken
 import com.skillcircle.platform.epochMillisToLocalDateTime
+import com.skillcircle.platform.hasSystemNotificationPermission
+import com.skillcircle.platform.localDateTimeToEpochMillis
+import com.skillcircle.platform.openSystemNotificationSettings
 import com.skillcircle.platform.currentSundayWindowBoundsMs
 import com.skillcircle.platform.currentTimestampLabel
 import com.skillcircle.platform.isAppInForeground
 import com.skillcircle.platform.pushTokenPlatformName
+import com.skillcircle.platform.refreshPushToken
 import com.skillcircle.platform.requestNotificationPermission
+import com.skillcircle.platform.scheduleLocalClassReminder
 import com.skillcircle.platform.showSystemNotification
 import com.skillcircle.platform.triggerSelectionHaptic
 import com.skillcircle.platform.updateAppBadgeCount
@@ -366,6 +372,8 @@ class SkillCircleStore {
     private var notificationsMutationSeq = 0L
     private var pendingOpenThreadId: String? = null
     private var pendingOpenSwapTab: SwapTab? = null
+    private var pendingOpenTimetable: Boolean = false
+    private val scheduledReminderIds = mutableSetOf<String>()
     private var inFlightPushTokenKey: String? = null
     private var directorySearchJob: Job? = null
     private var directorySearchSeq = 0L
@@ -425,6 +433,11 @@ class SkillCircleStore {
     var allowRememberedEmailPolicy by mutableStateOf(DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY)
     var rememberPassword by mutableStateOf(AppStorage.getBoolean("remember_pw", DEFAULT_REMEMBER_ME_ENABLED))
     var notificationsEnabled by mutableStateOf(AppStorage.getBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED))
+    var hasNotificationPermission by mutableStateOf(hasSystemNotificationPermission())
+        private set
+    var notificationPermissionDenied by mutableStateOf(AppStorage.getBoolean("notif_perm_denied_v1", false))
+        private set
+    private var hasPromptedNotificationPermission by mutableStateOf(AppStorage.getBoolean("notif_perm_prompted_v1", false))
     var rememberedEmail by mutableStateOf(
         resolveRememberedEmailForSave(
             rememberMeEnabled = AppStorage.getBoolean("remember_pw", DEFAULT_REMEMBER_ME_ENABLED),
@@ -863,11 +876,17 @@ class SkillCircleStore {
 
         scheduledClasses.clear()
         scheduledClasses.addAll(active.distinctBy { it.id })
+        syncLocalClassReminders()
 
         rateSheetClass?.let { openCls ->
             if (openCls.id in completedClassIds || openCls.id in cancelledClassIds || openCls.id in noShowClassIds) {
                 rateSheetClass = null
             }
+        }
+
+        if (pendingOpenTimetable) {
+            pendingOpenTimetable = false
+            openNotificationRoute(AppRoute.TimeTable)
         }
     }
 
@@ -934,13 +953,101 @@ class SkillCircleStore {
         return "${prefix}_${uid.take(8)}_${currentEpochMillis()}_$seq"
     }
 
+    fun onSystemNotificationPermissionChanged(granted: Boolean) {
+        hasNotificationPermission = granted
+        if (granted) {
+            notificationPermissionDenied = false
+            AppStorage.putBoolean("notif_perm_denied_v1", false)
+            if (isLoggedIn && notificationsEnabled) {
+                refreshPushToken()
+                syncCurrentPushToken(currentUserId)
+                syncLocalClassReminders()
+            }
+        } else {
+            if (hasPromptedNotificationPermission) {
+                notificationPermissionDenied = true
+                AppStorage.putBoolean("notif_perm_denied_v1", true)
+            }
+            cancelAllLocalClassReminders()
+        }
+    }
+
+    fun requestNotificationPermissionIfNeeded(force: Boolean = false, openSettingsIfDenied: Boolean = false) {
+        val granted = hasSystemNotificationPermission()
+        hasNotificationPermission = granted
+        if (granted) {
+            notificationPermissionDenied = false
+            AppStorage.putBoolean("notif_perm_denied_v1", false)
+            if (isLoggedIn && notificationsEnabled) {
+                refreshPushToken()
+                syncCurrentPushToken(currentUserId)
+                syncLocalClassReminders()
+            }
+            return
+        }
+        if (notificationPermissionDenied) {
+            if (openSettingsIfDenied) {
+                openNotificationSettings()
+            } else if (force) {
+                showToast("Notifications are disabled in system settings. Enable them to get alerts.")
+            }
+            return
+        }
+        if (!force && hasPromptedNotificationPermission) return
+        hasPromptedNotificationPermission = true
+        AppStorage.putBoolean("notif_perm_prompted_v1", true)
+        requestNotificationPermission()
+    }
+
+    fun openNotificationSettings() {
+        if (!openSystemNotificationSettings()) {
+            showToast("Open Settings → Apps → SkillCircle → Notifications to enable alerts.")
+        }
+    }
+
+    private fun cancelAllLocalClassReminders() {
+        val idsToCancel = (scheduledReminderIds + scheduledClasses.map { it.id }).toSet()
+        idsToCancel.forEach { cancelLocalClassReminder(it) }
+        scheduledReminderIds.clear()
+    }
+
+    private fun syncLocalClassReminders() {
+        if (!isLoggedIn || !notificationsEnabled || !hasSystemNotificationPermission()) {
+            cancelAllLocalClassReminders()
+            return
+        }
+        val plans = computeClassReminderPlans(
+            classes = scheduledClasses.toList(),
+            nowEpochMs = currentEpochMillis(),
+            toEpochMillis = ::localDateTimeToEpochMillis
+        )
+        val nextIds = plans.mapTo(mutableSetOf()) { it.id }
+        val staleIds = scheduledReminderIds.filter { it !in nextIds }
+        staleIds.forEach { cancelLocalClassReminder(it) }
+        scheduledReminderIds.clear()
+        scheduledReminderIds.addAll(nextIds)
+        plans.forEach { plan ->
+            scheduleLocalClassReminder(
+                id = plan.id,
+                title = plan.title,
+                body = plan.body,
+                triggerAtEpochMs = plan.triggerAtEpochMs
+            )
+        }
+    }
+
     fun updateNotificationsEnabled(enabled: Boolean) {
         notificationsEnabled = enabled
         AppStorage.putBoolean("notifications_enabled", enabled)
         if (enabled) {
-            requestNotificationPermission()
-            syncCurrentPushToken(currentUserId)
+            requestNotificationPermissionIfNeeded(force = true, openSettingsIfDenied = false)
+            if (hasSystemNotificationPermission()) {
+                refreshPushToken()
+                syncCurrentPushToken(currentUserId)
+                syncLocalClassReminders()
+            }
         } else {
+            cancelAllLocalClassReminders()
             val uid = currentUserId
             val tokenToRemove = resolveActivePushTokenForRemoval()
             clearPushTokenTracking()
@@ -989,6 +1096,15 @@ class SkillCircleStore {
         openNotificationRoute(AppRoute.Swap(targetTab))
     }
 
+    fun handleNotificationTimetableOpen() {
+        if (!isLoggedIn || currentUserId == null) {
+            pendingOpenTimetable = true
+            return
+        }
+        pendingOpenTimetable = false
+        openNotificationRoute(AppRoute.TimeTable)
+    }
+
     fun onSwapTabViewed(tab: SwapTab) {
         currentUserId?.let { expireLocalSwapsAndSync(it) }
         cancelSystemNotificationForSwaps()
@@ -1012,6 +1128,7 @@ class SkillCircleStore {
     fun onAppForegroundChanged(inForeground: Boolean) {
         val uid = currentUserId ?: return
         if (inForeground && isLoggedIn) {
+            hasNotificationPermission = hasSystemNotificationPermission()
             backendScope.launch {
                 val verification = runCatching { supabase.verifySession() }
                     .getOrDefault(SessionVerificationResult.RefreshFailed)
@@ -1032,8 +1149,10 @@ class SkillCircleStore {
                 refreshScheduledClasses(uid)
                 refreshNotifications(uid)
                 startRealtimeSync(uid)
-                if (notificationsEnabled) {
+                if (notificationsEnabled && hasNotificationPermission) {
+                    refreshPushToken()
                     syncCurrentPushToken(uid)
+                    syncLocalClassReminders()
                 }
                 val activeRoute = currentRoute
                 if (activeRoute is AppRoute.ChatThread) {
@@ -1144,7 +1263,7 @@ class SkillCircleStore {
         forceClearRememberedEmail: Boolean = false
     ) {
         threads.forEach { cancelSystemNotificationForThread(it.id) }
-        scheduledClasses.forEach { cancelLocalClassReminder(it.id) }
+        cancelAllLocalClassReminders()
         cancelSystemNotificationForSwaps()
         realtimeJob?.cancel()
         chatFallbackPollJob?.cancel()
@@ -1192,6 +1311,7 @@ class SkillCircleStore {
         hasHydratedInitialSwaps = false
         pendingOpenThreadId = null
         pendingOpenSwapTab = null
+        pendingOpenTimetable = false
         clearPushTokenTracking()
         directorySearchSeq += 1
         directorySearchJob?.cancel()
@@ -1477,8 +1597,9 @@ class SkillCircleStore {
             return
         }
         activeRealtimeUid = uid
-        if (notificationsEnabled) {
-            requestNotificationPermission()
+        hasNotificationPermission = hasSystemNotificationPermission()
+        if (notificationsEnabled && hasNotificationPermission) {
+            refreshPushToken()
             syncCurrentPushToken(uid)
         }
         realtimeJob?.cancel()
@@ -4797,7 +4918,11 @@ class SkillCircleStore {
                             } else {
                                 allScheduledClasses.add(0, mappedClass)
                             }
+                            syncLocalClassReminders()
                         }
+                    }
+                    if (notificationsEnabled) {
+                        requestNotificationPermissionIfNeeded(force = false)
                     }
                     refreshScheduledClasses(uid)
                     showToast(
@@ -4863,6 +4988,7 @@ class SkillCircleStore {
         )
         scheduledClasses.add(0, newClass)
         allScheduledClasses.add(0, newClass)
+        syncLocalClassReminders()
         val syncJob = backendScope.launch {
             try {
                 supabase.upsertScheduledClass(
@@ -4884,6 +5010,10 @@ class SkillCircleStore {
                 ).onSuccess {
                     if (currentUserId != uid) return@onSuccess
                     scheduledClassesMutationSeq += 1
+                    syncLocalClassReminders()
+                    if (notificationsEnabled) {
+                        requestNotificationPermissionIfNeeded(force = false)
+                    }
                     showToast("Meeting saved for $dayOfMonth $monthName")
                     onSuccess?.invoke()
                 }.onFailure { err ->
@@ -4893,6 +5023,8 @@ class SkillCircleStore {
                     scheduledClasses.clear()
                     scheduledClasses.addAll(rolledBack)
                     allScheduledClasses.removeAll { it.id == newClass.id }
+                    cancelLocalClassReminder(newClass.id)
+                    scheduledReminderIds.remove(newClass.id)
                     if (isDoubleBookingError(err)) {
                         showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
                     } else {
@@ -5646,6 +5778,8 @@ class SkillCircleStore {
                     partnerConfirmedClassIds.remove(scheduledClass.id)
                     firstConfirmedAtByClassId.remove(scheduledClass.id)
                     scheduledClasses.removeAll { it.id == scheduledClass.id }
+                    cancelLocalClassReminder(scheduledClass.id)
+                    scheduledReminderIds.remove(scheduledClass.id)
                     val allIdx = allScheduledClasses.indexOfFirst { it.id == scheduledClass.id }
                     if (allIdx >= 0) {
                         allScheduledClasses[allIdx] = allScheduledClasses[allIdx].copy(
@@ -5705,6 +5839,8 @@ class SkillCircleStore {
                     partnerConfirmedClassIds.remove(scheduledClass.id)
                     firstConfirmedAtByClassId.remove(scheduledClass.id)
                     scheduledClasses.removeAll { it.id == scheduledClass.id }
+                    cancelLocalClassReminder(scheduledClass.id)
+                    scheduledReminderIds.remove(scheduledClass.id)
                     val allIdx = allScheduledClasses.indexOfFirst { it.id == scheduledClass.id }
                     if (allIdx >= 0) {
                         allScheduledClasses[allIdx] = allScheduledClasses[allIdx].copy(
@@ -5797,11 +5933,15 @@ class SkillCircleStore {
                         serverStatus == ScheduledClassStatus.CANCELLED.wireValue -> {
                             cancelledClassIds.add(scheduledClass.id)
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
+                            cancelLocalClassReminder(scheduledClass.id)
+                            scheduledReminderIds.remove(scheduledClass.id)
                             showToast("Cancelled classes cannot be completed.")
                         }
                         serverStatus == ScheduledClassStatus.NO_SHOW.wireValue -> {
                             noShowClassIds.add(scheduledClass.id)
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
+                            cancelLocalClassReminder(scheduledClass.id)
+                            scheduledReminderIds.remove(scheduledClass.id)
                             showToast("No-show classes cannot be completed.")
                         }
                         result.awaitingPartnerConfirmation -> {
@@ -5836,11 +5976,15 @@ class SkillCircleStore {
                         result.duplicate -> {
                             completedClassIds.add(scheduledClass.id)
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
+                            cancelLocalClassReminder(scheduledClass.id)
+                            scheduledReminderIds.remove(scheduledClass.id)
                             showToast("This class completion was already confirmed.")
                         }
                         result.applied -> {
                             completedClassIds.add(scheduledClass.id)
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
+                            cancelLocalClassReminder(scheduledClass.id)
+                            scheduledReminderIds.remove(scheduledClass.id)
                             refreshProfileStats(uid)
                             loadReviewsFor(uid)
                             scheduledClass.partnerId?.let { loadReviewsFor(it) }
@@ -5855,6 +5999,8 @@ class SkillCircleStore {
                                 scheduledClass.partnerId?.let { loadReviewsFor(it) }
                             }
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
+                            cancelLocalClassReminder(scheduledClass.id)
+                            scheduledReminderIds.remove(scheduledClass.id)
                             showToast("Thanks for rating!")
                         }
                     }

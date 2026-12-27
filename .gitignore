@@ -24,3 +24,6 @@ composeApp/src/commonMain/kotlin/com/skillcircle/generated/
 *.pfx
 *.pepk
 keystore.properties
+
+# Firebase Cloud Messaging project config (#71)
+androidApp/google-services.json

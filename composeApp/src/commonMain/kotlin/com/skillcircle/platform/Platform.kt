@@ -60,8 +60,15 @@ expect fun showSystemNotification(
     title: String,
     body: String,
     threadId: String? = null,
-    swapTab: String? = null
+    swapTab: String? = null,
+    openTimetable: Boolean = false
 )
+
+expect fun hasSystemNotificationPermission(): Boolean
+
+expect fun openSystemNotificationSettings(): Boolean
+
+expect fun bindNotificationPermissionCallback(onChanged: (Boolean) -> Unit)
 
 expect fun cancelSystemNotificationForThread(threadId: String)
 
@@ -75,10 +82,13 @@ expect fun consumePendingNotificationThreadId(): String?
 
 expect fun consumePendingNotificationSwapTab(): String?
 
+expect fun consumePendingNotificationTimetable(): Boolean
+
 expect fun bindNotificationCallbacks(
     onOpenThread: (String) -> Unit,
     onForegroundChanged: (Boolean) -> Unit,
-    onOpenSwap: (String) -> Unit = {}
+    onOpenSwap: (String) -> Unit = {},
+    onOpenTimetable: () -> Unit = {}
 )
 
 expect fun pushTokenPlatformName(): String
@@ -86,6 +96,8 @@ expect fun pushTokenPlatformName(): String
 expect fun bindPushTokenCallback(onToken: (String) -> Unit)
 
 expect fun currentPushToken(): String?
+
+expect fun refreshPushToken()
 
 expect fun openExternalUrl(url: String): Boolean
 

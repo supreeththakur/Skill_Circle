@@ -85,10 +85,12 @@ import com.skillcircle.platform.PlatformBackHandler
 import com.skillcircle.platform.bindAuthDeepLinkCallback
 import com.skillcircle.platform.bindNativeAppleTabCallbacks
 import com.skillcircle.platform.bindNotificationCallbacks
+import com.skillcircle.platform.bindNotificationPermissionCallback
 import com.skillcircle.platform.bindPushTokenCallback
 import com.skillcircle.platform.consumePendingAuthDeepLink
 import com.skillcircle.platform.consumePendingNotificationSwapTab
 import com.skillcircle.platform.consumePendingNotificationThreadId
+import com.skillcircle.platform.consumePendingNotificationTimetable
 import com.skillcircle.platform.hasNestedOverlayBackHandler
 import com.skillcircle.platform.pushTokenPlatformName
 import com.skillcircle.platform.syncAppleChrome
@@ -222,13 +224,22 @@ fun SkillCircleApp() {
             },
             onOpenSwap = { swapTab ->
                 store.handleNotificationSwapOpen(swapTab)
+            },
+            onOpenTimetable = {
+                store.handleNotificationTimetableOpen()
             }
         )
+        bindNotificationPermissionCallback { granted ->
+            store.onSystemNotificationPermissionChanged(granted)
+        }
         consumePendingNotificationThreadId()?.let { threadId ->
             store.handleNotificationThreadOpen(threadId)
         }
         consumePendingNotificationSwapTab()?.let { swapTab ->
             store.handleNotificationSwapOpen(swapTab)
+        }
+        if (consumePendingNotificationTimetable()) {
+            store.handleNotificationTimetableOpen()
         }
         bindPushTokenCallback { token ->
             store.registerPushToken(token, pushTokenPlatformName())
@@ -532,6 +543,32 @@ fun SkillCircleApp() {
                                 onCheckedChange = { store.updateNotificationsEnabled(it) },
                                 colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
                             )
+                        }
+                        if (store.notificationsEnabled && !store.hasNotificationPermission) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Blocked by device settings",
+                                    fontSize = 12.sp,
+                                    color = SkillCircleColors.Secondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = if (store.notificationPermissionDenied) "Open settings" else "Allow",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SkillCircleColors.Accent,
+                                    modifier = Modifier.clickable {
+                                        store.requestNotificationPermissionIfNeeded(
+                                            force = true,
+                                            openSettingsIfDenied = true
+                                        )
+                                    }
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),

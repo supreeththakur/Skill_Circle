@@ -16,6 +16,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -70,17 +71,22 @@ object AndroidNotificationBridge {
     const val CHANNEL_UPDATES = "skillcircle_updates"
     const val EXTRA_THREAD_ID = "skillcircle_thread_id"
     const val EXTRA_SWAP_TAB = "skillcircle_swap_tab"
+    const val EXTRA_OPEN_TIMETABLE = "skillcircle_open_timetable"
     private const val THREAD_NOTIFICATION_ID = 4100
     private const val SWAP_NOTIFICATION_ID = 4200
+    private const val TIMETABLE_NOTIFICATION_ID = 4300
 
     var permissionRequester: (() -> Unit)? = null
     var isForeground: Boolean = true
         private set
     private var pendingThreadId: String? = null
     private var pendingSwapTab: String? = null
+    private var pendingOpenTimetable: Boolean = false
     var onOpenThreadCallback: ((String) -> Unit)? = null
     var onOpenSwapCallback: ((String) -> Unit)? = null
+    var onOpenTimetableCallback: (() -> Unit)? = null
     var onForegroundChangedCallback: ((Boolean) -> Unit)? = null
+    var onPermissionChangedCallback: ((Boolean) -> Unit)? = null
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -145,6 +151,15 @@ object AndroidNotificationBridge {
         }
     }
 
+    fun handleOpenTimetableIntent() {
+        val callback = onOpenTimetableCallback
+        if (callback != null) {
+            callback()
+        } else {
+            pendingOpenTimetable = true
+        }
+    }
+
     fun consumePendingThreadId(): String? {
         val current = pendingThreadId
         pendingThreadId = null
@@ -157,10 +172,54 @@ object AndroidNotificationBridge {
         return current
     }
 
+    fun consumePendingTimetable(): Boolean {
+        val current = pendingOpenTimetable
+        pendingOpenTimetable = false
+        return current
+    }
+
+    fun notifyPermissionChanged(granted: Boolean) {
+        onPermissionChangedCallback?.invoke(granted)
+    }
+
+    fun refreshPermissionState(context: Context) {
+        onPermissionChangedCallback?.invoke(hasNotificationPermission(context))
+    }
+
     fun hasNotificationPermission(context: Context): Boolean {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val systemEnabled = manager?.areNotificationsEnabled() ?: true
+        if (!systemEnabled) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
+    }
+
+    fun openNotificationSettings(context: Context): Boolean {
+        val appSettingsIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+        }
+        return runCatching {
+            context.startActivity(appSettingsIntent)
+            true
+        }.getOrElse {
+            runCatching {
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(fallback)
+                true
+            }.getOrDefault(false)
+        }
     }
 
     fun showNotification(
@@ -168,14 +227,16 @@ object AndroidNotificationBridge {
         title: String,
         body: String,
         threadId: String?,
-        swapTab: String? = null
+        swapTab: String? = null,
+        openTimetable: Boolean = false
     ) {
         val context = AndroidContextHolder.contextOrNull() ?: return
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val isMessage = !threadId.isNullOrBlank()
-        val isSwap = !swapTab.isNullOrBlank()
+        val isSwap = !isMessage && !swapTab.isNullOrBlank()
+        val isTimetable = !isMessage && !isSwap && openTimetable
         val channelId = when {
             isMessage -> CHANNEL_MESSAGES
             isSwap -> CHANNEL_SWAPS
@@ -187,14 +248,18 @@ object AndroidNotificationBridge {
 
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (isMessage) {
-                putExtra(EXTRA_THREAD_ID, threadId)
-            }
-            if (isSwap) {
-                putExtra(EXTRA_SWAP_TAB, swapTab)
+            when {
+                isMessage -> putExtra(EXTRA_THREAD_ID, threadId)
+                isSwap -> putExtra(EXTRA_SWAP_TAB, swapTab)
+                isTimetable -> putExtra(EXTRA_OPEN_TIMETABLE, true)
             }
         }
-        val requestCode = (threadId ?: swapTab?.let { "swap_$id" } ?: id).hashCode()
+        val requestCode = when {
+            isMessage -> threadId!!.hashCode()
+            isSwap -> "swap_$id".hashCode()
+            isTimetable -> "timetable_$id".hashCode()
+            else -> id.hashCode()
+        }
         val contentIntent = launchIntent?.let {
             PendingIntent.getActivity(
                 context,
@@ -225,6 +290,7 @@ object AndroidNotificationBridge {
         when {
             isMessage -> builder.setCategory(Notification.CATEGORY_MESSAGE)
             isSwap -> builder.setCategory(Notification.CATEGORY_SOCIAL)
+            isTimetable -> builder.setCategory(Notification.CATEGORY_REMINDER)
         }
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent)
@@ -233,9 +299,14 @@ object AndroidNotificationBridge {
         val tag = when {
             isMessage -> threadId!!
             isSwap -> "swap_$id"
+            isTimetable -> "timetable_$id"
             else -> id
         }
-        val notifId = if (isSwap) SWAP_NOTIFICATION_ID else THREAD_NOTIFICATION_ID
+        val notifId = when {
+            isSwap -> SWAP_NOTIFICATION_ID
+            isTimetable -> TIMETABLE_NOTIFICATION_ID
+            else -> THREAD_NOTIFICATION_ID
+        }
         runCatching {
             manager.notify(tag, notifId, builder.build())
         }
@@ -657,9 +728,24 @@ actual fun showSystemNotification(
     title: String,
     body: String,
     threadId: String?,
-    swapTab: String?
+    swapTab: String?,
+    openTimetable: Boolean
 ) {
-    AndroidNotificationBridge.showNotification(id, title, body, threadId, swapTab)
+    AndroidNotificationBridge.showNotification(id, title, body, threadId, swapTab, openTimetable)
+}
+
+actual fun hasSystemNotificationPermission(): Boolean {
+    val context = AndroidContextHolder.contextOrNull() ?: return true
+    return AndroidNotificationBridge.hasNotificationPermission(context)
+}
+
+actual fun openSystemNotificationSettings(): Boolean {
+    val context = AndroidContextHolder.contextOrNull() ?: return false
+    return AndroidNotificationBridge.openNotificationSettings(context)
+}
+
+actual fun bindNotificationPermissionCallback(onChanged: (Boolean) -> Unit) {
+    AndroidNotificationBridge.onPermissionChangedCallback = onChanged
 }
 
 actual fun cancelSystemNotificationForThread(threadId: String) {
@@ -680,14 +766,19 @@ actual fun consumePendingNotificationThreadId(): String? =
 actual fun consumePendingNotificationSwapTab(): String? =
     AndroidNotificationBridge.consumePendingSwapTab()
 
+actual fun consumePendingNotificationTimetable(): Boolean =
+    AndroidNotificationBridge.consumePendingTimetable()
+
 actual fun bindNotificationCallbacks(
     onOpenThread: (String) -> Unit,
     onForegroundChanged: (Boolean) -> Unit,
-    onOpenSwap: (String) -> Unit
+    onOpenSwap: (String) -> Unit,
+    onOpenTimetable: () -> Unit
 ) {
     AndroidNotificationBridge.onOpenThreadCallback = onOpenThread
     AndroidNotificationBridge.onForegroundChangedCallback = onForegroundChanged
     AndroidNotificationBridge.onOpenSwapCallback = onOpenSwap
+    AndroidNotificationBridge.onOpenTimetableCallback = onOpenTimetable
 }
 
 actual fun pushTokenPlatformName(): String = "android"
@@ -697,6 +788,10 @@ actual fun bindPushTokenCallback(onToken: (String) -> Unit) {
 }
 
 actual fun currentPushToken(): String? = AndroidPushTokenBridge.currentToken()
+
+actual fun refreshPushToken() {
+    AndroidPushTokenBridge.requestTokenRefresh()
+}
 
 object AndroidAuthLinkBridge {
     private var pendingUri: String? = null
@@ -722,6 +817,7 @@ object AndroidAuthLinkBridge {
 
 object AndroidPushTokenBridge {
     var onTokenReceived: ((String) -> Unit)? = null
+    var onRefreshTokenRequested: (() -> Unit)? = null
     private var lastToken: String? = null
 
     fun handleNewToken(token: String?) {
@@ -732,6 +828,10 @@ object AndroidPushTokenBridge {
     }
 
     fun currentToken(): String? = lastToken
+
+    fun requestTokenRefresh() {
+        onRefreshTokenRequested?.invoke()
+    }
 }
 
 actual fun openExternalUrl(url: String): Boolean {

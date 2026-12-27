@@ -244,10 +244,17 @@ actual fun showSystemNotification(
     title: String,
     body: String,
     threadId: String?,
-    swapTab: String?
+    swapTab: String?,
+    openTimetable: Boolean
 ) {
-    runCatching { jsShowWebNotification(title, body, threadId ?: swapTab?.let { "swap_$id" } ?: id) }
+    runCatching { jsShowWebNotification(title, body, threadId ?: swapTab?.let { "swap_$id" } ?: if (openTimetable) "timetable_$id" else id) }
 }
+
+actual fun hasSystemNotificationPermission(): Boolean = true
+
+actual fun openSystemNotificationSettings(): Boolean = false
+
+actual fun bindNotificationPermissionCallback(onChanged: (Boolean) -> Unit) = Unit
 
 actual fun cancelSystemNotificationForThread(threadId: String) = Unit
 
@@ -261,10 +268,13 @@ actual fun consumePendingNotificationThreadId(): String? = null
 
 actual fun consumePendingNotificationSwapTab(): String? = null
 
+actual fun consumePendingNotificationTimetable(): Boolean = false
+
 actual fun bindNotificationCallbacks(
     onOpenThread: (String) -> Unit,
     onForegroundChanged: (Boolean) -> Unit,
-    onOpenSwap: (String) -> Unit
+    onOpenSwap: (String) -> Unit,
+    onOpenTimetable: () -> Unit
 ) = Unit
 
 actual fun pushTokenPlatformName(): String = "web"
@@ -272,6 +282,8 @@ actual fun pushTokenPlatformName(): String = "web"
 actual fun bindPushTokenCallback(onToken: (String) -> Unit) = Unit
 
 actual fun currentPushToken(): String? = null
+
+actual fun refreshPushToken() = Unit
 
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun jsOpenUrl(url: String): Unit = js("window.open(url, '_blank', 'noopener,noreferrer')")

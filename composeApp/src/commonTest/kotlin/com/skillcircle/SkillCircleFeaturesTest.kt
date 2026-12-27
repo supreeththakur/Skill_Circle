@@ -190,7 +190,12 @@ import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.isFutureScheduledSlot
 import com.skillcircle.model.isUserScopedStorageKey
 import com.skillcircle.model.isProminentNotificationKind
+import com.skillcircle.model.CLASS_REMINDER_LEAD_TIME_MS
+import com.skillcircle.model.PushNotificationTarget
+import com.skillcircle.model.computeClassReminderPlan
+import com.skillcircle.model.computeClassReminderPlans
 import com.skillcircle.model.mapBackendNotificationToUi
+import com.skillcircle.model.parsePushNotificationTarget
 import com.skillcircle.model.resolveUnreadNotificationBadgeCount
 import com.skillcircle.model.matchesMemberSearchLiterally
 import com.skillcircle.model.normalizeSearchPage
@@ -2854,5 +2859,123 @@ class SkillCircleFeaturesTest {
         assertTrue(isProminentNotificationKind("wallet"))
         assertFalse(isProminentNotificationKind("info"))
         assertFalse(isProminentNotificationKind("star"))
+    }
+
+    @Test
+    fun pushNotificationPayloadRoutingCoversChatSwapAndTimetable() {
+        assertEquals(
+            PushNotificationTarget.ChatThread("thr_123"),
+            parsePushNotificationTarget(mapOf("thread_id" to " thr_123 "))
+        )
+        assertEquals(
+            PushNotificationTarget.ChatThread("thr_456"),
+            parsePushNotificationTarget(mapOf("threadId" to "thr_456"))
+        )
+        assertEquals(
+            PushNotificationTarget.ChatThread("thr_rel"),
+            parsePushNotificationTarget(mapOf("type" to "message", "related_id" to "thr_rel"))
+        )
+        assertEquals(
+            PushNotificationTarget.Swap("RECEIVED"),
+            parsePushNotificationTarget(mapOf("swap_tab" to "received"))
+        )
+        assertEquals(
+            PushNotificationTarget.Swap("SEND"),
+            parsePushNotificationTarget(mapOf("type" to "accept"))
+        )
+        assertEquals(
+            PushNotificationTarget.Swap("RECEIVED"),
+            parsePushNotificationTarget(mapOf("type" to "swap"))
+        )
+        assertEquals(
+            PushNotificationTarget.Timetable,
+            parsePushNotificationTarget(mapOf("open_timetable" to "true"))
+        )
+        assertEquals(
+            PushNotificationTarget.Timetable,
+            parsePushNotificationTarget(mapOf("type" to "class_reminder", "related_id" to "cls_1"))
+        )
+        assertEquals(
+            PushNotificationTarget.Timetable,
+            parsePushNotificationTarget(mapOf("route" to "timetable"))
+        )
+        assertEquals(
+            PushNotificationTarget.Timetable,
+            parsePushNotificationTarget(mapOf("reminder_id" to "cls_99"))
+        )
+        assertNull(parsePushNotificationTarget(emptyMap()))
+        assertNull(parsePushNotificationTarget(mapOf("type" to "wallet", "related_id" to "ws_1")))
+        assertNull(parsePushNotificationTarget(mapOf("thread_id" to "   ")))
+    }
+
+    @Test
+    fun classReminderPlanningSchedulesActiveFutureClassesAndSkipsOthers() {
+        val toEpochMs: (CalendarDate, Int, Int) -> Long = { date, hour, minute ->
+            date.toEpochDay() * 86_400_000L + hour * 3_600_000L + minute * 60_000L
+        }
+        val nowMs = toEpochMs(CalendarDate(2026, 12, 27), 12, 0)
+
+        val futureClassLater = ScheduledClass(
+            id = "cls_later",
+            monthName = "December",
+            dayOfMonth = 27,
+            year = 2026,
+            timingLabel = "6:00 - 7:00 pm",
+            totalDays = 1,
+            gapDays = 0,
+            note = "",
+            partnerName = "Maya",
+            topic = "Kotlin Flows",
+            classDate = "2026-12-27"
+        )
+        val futureClassEarlier = ScheduledClass(
+            id = "cls_earlier",
+            monthName = "December",
+            dayOfMonth = 27,
+            year = 2026,
+            timingLabel = "15:30 - 16:30",
+            totalDays = 1,
+            gapDays = 0,
+            note = "",
+            partnerName = "SkillCircle Session",
+            topic = "Compose Layout",
+            classDate = "2026-12-27"
+        )
+        val withinLeadWindow = ScheduledClass(
+            id = "cls_soon",
+            monthName = "December",
+            dayOfMonth = 27,
+            year = 2026,
+            timingLabel = "12:45 - 13:45",
+            totalDays = 1,
+            gapDays = 0,
+            note = "",
+            partnerName = "Alex",
+            topic = "SQL",
+            classDate = "2026-12-27"
+        )
+        val cancelledClass = futureClassLater.copy(id = "cls_cancelled", status = ScheduledClassStatus.CANCELLED)
+        val completedClass = futureClassLater.copy(id = "cls_done", status = ScheduledClassStatus.COMPLETED)
+        val invalidTimeClass = futureClassLater.copy(id = "cls_bad_time", timingLabel = "TBD")
+
+        val singlePlan = computeClassReminderPlan(futureClassLater, nowMs, CLASS_REMINDER_LEAD_TIME_MS, toEpochMs)
+        assertNotNull(singlePlan)
+        assertEquals(toEpochMs(CalendarDate(2026, 12, 27), 17, 0), singlePlan.triggerAtEpochMs)
+        assertTrue(singlePlan.title.contains("Kotlin Flows"))
+        assertTrue(singlePlan.body.contains("Maya"))
+
+        assertNull(computeClassReminderPlan(withinLeadWindow, nowMs, CLASS_REMINDER_LEAD_TIME_MS, toEpochMs))
+        assertNull(computeClassReminderPlan(cancelledClass, nowMs, CLASS_REMINDER_LEAD_TIME_MS, toEpochMs))
+        assertNull(computeClassReminderPlan(completedClass, nowMs, CLASS_REMINDER_LEAD_TIME_MS, toEpochMs))
+        assertNull(computeClassReminderPlan(invalidTimeClass, nowMs, CLASS_REMINDER_LEAD_TIME_MS, toEpochMs))
+
+        val plans = computeClassReminderPlans(
+            classes = listOf(futureClassLater, futureClassEarlier, futureClassLater, withinLeadWindow, cancelledClass, completedClass, invalidTimeClass),
+            nowEpochMs = nowMs,
+            leadTimeMs = CLASS_REMINDER_LEAD_TIME_MS,
+            toEpochMillis = toEpochMs
+        )
+        assertEquals(listOf("cls_earlier", "cls_later"), plans.map { it.id })
+        assertFalse(plans.first().body.contains("SkillCircle Session"))
     }
 }

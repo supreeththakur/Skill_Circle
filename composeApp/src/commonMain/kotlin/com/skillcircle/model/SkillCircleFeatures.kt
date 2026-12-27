@@ -2363,6 +2363,138 @@ fun resolvePushTokenSyncPlan(
     )
 }
 
+// ==================== PUSH PAYLOAD ROUTING & CLASS REMINDERS (#47, #71) ====================
+
+const val CLASS_REMINDER_LEAD_TIME_MINUTES = 60
+const val CLASS_REMINDER_LEAD_TIME_MS = CLASS_REMINDER_LEAD_TIME_MINUTES * 60_000L
+
+sealed class PushNotificationTarget {
+    data class ChatThread(val threadId: String) : PushNotificationTarget()
+    data class Swap(val swapTab: String) : PushNotificationTarget()
+    data object Timetable : PushNotificationTarget()
+}
+
+/**
+ * Resolves the destination screen from an FCM/APNs data payload or notification Intent extras.
+ * Supports explicit keys (`thread_id`, `swap_tab`, `open_timetable`, `route`, `screen`) and
+ * server notification metadata (`type`/`kind` + `related_id`).
+ */
+fun parsePushNotificationTarget(data: Map<String, String?>): PushNotificationTarget? {
+    fun lookup(vararg keys: String): String? {
+        for (key in keys) {
+            val value = data[key]?.trim()
+            if (!value.isNullOrEmpty()) return value
+        }
+        return null
+    }
+
+    lookup("thread_id", "threadId")?.let { return PushNotificationTarget.ChatThread(it) }
+    lookup("swap_tab", "swapTab")?.let { return PushNotificationTarget.Swap(it.uppercase()) }
+
+    val openTimetableFlag = lookup("open_timetable", "openTimetable")?.lowercase()
+    if (openTimetableFlag == "true" || openTimetableFlag == "1") {
+        return PushNotificationTarget.Timetable
+    }
+
+    when (lookup("route", "screen")?.lowercase()) {
+        "timetable", "time_table", "schedule", "scheduled_classes", "class", "class_reminder" ->
+            return PushNotificationTarget.Timetable
+        "swap", "swaps" ->
+            return PushNotificationTarget.Swap("RECEIVED")
+        "chat", "messages" ->
+            lookup("related_id", "relatedId")?.let { return PushNotificationTarget.ChatThread(it) }
+    }
+
+    when (lookup("type", "kind")?.lowercase()) {
+        "message", "chat" ->
+            lookup("related_id", "relatedId")?.let { return PushNotificationTarget.ChatThread(it) }
+        "swap" ->
+            return PushNotificationTarget.Swap("RECEIVED")
+        "accept", "swap_accepted", "swap_declined", "swap_counter_proposed" ->
+            return PushNotificationTarget.Swap("SEND")
+        "class_reminder", "clock", "class", "schedule", "class_scheduled", "class_rescheduled" ->
+            return PushNotificationTarget.Timetable
+    }
+
+    if (lookup("reminder_id", "reminderId", "class_id", "classId") != null) {
+        return PushNotificationTarget.Timetable
+    }
+    return null
+}
+
+data class LocalClassReminderPlan(
+    val id: String,
+    val title: String,
+    val body: String,
+    val triggerAtEpochMs: Long
+)
+
+/**
+ * Computes the local alarm trigger time and copy for an upcoming scheduled class.
+ * Returns null for completed/cancelled/no-show classes, invalid dates/times, or reminders
+ * whose lead-time trigger has already passed.
+ */
+fun computeClassReminderPlan(
+    cls: ScheduledClass,
+    nowEpochMs: Long,
+    leadTimeMs: Long = CLASS_REMINDER_LEAD_TIME_MS,
+    toEpochMillis: (CalendarDate, Int, Int) -> Long
+): LocalClassReminderPlan? {
+    if (!isActiveScheduledClass(cls)) return null
+    val date = resolveScheduledClassDate(cls) ?: return null
+    val startMinutes = parseStartTimeMinutes(cls.timingLabel)
+    if (startMinutes !in 0 until (24 * 60)) return null
+    val classStartMs = toEpochMillis(date, startMinutes / 60, startMinutes % 60)
+    val triggerMs = classStartMs - leadTimeMs.coerceAtLeast(0L)
+    if (triggerMs <= nowEpochMs) return null
+
+    val leadMinutes = (leadTimeMs / 60_000L).coerceAtLeast(0L)
+    val leadLabel = when {
+        leadMinutes == 60L -> "in 1 hour"
+        leadMinutes > 60L && leadMinutes % 60L == 0L -> "in ${leadMinutes / 60L} hours"
+        leadMinutes > 0L -> "in $leadMinutes min"
+        else -> "soon"
+    }
+    val topicLabel = cls.topic.trim().ifBlank { "SkillCircle class" }
+    val partner = cls.partnerName.trim()
+    val body = buildString {
+        append("Starts ")
+        append(leadLabel)
+        if (partner.isNotEmpty() && !partner.equals("SkillCircle Session", ignoreCase = true)) {
+            append(" with ")
+            append(partner)
+        }
+        val timing = cls.timingLabel.trim()
+        if (timing.isNotEmpty()) {
+            append(" · ")
+            append(timing)
+        }
+    }
+    return LocalClassReminderPlan(
+        id = cls.id,
+        title = "Upcoming class: $topicLabel",
+        body = body,
+        triggerAtEpochMs = triggerMs
+    )
+}
+
+fun computeClassReminderPlans(
+    classes: List<ScheduledClass>,
+    nowEpochMs: Long,
+    leadTimeMs: Long = CLASS_REMINDER_LEAD_TIME_MS,
+    toEpochMillis: (CalendarDate, Int, Int) -> Long
+): List<LocalClassReminderPlan> = classes
+    .distinctBy { it.id }
+    .mapNotNull { cls ->
+        computeClassReminderPlan(
+            cls = cls,
+            nowEpochMs = nowEpochMs,
+            leadTimeMs = leadTimeMs,
+            toEpochMillis = toEpochMillis
+        )
+    }
+    .sortedBy { it.triggerAtEpochMs }
+
 // ==================== EXTERNAL LEGAL LINKS & ACCOUNT DELETION (#55) ====================
 
 private val JSON_ERROR_FIELD_REGEX = Regex("\"error\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")

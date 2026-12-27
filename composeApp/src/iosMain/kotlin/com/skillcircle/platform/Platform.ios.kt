@@ -736,10 +736,17 @@ actual fun showSystemNotification(
     title: String,
     body: String,
     threadId: String?,
-    swapTab: String?
+    swapTab: String?,
+    openTimetable: Boolean
 ) {
     AppleNotificationBridge.onShowNotification?.invoke(id, title, body, threadId, swapTab)
 }
+
+actual fun hasSystemNotificationPermission(): Boolean = true
+
+actual fun openSystemNotificationSettings(): Boolean = false
+
+actual fun bindNotificationPermissionCallback(onChanged: (Boolean) -> Unit) = Unit
 
 actual fun cancelSystemNotificationForThread(threadId: String) {
     AppleNotificationBridge.onCancelThreadNotifications?.invoke(threadId)
@@ -761,10 +768,13 @@ actual fun consumePendingNotificationThreadId(): String? =
 actual fun consumePendingNotificationSwapTab(): String? =
     AppleNotificationBridge.consumePendingSwapTab()
 
+actual fun consumePendingNotificationTimetable(): Boolean = false
+
 actual fun bindNotificationCallbacks(
     onOpenThread: (String) -> Unit,
     onForegroundChanged: (Boolean) -> Unit,
-    onOpenSwap: (String) -> Unit
+    onOpenSwap: (String) -> Unit,
+    onOpenTimetable: () -> Unit
 ) {
     AppleNotificationBridge.onOpenThreadCallback = onOpenThread
     AppleNotificationBridge.onForegroundChangedCallback = onForegroundChanged
@@ -778,6 +788,8 @@ actual fun bindPushTokenCallback(onToken: (String) -> Unit) {
 }
 
 actual fun currentPushToken(): String? = AppleNotificationBridge.currentDeviceToken()
+
+actual fun refreshPushToken() = Unit
 
 actual fun openExternalUrl(url: String): Boolean {
     val cleanUrl = url.trim()

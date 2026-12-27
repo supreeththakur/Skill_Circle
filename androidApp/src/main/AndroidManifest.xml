@@ -40,6 +40,23 @@
             </intent-filter>
         </activity>
 
+        <!-- Default FCM notification icon and channel (#71) -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_skillcircle" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="skillcircle_updates" />
+
+        <!-- Firebase Cloud Messaging receiver for background chat, swap, and class alerts (#71) -->
+        <service
+            android:name=".SkillCircleMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
         <!-- Local class reminder alarm receiver (#71) -->
         <receiver
             android:name=".ClassReminderReceiver"
