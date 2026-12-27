@@ -81,7 +81,9 @@ import com.skillcircle.model.dobBounds
 import com.skillcircle.model.filterSkillCatalog
 import com.skillcircle.model.formatHour12
 import com.skillcircle.model.hasExactSkillCatalogMatch
+import com.skillcircle.model.resolveCompletenessSetupRoute
 import com.skillcircle.model.validateEmail
+import com.skillcircle.model.validateOnboardingCompleteness
 import com.skillcircle.model.validatePasswordStrength
 import com.skillcircle.model.validatePhone
 import com.skillcircle.model.validateProfileDob
@@ -102,10 +104,12 @@ import com.skillcircle.ui.components.GlassTag
 import com.skillcircle.ui.components.GlassTextField
 import com.skillcircle.ui.components.GlassTopBar
 import com.skillcircle.ui.components.PrimaryButton
+import com.skillcircle.ui.components.ProfileCompletenessCard
 import com.skillcircle.ui.components.SecondaryButton
 import com.skillcircle.ui.components.SkillCircleCalendarCard
 import com.skillcircle.ui.icons.CheckIcon
 import com.skillcircle.ui.icons.ChevronBackIcon
+import com.skillcircle.ui.icons.ChevronRightIcon
 import com.skillcircle.ui.icons.CloseXIcon
 import com.skillcircle.ui.icons.EyePasswordIcon
 import com.skillcircle.ui.icons.LockIcon
@@ -562,8 +566,8 @@ fun CreateAccountScreen(store: SkillCircleStore) {
             .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
         StepHeader(
-            stepText = "Step 1 of 3",
-            progress = 0.33f,
+            stepText = "Step 1 of 5",
+            progress = 0.20f,
             onBack = { store.navigateBack() }
         )
 
@@ -764,8 +768,8 @@ fun PersonalDobScreen(store: SkillCircleStore, fromAccount: Boolean) {
     ) {
         Column {
             StepHeader(
-                stepText = if (fromAccount) "Details" else "Step 2 of 3",
-                progress = 0.50f,
+                stepText = if (fromAccount) "Details" else "Step 2 of 5",
+                progress = 0.40f,
                 onBack = { store.navigateBack() }
             )
             Spacer(Modifier.height(14.dp))
@@ -875,7 +879,8 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
     }
     var showAddTeachDialog by remember { mutableStateOf(false) }
     var showAddWantDialog by remember { mutableStateOf(false) }
-    val dayLetters = listOf("M", "T", "W", "T", "F", "S", "S")
+    var showValidationErrors by remember { mutableStateOf(false) }
+    val completeness = store.profileCompleteness
     val quickTaxonomyOptions = remember(taxonomyCatalog) {
         val preferredIds = listOf("guitar", "cooking", "photography", "kannada", "python", "ui_ux")
         val preferred = preferredIds.mapNotNull { pid -> taxonomyCatalog.firstOrNull { it.id == pid } }
@@ -891,8 +896,8 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
         StepHeader(
-            stepText = if (fromAccount) "My skills" else "Step 2 of 3",
-            progress = 0.67f,
+            stepText = if (fromAccount) "My skills" else "Step 3 of 5",
+            progress = 0.60f,
             onBack = { store.navigateBack() }
         )
 
@@ -906,12 +911,25 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Pick structured skills, categories, and levels so we match you accurately.",
+            text = "Add at least one skill you can teach and one skill you want to learn.",
             fontSize = 15.sp,
             color = SkillCircleColors.Secondary
         )
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
+        ProfileCompletenessCard(
+            completeness = completeness,
+            title = if (fromAccount) "Profile completeness" else "Onboarding progress",
+            strong = false,
+            onMissingItemClick = { item ->
+                val target = resolveCompletenessSetupRoute(item, fromAccount = fromAccount)
+                if (target != AppRoute.PersonalCore(fromAccount = fromAccount)) {
+                    store.navigate(target)
+                }
+            }
+        )
+
+        Spacer(Modifier.height(16.dp))
 
         // I can teach card
         GlassCard(cornerRadius = 24.dp, contentPadding = PaddingValues(16.dp)) {
@@ -922,19 +940,37 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             ) {
                 Text("I can teach", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
                 Text(
-                    text = "${teachSkills.size} added",
+                    text = if (teachSkills.isEmpty()) "Required" else "${teachSkills.size} added",
                     fontSize = 13.sp,
-                    color = SkillCircleColors.Faint
+                    fontWeight = if (teachSkills.isEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (teachSkills.isEmpty()) SkillCircleColors.Accent else SkillCircleColors.Faint
                 )
             }
             Spacer(Modifier.height(12.dp))
             if (teachSkills.isEmpty()) {
-                Text(
-                    "Add at least one skill you can teach for 1 credit / hr.",
-                    fontSize = 13.sp,
-                    color = SkillCircleColors.Secondary,
-                    modifier = Modifier.padding(bottom = 10.dp)
-                )
+                val teachMessage = if (showValidationErrors) {
+                    "Add at least one skill you can teach to continue."
+                } else {
+                    "Required: add at least one skill you can teach for 1 credit / hr."
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (showValidationErrors) SkillCircleColors.TagPeachBg
+                            else Color.White.copy(alpha = 0.65f)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = teachMessage,
+                        fontSize = 13.sp,
+                        fontWeight = if (showValidationErrors) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (showValidationErrors) SkillCircleColors.TagPeachText else SkillCircleColors.Secondary
+                    )
+                }
             }
             teachSkills.forEach { entry ->
                 val nextLevel = SeedData.skillLevels[
@@ -1023,12 +1059,38 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             ) {
                 Text("I want to learn", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
                 Text(
-                    text = "${wantSkillEntries.size} added",
+                    text = if (wantSkillEntries.isEmpty()) "Required" else "${wantSkillEntries.size} added",
                     fontSize = 13.sp,
-                    color = SkillCircleColors.Faint
+                    fontWeight = if (wantSkillEntries.isEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (wantSkillEntries.isEmpty()) SkillCircleColors.Accent else SkillCircleColors.Faint
                 )
             }
             Spacer(Modifier.height(12.dp))
+            if (wantSkillEntries.isEmpty()) {
+                val learnMessage = if (showValidationErrors) {
+                    "Choose at least one skill you want to learn to continue."
+                } else {
+                    "Required: choose at least one skill you want to learn."
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (showValidationErrors) SkillCircleColors.TagPeachBg
+                            else Color.White.copy(alpha = 0.65f)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = learnMessage,
+                        fontSize = 13.sp,
+                        fontWeight = if (showValidationErrors) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (showValidationErrors) SkillCircleColors.TagPeachText else SkillCircleColors.Secondary
+                    )
+                }
+            }
             wantSkillEntries.forEach { entry ->
                 val nextLevel = SeedData.skillLevels[
                     (SeedData.skillLevels.indexOfFirst { it.equals(entry.level, ignoreCase = true) } + 1)
@@ -1138,12 +1200,214 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             )
         }
 
-        Spacer(Modifier.height(14.dp))
+        if (fromAccount) {
+            Spacer(Modifier.height(14.dp))
+            GlassCard(
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(16.dp),
+                onClick = { store.navigate(AppRoute.PersonalAvailability(fromAccount = true)) }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Availability",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = if (store.freeDays.isEmpty()) {
+                                "Required for matching — tap to choose your free days"
+                            } else {
+                                store.myAvailabilitySummary()
+                            },
+                            fontSize = 13.sp,
+                            color = if (store.freeDays.isEmpty()) SkillCircleColors.Accent else SkillCircleColors.Secondary
+                        )
+                    }
+                    ChevronRightIcon(tint = SkillCircleColors.Secondary, size = 18.dp)
+                }
+            }
+        }
 
-        // When are you free?
+        Spacer(Modifier.height(20.dp))
+        PrimaryButton(
+            text = if (fromAccount) "Save skills" else "Continue to availability",
+            onClick = {
+                if (fromAccount) {
+                    val missingSkillsMessage = when {
+                        teachSkills.isEmpty() -> "Skills saved — add a teach skill to enable matching."
+                        wantSkillEntries.isEmpty() -> "Skills saved — add a learn skill to enable matching."
+                        else -> "Skills saved"
+                    }
+                    store.navigateBack()
+                    store.showToast(missingSkillsMessage)
+                } else {
+                    when {
+                        teachSkills.isEmpty() -> {
+                            showValidationErrors = true
+                            store.showToast("Add at least one skill you can teach to continue.")
+                        }
+                        wantSkillEntries.isEmpty() -> {
+                            showValidationErrors = true
+                            store.showToast("Choose at least one skill you want to learn to continue.")
+                        }
+                        else -> store.navigate(AppRoute.PersonalAvailability(fromAccount = false))
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            height = 54.dp
+        )
+        Spacer(Modifier.height(16.dp))
+    }
+
+    if (showAddTeachDialog) {
+        SkillTaxonomyPickerDialog(
+            title = "Add a skill you teach",
+            catalog = taxonomyCatalog,
+            defaultLevel = "Intermediate",
+            onDismiss = { showAddTeachDialog = false },
+            onConfirm = { option, customName, category, level ->
+                val targetName = option?.name ?: customName
+                val err = validateTextLength(targetName, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
+                if (err != null) {
+                    store.showToast(err)
+                } else if (
+                    store.addTeachSkill(
+                        name = targetName,
+                        level = level,
+                        skillId = option?.id.orEmpty(),
+                        category = option?.category ?: category
+                    )
+                ) {
+                    showAddTeachDialog = false
+                }
+            }
+        )
+    }
+
+    if (showAddWantDialog) {
+        SkillTaxonomyPickerDialog(
+            title = "Add a skill to learn",
+            catalog = taxonomyCatalog,
+            defaultLevel = "Beginner",
+            onDismiss = { showAddWantDialog = false },
+            onConfirm = { option, customName, category, level ->
+                val targetName = option?.name ?: customName
+                val err = validateTextLength(targetName, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
+                if (err != null) {
+                    store.showToast(err)
+                } else if (
+                    store.addWantSkill(
+                        name = targetName,
+                        level = level,
+                        skillId = option?.id.orEmpty(),
+                        category = option?.category ?: category
+                    )
+                ) {
+                    showAddWantDialog = false
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PersonalAvailabilityScreen(store: SkillCircleStore, fromAccount: Boolean) {
+    val dayLetters = listOf("M", "T", "W", "T", "F", "S", "S")
+    var showValidationErrors by remember { mutableStateOf(false) }
+    val completeness = store.profileCompleteness
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+    ) {
+        StepHeader(
+            stepText = if (fromAccount) "Availability" else "Step 4 of 5",
+            progress = 0.80f,
+            onBack = { store.navigateBack() }
+        )
+
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Your availability",
+            fontSize = 32.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.6).sp,
+            color = SkillCircleColors.Ink
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Choose at least one day and time window so peers can schedule swaps with you.",
+            fontSize = 15.sp,
+            color = SkillCircleColors.Secondary
+        )
+
+        Spacer(Modifier.height(16.dp))
+        ProfileCompletenessCard(
+            completeness = completeness,
+            title = if (fromAccount) "Profile completeness" else "Onboarding progress",
+            strong = false,
+            onMissingItemClick = { item ->
+                val target = resolveCompletenessSetupRoute(item, fromAccount = fromAccount)
+                if (target != AppRoute.PersonalAvailability(fromAccount = fromAccount)) {
+                    store.navigate(target)
+                }
+            }
+        )
+
+        Spacer(Modifier.height(16.dp))
+
         GlassCard(cornerRadius = 24.dp, contentPadding = PaddingValues(16.dp)) {
-            Text("When are you free?", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("When are you free?", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                Text(
+                    text = if (store.freeDays.isEmpty()) "Required" else "${store.freeDays.size} days",
+                    fontSize = 13.sp,
+                    fontWeight = if (store.freeDays.isEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (store.freeDays.isEmpty()) SkillCircleColors.Accent else SkillCircleColors.Faint
+                )
+            }
             Spacer(Modifier.height(12.dp))
+            if (store.freeDays.isEmpty()) {
+                val availabilityMessage = if (showValidationErrors) {
+                    "Select at least one day you are available to swap."
+                } else {
+                    "Required: tap at least one day below so matches can book time with you."
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (showValidationErrors) SkillCircleColors.TagPeachBg
+                            else Color.White.copy(alpha = 0.65f)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = availabilityMessage,
+                        fontSize = 13.sp,
+                        fontWeight = if (showValidationErrors) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (showValidationErrors) SkillCircleColors.TagPeachText else SkillCircleColors.Secondary
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -1301,6 +1565,13 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
                 }
             }
             Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Preferred mode",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SkillCircleColors.Secondary
+            )
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Online", "In person", "Both").forEach { mode ->
                     GlassChip(
@@ -1310,28 +1581,32 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = if (store.freeDays.isEmpty()) {
-                    "Select at least one free day above to show your availability on your profile."
-                } else {
-                    "Shown on your profile: ${store.myAvailabilitySummary()}"
-                },
-                fontSize = 12.sp,
-                color = SkillCircleColors.Secondary
-            )
+            if (store.freeDays.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Shown on your profile: ${store.myAvailabilitySummary()}",
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Secondary
+                )
+            }
         }
 
         Spacer(Modifier.height(20.dp))
         PrimaryButton(
-            text = if (fromAccount) "Save skills" else "Continue",
+            text = if (fromAccount) "Save availability" else "Continue",
             onClick = {
                 if (fromAccount) {
+                    val msg = if (store.freeDays.isEmpty()) {
+                        "Select at least one day to enable matching."
+                    } else {
+                        "Availability saved"
+                    }
                     store.navigateBack()
-                    store.showToast("Skills & availability saved")
+                    store.showToast(msg)
                 } else {
-                    if (teachSkills.isEmpty()) {
-                        store.showToast("Add at least one skill you can teach to continue.")
+                    if (store.freeDays.isEmpty()) {
+                        showValidationErrors = true
+                        store.showToast("Select at least one day you are available to swap.")
                         return@PrimaryButton
                     }
                     store.navigate(AppRoute.PersonalBio(fromAccount = false))
@@ -1341,56 +1616,6 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             height = 54.dp
         )
         Spacer(Modifier.height(16.dp))
-    }
-
-    if (showAddTeachDialog) {
-        SkillTaxonomyPickerDialog(
-            title = "Add a skill you teach",
-            catalog = taxonomyCatalog,
-            defaultLevel = "Intermediate",
-            onDismiss = { showAddTeachDialog = false },
-            onConfirm = { option, customName, category, level ->
-                val targetName = option?.name ?: customName
-                val err = validateTextLength(targetName, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
-                if (err != null) {
-                    store.showToast(err)
-                } else if (
-                    store.addTeachSkill(
-                        name = targetName,
-                        level = level,
-                        skillId = option?.id.orEmpty(),
-                        category = option?.category ?: category
-                    )
-                ) {
-                    showAddTeachDialog = false
-                }
-            }
-        )
-    }
-
-    if (showAddWantDialog) {
-        SkillTaxonomyPickerDialog(
-            title = "Add a skill to learn",
-            catalog = taxonomyCatalog,
-            defaultLevel = "Beginner",
-            onDismiss = { showAddWantDialog = false },
-            onConfirm = { option, customName, category, level ->
-                val targetName = option?.name ?: customName
-                val err = validateTextLength(targetName, "Skill name", MAX_SKILL_NAME_LENGTH, required = true)
-                if (err != null) {
-                    store.showToast(err)
-                } else if (
-                    store.addWantSkill(
-                        name = targetName,
-                        level = level,
-                        skillId = option?.id.orEmpty(),
-                        category = option?.category ?: category
-                    )
-                ) {
-                    showAddWantDialog = false
-                }
-            }
-        )
     }
 }
 
@@ -1576,8 +1801,8 @@ fun PersonalBioScreen(store: SkillCircleStore, fromAccount: Boolean) {
             .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
         StepHeader(
-            stepText = if (fromAccount) "Personal details" else "Step 3 of 3",
-            progress = 0.90f,
+            stepText = if (fromAccount) "Personal details" else "Step 5 of 5",
+            progress = 0.92f,
             onBack = { store.navigateBack() }
         )
         Spacer(Modifier.height(16.dp))
@@ -1710,6 +1935,17 @@ fun UploadPicturesScreen(store: SkillCircleStore, fromAccount: Boolean) {
         }
     )
 
+    val completeness = store.profileCompleteness
+    val onboardingErr = if (!fromAccount) {
+        validateOnboardingCompleteness(
+            teachSkills = store.parsedTeachSkills(),
+            wantSkills = store.parsedWantSkills(),
+            freeDays = store.freeDays.toList()
+        )
+    } else {
+        null
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1718,9 +1954,13 @@ fun UploadPicturesScreen(store: SkillCircleStore, fromAccount: Boolean) {
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Column {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
             StepHeader(
-                stepText = if (fromAccount) "Photo" else "Step 3 of 3",
+                stepText = if (fromAccount) "Photo" else "Final step",
                 progress = 1f,
                 onBack = { store.navigateBack() }
             )
@@ -1754,14 +1994,51 @@ fun UploadPicturesScreen(store: SkillCircleStore, fromAccount: Boolean) {
                     SecondaryButton(text = "Choose from photos", onClick = { launcher() })
                 }
             }
+
+            if (!fromAccount) {
+                Spacer(Modifier.height(16.dp))
+                ProfileCompletenessCard(
+                    completeness = completeness,
+                    title = "Ready to swap?",
+                    onMissingItemClick = { item ->
+                        store.navigate(resolveCompletenessSetupRoute(item, fromAccount = false))
+                    }
+                )
+                if (onboardingErr != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SkillCircleColors.TagPeachBg)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = onboardingErr,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.TagPeachText
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
         }
 
         PrimaryButton(
-            text = if (store.isAuthBusy) "Saving..." else if (fromAccount) "Done" else "Start swapping",
+            text = when {
+                store.isAuthBusy -> "Saving..."
+                fromAccount -> "Done"
+                onboardingErr != null -> "Finish missing details"
+                else -> "Start swapping"
+            },
             onClick = {
                 if (fromAccount) {
                     store.replaceRoot(AppRoute.Home)
                     store.navigate(AppRoute.Account)
+                } else if (onboardingErr != null) {
+                    store.showToast(onboardingErr)
+                    store.openFinishSetup(fromAccount = false)
                 } else {
                     store.completeOnboardingSetup()
                 }

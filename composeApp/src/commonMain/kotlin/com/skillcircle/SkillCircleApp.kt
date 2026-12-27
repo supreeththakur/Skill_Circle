@@ -120,6 +120,7 @@ import com.skillcircle.ui.screens.MentorProfileScreen
 import com.skillcircle.ui.screens.MessagesInboxScreen
 import com.skillcircle.ui.screens.NotificationsScreen
 import com.skillcircle.ui.screens.OnboardingScreen
+import com.skillcircle.ui.screens.PersonalAvailabilityScreen
 import com.skillcircle.ui.screens.PersonalBioScreen
 import com.skillcircle.ui.screens.PersonalCoreScreen
 import com.skillcircle.ui.screens.PersonalDobScreen
@@ -153,6 +154,7 @@ private fun backgroundVariantFor(route: AppRoute): BackgroundVariant = when (rou
     AppRoute.CreateAccount,
     is AppRoute.PersonalDob,
     is AppRoute.PersonalCore,
+    is AppRoute.PersonalAvailability,
     is AppRoute.PersonalBio,
     is AppRoute.UploadPictures,
     AppRoute.TimeTable -> BackgroundVariant.ONBOARDING_MINT
@@ -872,6 +874,7 @@ private fun ScreenContent(
         AppRoute.CreateAccount -> CreateAccountScreen(store)
         is AppRoute.PersonalDob -> PersonalDobScreen(store, route.fromAccount)
         is AppRoute.PersonalCore -> PersonalCoreScreen(store, route.fromAccount)
+        is AppRoute.PersonalAvailability -> PersonalAvailabilityScreen(store, route.fromAccount)
         is AppRoute.PersonalBio -> PersonalBioScreen(store, route.fromAccount)
         is AppRoute.UploadPictures -> UploadPicturesScreen(store, route.fromAccount)
         AppRoute.Home -> HomeScreen(store)

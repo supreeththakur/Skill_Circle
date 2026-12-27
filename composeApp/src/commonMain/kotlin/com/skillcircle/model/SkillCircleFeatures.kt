@@ -485,6 +485,18 @@ fun defaultFutureSwapDateTime(
 
 // ==================== ONBOARDING COMPLETENESS (#64) ====================
 
+const val COMPLETENESS_ITEM_NAME = "Name"
+const val COMPLETENESS_ITEM_TEACH_SKILL = "Teach skill"
+const val COMPLETENESS_ITEM_LEARN_SKILL = "Learn skill"
+const val COMPLETENESS_ITEM_AVAILABILITY = "Availability"
+const val COMPLETENESS_ITEM_BIO = "Short bio"
+
+val REQUIRED_MATCHABLE_ITEMS: List<String> = listOf(
+    COMPLETENESS_ITEM_TEACH_SKILL,
+    COMPLETENESS_ITEM_LEARN_SKILL,
+    COMPLETENESS_ITEM_AVAILABILITY
+)
+
 data class ProfileCompleteness(
     val completedSteps: Int,
     val totalSteps: Int,
@@ -492,8 +504,14 @@ data class ProfileCompleteness(
 ) {
     val fraction: Float
         get() = if (totalSteps <= 0) 1f else (completedSteps.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
+    val percent: Int
+        get() = (fraction * 100f).roundToInt().coerceIn(0, 100)
+    val requiredMissingItems: List<String>
+        get() = missingItems.filter { it in REQUIRED_MATCHABLE_ITEMS }
     val isMatchable: Boolean
-        get() = "Teach skill" !in missingItems && "Learn skill" !in missingItems
+        get() = requiredMissingItems.isEmpty()
+    val isComplete: Boolean
+        get() = missingItems.isEmpty()
 }
 
 fun calculateProfileCompleteness(
@@ -506,12 +524,22 @@ fun calculateProfileCompleteness(
     val missing = mutableListOf<String>()
     var done = 0
     val total = 5
-    if (fullName.isNotBlank() && fullName != "SkillCircle Member") done++ else missing.add("Name")
-    if (teachSkills.isNotEmpty()) done++ else missing.add("Teach skill")
-    if (wantSkills.isNotEmpty()) done++ else missing.add("Learn skill")
-    if (freeDays.isNotEmpty()) done++ else missing.add("Availability")
-    if (bio.trim().length >= 10) done++ else missing.add("Short bio")
+    if (fullName.isNotBlank() && fullName != "SkillCircle Member") done++ else missing.add(COMPLETENESS_ITEM_NAME)
+    if (teachSkills.isNotEmpty()) done++ else missing.add(COMPLETENESS_ITEM_TEACH_SKILL)
+    if (wantSkills.isNotEmpty()) done++ else missing.add(COMPLETENESS_ITEM_LEARN_SKILL)
+    if (freeDays.isNotEmpty()) done++ else missing.add(COMPLETENESS_ITEM_AVAILABILITY)
+    if (bio.trim().length >= 10) done++ else missing.add(COMPLETENESS_ITEM_BIO)
     return ProfileCompleteness(completedSteps = done, totalSteps = total, missingItems = missing)
+}
+
+fun missingOnboardingRequirements(
+    teachSkills: List<TeachSkillEntry>,
+    wantSkills: List<String>,
+    freeDays: List<Int>
+): List<String> = buildList {
+    if (teachSkills.isEmpty()) add(COMPLETENESS_ITEM_TEACH_SKILL)
+    if (wantSkills.isEmpty()) add(COMPLETENESS_ITEM_LEARN_SKILL)
+    if (freeDays.isEmpty()) add(COMPLETENESS_ITEM_AVAILABILITY)
 }
 
 fun validateOnboardingCompleteness(
@@ -524,6 +552,34 @@ fun validateOnboardingCompleteness(
     freeDays.isEmpty() -> "Select at least one day you are available to swap."
     else -> null
 }
+
+fun resolveCompletenessSetupRoute(
+    missingItem: String,
+    fromAccount: Boolean = true
+): AppRoute = when (missingItem) {
+    COMPLETENESS_ITEM_TEACH_SKILL,
+    COMPLETENESS_ITEM_LEARN_SKILL -> AppRoute.PersonalCore(fromAccount = fromAccount)
+    COMPLETENESS_ITEM_AVAILABILITY -> AppRoute.PersonalAvailability(fromAccount = fromAccount)
+    COMPLETENESS_ITEM_NAME,
+    COMPLETENESS_ITEM_BIO -> AppRoute.PersonalBio(fromAccount = fromAccount)
+    else -> AppRoute.PersonalCore(fromAccount = fromAccount)
+}
+
+fun resolveOnboardingStepRoute(
+    teachSkills: List<TeachSkillEntry>,
+    wantSkills: List<String>,
+    freeDays: List<Int>
+): AppRoute? = when {
+    teachSkills.isEmpty() || wantSkills.isEmpty() -> AppRoute.PersonalCore(fromAccount = false)
+    freeDays.isEmpty() -> AppRoute.PersonalAvailability(fromAccount = false)
+    else -> null
+}
+
+fun shouldShowFinishSetupPrompt(
+    isLoggedIn: Boolean,
+    hasLoadedProfile: Boolean,
+    completeness: ProfileCompleteness
+): Boolean = isLoggedIn && hasLoadedProfile && !completeness.isMatchable
 
 // ==================== AVAILABILITY (#57) ====================
 

@@ -110,8 +110,18 @@ import com.skillcircle.model.authDeepLinkErrorMessage
 import com.skillcircle.model.authDeepLinkFingerprint
 import com.skillcircle.model.calculateProfileCompleteness
 import com.skillcircle.model.classifyAuthDeepLinkError
+import com.skillcircle.model.AppRoute
+import com.skillcircle.model.COMPLETENESS_ITEM_AVAILABILITY
+import com.skillcircle.model.COMPLETENESS_ITEM_BIO
+import com.skillcircle.model.COMPLETENESS_ITEM_LEARN_SKILL
+import com.skillcircle.model.COMPLETENESS_ITEM_NAME
+import com.skillcircle.model.COMPLETENESS_ITEM_TEACH_SKILL
 import com.skillcircle.model.DEFAULT_SKILL_LEVELS
 import com.skillcircle.model.Mentor
+import com.skillcircle.model.missingOnboardingRequirements
+import com.skillcircle.model.resolveCompletenessSetupRoute
+import com.skillcircle.model.resolveOnboardingStepRoute
+import com.skillcircle.model.shouldShowFinishSetupPrompt
 import com.skillcircle.model.SKILL_KIND_TEACH
 import com.skillcircle.model.SKILL_KIND_WANT
 import com.skillcircle.model.SkillCatalogOption
@@ -509,7 +519,67 @@ class SkillCircleFeaturesTest {
 
         val comp = calculateProfileCompleteness("Aarav Shah", listOf(TeachSkillEntry("Guitar")), listOf("Piano"), listOf(0), "Friendly musician teaching acoustic chords.")
         assertEquals(5, comp.completedSteps)
+        assertEquals(100, comp.percent)
         assertTrue(comp.isMatchable)
+        assertTrue(comp.isComplete)
+        assertTrue(comp.requiredMissingItems.isEmpty())
+
+        // Missing availability must mark profile unmatchable
+        val missingAvailability = calculateProfileCompleteness("Aarav Shah", listOf(TeachSkillEntry("Guitar")), listOf("Piano"), emptyList(), "Friendly musician teaching acoustic chords.")
+        assertEquals(4, missingAvailability.completedSteps)
+        assertEquals(80, missingAvailability.percent)
+        assertFalse(missingAvailability.isMatchable)
+        assertFalse(missingAvailability.isComplete)
+        assertEquals(listOf(COMPLETENESS_ITEM_AVAILABILITY), missingAvailability.requiredMissingItems)
+
+        // Missing teach or learn skill must also mark profile unmatchable
+        val missingTeach = calculateProfileCompleteness("Aarav Shah", emptyList(), listOf("Piano"), listOf(0), "Friendly musician teaching acoustic chords.")
+        assertFalse(missingTeach.isMatchable)
+        assertEquals(listOf(COMPLETENESS_ITEM_TEACH_SKILL), missingTeach.requiredMissingItems)
+
+        val missingLearn = calculateProfileCompleteness("Aarav Shah", listOf(TeachSkillEntry("Guitar")), emptyList(), listOf(0), "Friendly musician teaching acoustic chords.")
+        assertFalse(missingLearn.isMatchable)
+        assertEquals(listOf(COMPLETENESS_ITEM_LEARN_SKILL), missingLearn.requiredMissingItems)
+
+        // Optional-only items missing (name, bio) still leave profile matchable
+        val optionalMissing = calculateProfileCompleteness("", listOf(TeachSkillEntry("Guitar")), listOf("Piano"), listOf(0), "hi")
+        assertEquals(3, optionalMissing.completedSteps)
+        assertEquals(60, optionalMissing.percent)
+        assertTrue(optionalMissing.isMatchable)
+        assertFalse(optionalMissing.isComplete)
+        assertTrue(optionalMissing.requiredMissingItems.isEmpty())
+        assertEquals(listOf(COMPLETENESS_ITEM_NAME, COMPLETENESS_ITEM_BIO), optionalMissing.missingItems)
+
+        // Required missing list and step/route resolution
+        assertEquals(
+            listOf(COMPLETENESS_ITEM_TEACH_SKILL, COMPLETENESS_ITEM_LEARN_SKILL, COMPLETENESS_ITEM_AVAILABILITY),
+            missingOnboardingRequirements(emptyList(), emptyList(), emptyList())
+        )
+        assertEquals(
+            listOf(COMPLETENESS_ITEM_AVAILABILITY),
+            missingOnboardingRequirements(listOf(TeachSkillEntry("Guitar")), listOf("Piano"), emptyList())
+        )
+        assertTrue(missingOnboardingRequirements(listOf(TeachSkillEntry("Guitar")), listOf("Piano"), listOf(1)).isEmpty())
+
+        assertEquals(AppRoute.PersonalCore(fromAccount = false), resolveOnboardingStepRoute(emptyList(), listOf("Piano"), listOf(0)))
+        assertEquals(AppRoute.PersonalCore(fromAccount = false), resolveOnboardingStepRoute(listOf(TeachSkillEntry("Guitar")), emptyList(), listOf(0)))
+        assertEquals(AppRoute.PersonalAvailability(fromAccount = false), resolveOnboardingStepRoute(listOf(TeachSkillEntry("Guitar")), listOf("Piano"), emptyList()))
+        assertNull(resolveOnboardingStepRoute(listOf(TeachSkillEntry("Guitar")), listOf("Piano"), listOf(0)))
+
+        assertEquals(AppRoute.PersonalCore(fromAccount = true), resolveCompletenessSetupRoute(COMPLETENESS_ITEM_TEACH_SKILL, fromAccount = true))
+        assertEquals(AppRoute.PersonalCore(fromAccount = false), resolveCompletenessSetupRoute(COMPLETENESS_ITEM_LEARN_SKILL, fromAccount = false))
+        assertEquals(AppRoute.PersonalAvailability(fromAccount = true), resolveCompletenessSetupRoute(COMPLETENESS_ITEM_AVAILABILITY, fromAccount = true))
+        assertEquals(AppRoute.PersonalBio(fromAccount = true), resolveCompletenessSetupRoute(COMPLETENESS_ITEM_NAME, fromAccount = true))
+        assertEquals(AppRoute.PersonalBio(fromAccount = false), resolveCompletenessSetupRoute(COMPLETENESS_ITEM_BIO, fromAccount = false))
+
+        // Finish setup prompt must wait until logged in & profile loaded, and hide when matchable
+        assertFalse(shouldShowFinishSetupPrompt(isLoggedIn = false, hasLoadedProfile = true, completeness = missingAvailability))
+        assertFalse(shouldShowFinishSetupPrompt(isLoggedIn = true, hasLoadedProfile = false, completeness = missingAvailability))
+        assertFalse(shouldShowFinishSetupPrompt(isLoggedIn = true, hasLoadedProfile = true, completeness = optionalMissing))
+        assertFalse(shouldShowFinishSetupPrompt(isLoggedIn = true, hasLoadedProfile = true, completeness = comp))
+        assertTrue(shouldShowFinishSetupPrompt(isLoggedIn = true, hasLoadedProfile = true, completeness = missingAvailability))
+        assertTrue(shouldShowFinishSetupPrompt(isLoggedIn = true, hasLoadedProfile = true, completeness = missingTeach))
+        assertTrue(shouldShowFinishSetupPrompt(isLoggedIn = true, hasLoadedProfile = true, completeness = missingLearn))
 
         val reviews = listOf(
             UserReview("r1", "s1", "u1", "u2", "Alice", stars = 5),

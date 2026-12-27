@@ -71,6 +71,7 @@ import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatLocalSlotLabel
 import com.skillcircle.model.formatReviewCountLabel
 import com.skillcircle.model.generateProposedSwapSlots
+import com.skillcircle.model.resolveCompletenessSetupRoute
 import com.skillcircle.model.resolveScheduledClassDate
 import com.skillcircle.model.selectNextUpcomingClass
 import com.skillcircle.model.swapRequestGuardMessage
@@ -94,6 +95,7 @@ import com.skillcircle.ui.components.GlassTag
 import com.skillcircle.ui.components.GlassTextField
 import com.skillcircle.ui.components.GlassTopBar
 import com.skillcircle.ui.components.PrimaryButton
+import com.skillcircle.ui.components.ProfileCompletenessCard
 import com.skillcircle.ui.components.SecondaryButton
 import com.skillcircle.ui.components.SkillCircleDateTimePickerDialog
 import com.skillcircle.ui.components.initialsFromName
@@ -244,6 +246,23 @@ fun HomeScreen(
                         store.lastBackendError ?: "Tap Retry to sync."
                     },
                     onRetry = { store.retryBackendSync() },
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+            }
+        }
+
+        // Finish setup prompt for existing incomplete users (#64)
+        if (store.showFinishSetupPrompt) {
+            item(key = "home_finish_setup_prompt") {
+                ProfileCompletenessCard(
+                    completeness = store.profileCompleteness,
+                    title = "Finish setting up your profile",
+                    strong = true,
+                    actionLabel = "Finish setup",
+                    onActionClick = { store.openFinishSetup(fromAccount = true) },
+                    onMissingItemClick = { item ->
+                        store.navigate(resolveCompletenessSetupRoute(item, fromAccount = true))
+                    },
                     modifier = Modifier.padding(horizontal = 20.dp)
                 )
             }
@@ -515,17 +534,57 @@ fun HomeScreen(
                             store.directoryUsers.toList() + store.mentors.toList()
                         ).take(6)
                     }
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        itemsIndexed(rankedMentors, key = { _, pair -> pair.first.id }) { _, (mentor, match) ->
-                            BestMatchGlassCard(
-                                mentor = mentor,
-                                match = match,
-                                onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) }
+                    if (store.showFinishSetupPrompt && rankedMentors.isEmpty()) {
+                        GlassCard(
+                            cornerRadius = 22.dp,
+                            contentPadding = PaddingValues(18.dp),
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Complete setup to unlock matches",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SkillCircleColors.Ink
+                                )
+                                Text(
+                                    text = "Add a teach skill, a learn skill, and your availability so we can recommend the right people.",
+                                    fontSize = 13.sp,
+                                    color = SkillCircleColors.Secondary
+                                )
+                                PrimaryButton(
+                                    text = "Finish setup",
+                                    height = 44.dp,
+                                    fontSize = 14,
+                                    onClick = { store.openFinishSetup(fromAccount = true) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    } else {
+                        if (store.showFinishSetupPrompt) {
+                            Text(
+                                text = "Finish your skills & availability for personalized matches.",
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
                             )
+                        }
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            itemsIndexed(rankedMentors, key = { _, pair -> pair.first.id }) { _, (mentor, match) ->
+                                BestMatchGlassCard(
+                                    mentor = mentor,
+                                    match = match,
+                                    onClick = { store.navigate(AppRoute.MentorProfile(mentor.id, mentor.role)) }
+                                )
+                            }
                         }
                     }
                 }

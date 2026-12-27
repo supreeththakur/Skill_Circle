@@ -106,6 +106,7 @@ import com.skillcircle.model.isCreditSpentStatus
 import com.skillcircle.model.isReportOpen
 import com.skillcircle.model.normalizeReportStatus
 import com.skillcircle.model.parseStartTimeMinutes
+import com.skillcircle.model.resolveCompletenessSetupRoute
 import com.skillcircle.model.resolveScheduledClassDate
 import com.skillcircle.model.resolveSessionReasonSummary
 import com.skillcircle.model.validateFutureScheduleProposal
@@ -130,6 +131,7 @@ import com.skillcircle.ui.components.GlassTag
 import com.skillcircle.ui.components.GlassTextField
 import com.skillcircle.ui.components.GlassTopBar
 import com.skillcircle.ui.components.PrimaryButton
+import com.skillcircle.ui.components.ProfileCompletenessCard
 import com.skillcircle.ui.components.SecondaryButton
 import com.skillcircle.ui.components.SkillCircleCalendarCard
 import com.skillcircle.ui.components.SkillCircleTimePickerControls
@@ -1687,6 +1689,24 @@ fun AccountScreen(
             }
         }
 
+        // Profile completeness card (#64)
+        item(key = "account_profile_completeness") {
+            val comp = store.profileCompleteness
+            ProfileCompletenessCard(
+                completeness = comp,
+                title = "Profile completeness",
+                actionLabel = if (!comp.isMatchable) "Finish setup" else null,
+                onActionClick = if (!comp.isMatchable) {
+                    { store.openFinishSetup(fromAccount = true) }
+                } else {
+                    null
+                },
+                onMissingItemClick = { item ->
+                    store.navigate(resolveCompletenessSetupRoute(item, fromAccount = true))
+                }
+            )
+        }
+
         // Prompt already-created accounts without a username to set one quickly
         if (store.userProfile.username.isBlank()) {
             item(key = "add_username_prompt") {
@@ -1877,6 +1897,12 @@ fun AccountScreen(
                         label = "My skills",
                         icon = { ChatBubbleOutlineIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
                         onClick = { store.navigate(AppRoute.PersonalCore(fromAccount = true)) }
+                    )
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    AccountMenuRow(
+                        label = "Availability",
+                        icon = { CalendarIcon(tint = SkillCircleColors.Ink, size = 19.dp) },
+                        onClick = { store.navigate(AppRoute.PersonalAvailability(fromAccount = true)) }
                     )
                     HorizontalDivider(color = SkillCircleColors.Hairline)
                     AccountMenuRow(
@@ -3160,26 +3186,13 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Profile Completeness (#64)
-            val comp = store.profileCompleteness
-            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Profile completeness: ${comp.completedSteps}/${comp.totalSteps}",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SkillCircleColors.Ink
-                    )
-                    Text(
-                        text = if (comp.missingItems.isEmpty()) {
-                            "Your profile is complete and ready for matching."
-                        } else {
-                            "Missing: ${comp.missingItems.joinToString(", ")}"
-                        },
-                        fontSize = 13.sp,
-                        color = SkillCircleColors.Secondary
-                    )
+            ProfileCompletenessCard(
+                completeness = store.profileCompleteness,
+                title = "Profile completeness",
+                onMissingItemClick = { item ->
+                    store.navigate(resolveCompletenessSetupRoute(item, fromAccount = true))
                 }
-            }
+            )
 
             // Contact Visibility (#69)
             GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {

@@ -32,6 +32,7 @@ sealed interface AppRoute {
     data object CreateAccount : AppRoute
     data class PersonalDob(val fromAccount: Boolean = false) : AppRoute
     data class PersonalCore(val fromAccount: Boolean = false) : AppRoute
+    data class PersonalAvailability(val fromAccount: Boolean = false) : AppRoute
     data class PersonalBio(val fromAccount: Boolean = false) : AppRoute
     data class UploadPictures(val fromAccount: Boolean = false) : AppRoute
     data object Home : AppRoute

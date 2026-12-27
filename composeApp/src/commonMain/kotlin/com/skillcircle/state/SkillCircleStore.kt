@@ -165,6 +165,9 @@ import com.skillcircle.model.rollbackNotificationReadState
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateEmail
 import com.skillcircle.model.validateFutureScheduleProposal
+import com.skillcircle.model.resolveCompletenessSetupRoute
+import com.skillcircle.model.resolveOnboardingStepRoute
+import com.skillcircle.model.shouldShowFinishSetupPrompt
 import com.skillcircle.model.validateOnboardingCompleteness
 import com.skillcircle.model.validatePasswordStrength
 import com.skillcircle.model.validatePhone
@@ -485,6 +488,7 @@ class SkillCircleStore {
     val skillTaxonomy = mutableStateListOf<SkillTaxonomyRow>().apply { addAll(SeedData.defaultSkillTaxonomy) }
     val myUserSkills = mutableStateListOf<UserSkillRow>()
     var hasLoadedUserSkills by mutableStateOf(false)
+    var hasLoadedProfileSnapshot by mutableStateOf(false)
     var userSkillsRevision by mutableStateOf(0)
     val completedCourseLessons = mutableMapOf<String, Set<Int>>()
     var reportTargetMentor by mutableStateOf<Mentor?>(null)
@@ -545,6 +549,24 @@ class SkillCircleStore {
             freeDays = freeDays.toList(),
             bio = userProfile.description
         )
+
+    val showFinishSetupPrompt: Boolean
+        get() = shouldShowFinishSetupPrompt(
+            isLoggedIn = isLoggedIn,
+            hasLoadedProfile = hasLoadedProfileSnapshot,
+            completeness = profileCompleteness
+        )
+
+    fun openFinishSetup(fromAccount: Boolean = true) {
+        val comp = profileCompleteness
+        val missing = comp.requiredMissingItems.firstOrNull() ?: comp.missingItems.firstOrNull()
+        val targetRoute = if (missing != null) {
+            resolveCompletenessSetupRoute(missing, fromAccount = fromAccount)
+        } else {
+            AppRoute.PersonalCore(fromAccount = fromAccount)
+        }
+        navigate(targetRoute)
+    }
 
     var backendRoles by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -1156,6 +1178,7 @@ class SkillCircleStore {
         completedCourseLessons.clear()
         myUserSkills.clear()
         hasLoadedUserSkills = false
+        hasLoadedProfileSnapshot = false
         skillTaxonomy.clear()
         skillTaxonomy.addAll(SeedData.defaultSkillTaxonomy)
         reviewsRevision += 1
@@ -2211,6 +2234,7 @@ class SkillCircleStore {
             completedCourseLessons.clear()
             myUserSkills.clear()
             hasLoadedUserSkills = false
+            hasLoadedProfileSnapshot = false
             userSkillsRevision += 1
             adminReports.clear()
             isLoadingAdminReports = false
@@ -2364,6 +2388,7 @@ class SkillCircleStore {
                 workshops[i] = w.copy(joined = shouldBeJoined)
             }
         }
+        hasLoadedProfileSnapshot = true
     }
 
     private fun drawableForKey(key: String): DrawableResource = when (key) {
@@ -3177,6 +3202,9 @@ class SkillCircleStore {
             replaceRoot(AppRoute.Login)
             return
         }
+        val teachSkills = parsedTeachSkills()
+        val wantSkills = parsedWantSkills()
+        val selectedFreeDays = freeDays.toList()
         val profileErr = validateTextLength(userProfile.firstName, "First name", MAX_NAME_LENGTH, required = false)
             ?: validateTextLength(userProfile.lastName, "Last name", MAX_NAME_LENGTH, required = false)
             ?: userProfile.username.takeIf { it.isNotBlank() }?.let { validateUsernameFull(it) }
@@ -3186,12 +3214,15 @@ class SkillCircleStore {
             ?: validateTextLength(userProfile.description, "Bio", MAX_BIO_LENGTH, required = false)
             ?: validateWorkLink(userProfile.workLink)
             ?: validateOnboardingCompleteness(
-                teachSkills = parsedTeachSkills(),
-                wantSkills = parsedWantSkills(),
-                freeDays = freeDays.toList()
+                teachSkills = teachSkills,
+                wantSkills = wantSkills,
+                freeDays = selectedFreeDays
             )
         if (profileErr != null) {
             showToast(profileErr)
+            resolveOnboardingStepRoute(teachSkills, wantSkills, selectedFreeDays)?.let { missingRoute ->
+                navigate(missingRoute)
+            }
             return
         }
         if (isAuthBusy) return

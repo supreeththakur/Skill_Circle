@@ -77,6 +77,8 @@ import com.skillcircle.model.EXPLORE_LEVEL_OPTIONS
 import com.skillcircle.model.EXPLORE_MODE_OPTIONS
 import com.skillcircle.model.ExploreFilterState
 import com.skillcircle.model.ExploreSortOption
+import com.skillcircle.model.ProfileCompleteness
+import com.skillcircle.model.REQUIRED_MATCHABLE_ITEMS
 import com.skillcircle.model.UserProfile
 import com.skillcircle.model.WEEKDAY_SHORT_NAMES_MON_FIRST
 import com.skillcircle.model.formatLocalSlotLabel
@@ -1603,4 +1605,125 @@ fun FilterMentorsDialog(
             }
         }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ProfileCompletenessCard(
+    completeness: ProfileCompleteness,
+    modifier: Modifier = Modifier,
+    title: String = "Profile completeness",
+    strong: Boolean = !completeness.isMatchable,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
+    onMissingItemClick: ((String) -> Unit)? = null
+) {
+    val barColor = when {
+        completeness.isComplete -> SkillCircleColors.Success
+        completeness.isMatchable -> SkillCircleColors.Ink
+        else -> SkillCircleColors.Accent
+    }
+    val badgeBg = when {
+        completeness.isComplete -> SkillCircleColors.TagMintBg
+        completeness.isMatchable -> SkillCircleColors.Base
+        else -> SkillCircleColors.TagPeachBg
+    }
+    val badgeText = when {
+        completeness.isComplete -> SkillCircleColors.TagMintText
+        completeness.isMatchable -> SkillCircleColors.Ink
+        else -> SkillCircleColors.TagPeachText
+    }
+    val subtitleText = when {
+        completeness.isComplete -> "Your profile is complete and ready for matching."
+        completeness.isMatchable -> "Ready for matching! Add ${completeness.missingItems.joinToString(", ").lowercase()} to stand out."
+        else -> "Add ${completeness.requiredMissingItems.joinToString(", ").lowercase()} so people can discover and match with you."
+    }
+
+    GlassCard(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = 24.dp,
+        strong = strong,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SkillCircleColors.Ink,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(badgeBg)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "${completeness.completedSteps}/${completeness.totalSteps} · ${completeness.percent}%",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeText
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.72f))
+                    .border(0.6.dp, SkillCircleColors.Hairline, CircleShape)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(completeness.fraction.coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(barColor)
+                )
+            }
+
+            Text(
+                text = subtitleText,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = if (completeness.isMatchable) SkillCircleColors.Secondary else SkillCircleColors.Ink
+            )
+
+            if (completeness.missingItems.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    completeness.missingItems.forEach { item ->
+                        val isRequired = item in REQUIRED_MATCHABLE_ITEMS
+                        val chipLabel = if (isRequired) "Add $item *" else "Add $item"
+                        GlassChip(
+                            label = chipLabel,
+                            selected = false,
+                            onClick = { onMissingItemClick?.invoke(item) }
+                        )
+                    }
+                }
+            }
+
+            if (actionLabel != null && onActionClick != null) {
+                PrimaryButton(
+                    text = actionLabel,
+                    height = 46.dp,
+                    fontSize = 14,
+                    onClick = onActionClick,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
 }
