@@ -130,6 +130,7 @@ android {
 dependencies {
     implementation(projects.composeApp)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.fragment)
     implementation(libs.firebase.messaging)
 
     debugImplementation(libs.androidx.compose.ui.test.manifest)

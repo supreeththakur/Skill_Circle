@@ -163,6 +163,9 @@ final class SkillCircleTests: XCTestCase {
         let hostVC = UIViewController()
         window.rootViewController = hostVC
         window.makeKeyAndVisible()
+        hostVC.loadViewIfNeeded()
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         defer {
             hostVC.dismiss(animated: false)
             window.isHidden = true
@@ -181,7 +184,15 @@ final class SkillCircleTests: XCTestCase {
         XCTAssertTrue(errors.isEmpty)
         XCTAssertTrue(ApplePhotoPickerBridge.shared.hasActiveDelegate)
 
-        let picker = try XCTUnwrap(hostVC.presentedViewController as? PHPickerViewController)
+        let presentedPredicate = NSPredicate(block: { _, _ in
+            hostVC.presentedViewController != nil
+        })
+        let presentedExpectation = XCTNSPredicateExpectation(predicate: presentedPredicate, object: nil)
+        wait(for: [presentedExpectation], timeout: 3.0)
+        let picker = try XCTUnwrap(
+            hostVC.presentedViewController as? PHPickerViewController,
+            "Expected PHPickerViewController, got \(String(describing: hostVC.presentedViewController))"
+        )
         XCTAssertEqual(picker.configuration.selectionLimit, 1)
         XCTAssertEqual(picker.configuration.filter, .images)
         XCTAssertNotNil(picker.delegate)
@@ -218,7 +229,15 @@ final class SkillCircleTests: XCTestCase {
         )
         XCTAssertTrue(presentedSecond)
         XCTAssertTrue(ApplePhotoPickerBridge.shared.hasActiveDelegate)
-        let secondPicker = try XCTUnwrap(hostVC.presentedViewController as? PHPickerViewController)
+        let secondPresentedPredicate = NSPredicate(block: { _, _ in
+            hostVC.presentedViewController != nil
+        })
+        let secondPresentedExpectation = XCTNSPredicateExpectation(predicate: secondPresentedPredicate, object: nil)
+        wait(for: [secondPresentedExpectation], timeout: 3.0)
+        let secondPicker = try XCTUnwrap(
+            hostVC.presentedViewController as? PHPickerViewController,
+            "Expected PHPickerViewController, got \(String(describing: hostVC.presentedViewController))"
+        )
         let presentationController = try XCTUnwrap(secondPicker.presentationController)
         secondPicker.presentationController?.delegate?.presentationControllerDidDismiss?(presentationController)
         XCTAssertFalse(ApplePhotoPickerBridge.shared.hasActiveDelegate)

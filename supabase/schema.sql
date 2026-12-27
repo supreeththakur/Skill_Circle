@@ -5040,61 +5040,6 @@ $$;
 revoke execute on function public.get_community_members(text) from public, anon;
 grant execute on function public.get_community_members(text) to authenticated;
 
-create or replace function public.get_community_preview(p_community_id text)
-returns table (
-    community_id text,
-    member_count int,
-    post_count int,
-    comment_count int,
-    workshop_count int,
-    is_member boolean
-)
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-    select
-        c.id as community_id,
-        (
-            select count(*)::int
-            from public.community_members cm
-            where cm.community_id = c.id
-              and cm.status = 'joined'
-        ) as member_count,
-        (
-            select count(*)::int
-            from public.community_posts cp
-            where cp.community_id = c.id
-        ) as post_count,
-        (
-            select count(*)::int
-            from public.community_post_comments cc
-            where cc.community_id = c.id
-        ) as comment_count,
-        (
-            select count(*)::int
-            from public.workshops w
-            where w.community_id = c.id
-        ) as workshop_count,
-        coalesce(
-            (
-                select exists (
-                    select 1
-                    from public.community_members cm
-                    where cm.community_id = c.id
-                      and cm.user_id = (select auth.uid())
-                      and cm.status = 'joined'
-                )
-            ),
-            false
-        ) as is_member
-    from public.communities c
-    where c.id = btrim(coalesce(p_community_id, ''));
-$$;
-
-grant execute on function public.get_community_preview(text) to anon, authenticated;
-
 -- 13i. Real Workshops Backend with Atomic Capacity, Waitlist & Credit Rules (#33, #66)
 create table if not exists public.workshops (
     id text primary key,
@@ -5183,6 +5128,62 @@ begin
 end $$;
 
 create index if not exists idx_workshops_community_id on public.workshops (community_id) where community_id is not null;
+
+-- Defined after public.workshops exists so clean-DB schema bootstrap validates the SQL body.
+create or replace function public.get_community_preview(p_community_id text)
+returns table (
+    community_id text,
+    member_count int,
+    post_count int,
+    comment_count int,
+    workshop_count int,
+    is_member boolean
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select
+        c.id as community_id,
+        (
+            select count(*)::int
+            from public.community_members cm
+            where cm.community_id = c.id
+              and cm.status = 'joined'
+        ) as member_count,
+        (
+            select count(*)::int
+            from public.community_posts cp
+            where cp.community_id = c.id
+        ) as post_count,
+        (
+            select count(*)::int
+            from public.community_post_comments cc
+            where cc.community_id = c.id
+        ) as comment_count,
+        (
+            select count(*)::int
+            from public.workshops w
+            where w.community_id = c.id
+        ) as workshop_count,
+        coalesce(
+            (
+                select exists (
+                    select 1
+                    from public.community_members cm
+                    where cm.community_id = c.id
+                      and cm.user_id = (select auth.uid())
+                      and cm.status = 'joined'
+                )
+            ),
+            false
+        ) as is_member
+    from public.communities c
+    where c.id = btrim(coalesce(p_community_id, ''));
+$$;
+
+grant execute on function public.get_community_preview(text) to anon, authenticated;
 
 alter table public.workshops enable row level security;
 revoke update, delete, truncate on table public.workshops from public, anon, authenticated;
