@@ -6,8 +6,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 
 val PROTECTED_PROFILE_COLUMNS: Set<String> = setOf(
-    "is_premium",
-    "selected_plan_id",
     "swaps_count",
     "likes_count",
     "rating",
@@ -43,8 +41,6 @@ data class ProfileRow(
     val achievements: String = "",
     @SerialName("avatar_url") val avatarUrl: String = "",
     @SerialName("secondary_avatar_url") val secondaryAvatarUrl: String = "",
-    @SerialName("is_premium") val isPremium: Boolean = false,
-    @SerialName("selected_plan_id") val selectedPlanId: String = "plan_3m",
     @SerialName("swaps_count") val swapsCount: Int = 0,
     @SerialName("likes_count") val likesCount: Int = 0,
     val rating: Float = 0f,
@@ -56,8 +52,8 @@ data class ProfileRow(
 
 /**
  * Public, client-editable subset of `public.profiles`.
- * Backend-controlled fields (`is_premium`, `selected_plan_id`, `swaps_count`,
- * `likes_count`, `rating`) are intentionally excluded so clients never send them.
+ * Backend-controlled fields (`swaps_count`, `likes_count`, `rating`)
+ * are intentionally excluded so clients never send them.
  */
 @Serializable
 data class ProfileUpdatePayload(

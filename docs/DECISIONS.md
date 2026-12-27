@@ -8,7 +8,7 @@
 - **Offline fallback:** Live courses and published articles are cached in `CachedPublicCatalog`. When offline with no cache, `SeedData.courses` and `SeedData.articles` are displayed strictly as read-only fallback content with an offline banner, and enrollment/lesson writes are disabled until reconnected.
 
 ## Premium Flag & Billing (#68)
-**Decision:** Keep `profiles.is_premium` and `profiles.selected_plan_id` strictly server-controlled (read-only on clients, enforced via column privileges and triggers). Do not show un-purchasable checkout buttons in production UI until Play Billing / StoreKit server-side receipt verification is wired. One-line benefit definition: *"Priority match placement, unlimited workshops, and verified host tools (server-verified entitlement)."*
+**Decision:** Remove the unused premium flag (`profiles.is_premium`), plan ID (`profiles.selected_plan_id`), client state (`SkillCircleStore.isPremium` / `selectedPlanId` / `DEFAULT_SELECTED_PLAN_ID`), and unused premium imagery (`membership_texture.png`, `premium_macbook.png`). SkillCircle uses its peer time-credit model rather than paid subscriptions; no Play Billing / StoreKit integration or server-side receipt verification is configured. If paid subscriptions are introduced later, add a dedicated server-verified `entitlements` table with platform-compliant in-app purchase verification before showing any upgrade UI.
 
 ## Supabase Auth Redirect URLs (#44)
 Configure these redirect URLs in **Supabase Dashboard -> Authentication -> URL Configuration -> Redirect URLs** (keep Site URL set to your web app URL if deployed, or `skillcircle://auth/callback` for mobile-only testing):

@@ -12,24 +12,27 @@ insert into auth.users (id, email) values
     ('cccccccc-cccc-cccc-cccc-cccccccccccc', 'charlie.test@example.com')
 on conflict (id) do nothing;
 
--- 1. Verify User A cannot escalate premium, plan, counts, or rating directly
+-- 1. Verify deprecated premium/plan columns are removed (#68) and User A cannot escalate counts or rating directly (#21)
+do $$
+declare
+    v_deprecated_cols int;
+begin
+    select count(*) into v_deprecated_cols
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'profiles'
+      and column_name in ('is_premium', 'selected_plan_id');
+    if v_deprecated_cols <> 0 then
+        raise exception 'FAIL: deprecated premium/plan columns still exist on public.profiles';
+    end if;
+    raise notice 'PASS: deprecated is_premium and selected_plan_id columns removed';
+end $$;
+
 set local role authenticated;
 set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
 
 do $$
 begin
-    begin
-        update public.profiles set is_premium = true where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-        raise exception 'FAIL: User A was allowed to set is_premium = true';
-    exception when others then
-        raise notice 'PASS: Premium self-escalation blocked (%)', sqlerrm;
-    end;
-    begin
-        update public.profiles set selected_plan_id = 'plan_12m' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-        raise exception 'FAIL: User A was allowed to set selected_plan_id';
-    exception when others then
-        raise notice 'PASS: Plan self-escalation blocked (%)', sqlerrm;
-    end;
     begin
         update public.profiles set swaps_count = 999 where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
         raise exception 'FAIL: User A was allowed to set swaps_count';

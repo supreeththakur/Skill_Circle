@@ -20,8 +20,6 @@ create table if not exists public.profiles (
     achievements text not null default '',
     avatar_url text not null default '',
     secondary_avatar_url text not null default '',
-    is_premium boolean not null default false,
-    selected_plan_id text not null default 'plan_3m',
     swaps_count int not null default 0,
     likes_count int not null default 0,
     rating double precision not null default 0,
@@ -99,8 +97,6 @@ create policy "Users can insert own profile"
     to authenticated
     with check (
         (select auth.uid()) = id
-        and is_premium = false
-        and selected_plan_id = 'plan_3m'
         and swaps_count = 0
         and likes_count = 0
         and rating = 0
@@ -113,12 +109,12 @@ create policy "Users can update own profile"
     using ((select auth.uid()) = id)
     with check ((select auth.uid()) = id);
 
--- Protect backend-controlled profile fields (premium, plan, counts, rating, timestamps)
+-- Protect backend-controlled profile fields (counts, rating, timestamps)
 -- via both column-level privileges and a BEFORE INSERT/UPDATE trigger guard.
 revoke insert, update, delete, truncate on table public.profiles from public, anon, authenticated;
-revoke insert (is_premium, selected_plan_id, swaps_count, likes_count, rating, created_at, updated_at)
+revoke insert (swaps_count, likes_count, rating, created_at, updated_at)
     on table public.profiles from public, anon, authenticated;
-revoke update (is_premium, selected_plan_id, swaps_count, likes_count, rating, created_at, updated_at)
+revoke update (swaps_count, likes_count, rating, created_at, updated_at)
     on table public.profiles from public, anon, authenticated;
 grant select on table public.profiles to authenticated;
 grant insert (
@@ -172,15 +168,11 @@ as $$
 begin
     if tg_op = 'INSERT' then
         if current_user in ('anon', 'authenticated') then
-            if coalesce(new.is_premium, false) is distinct from false
-               or coalesce(new.selected_plan_id, 'plan_3m') is distinct from 'plan_3m'
-               or coalesce(new.swaps_count, 0) is distinct from 0
+            if coalesce(new.swaps_count, 0) is distinct from 0
                or coalesce(new.likes_count, 0) is distinct from 0
                or coalesce(new.rating, 0) is distinct from 0 then
-                raise exception 'Premium status, plan, counts, and rating are backend controlled';
+                raise exception 'Profile counts and rating are backend controlled';
             end if;
-            new.is_premium := false;
-            new.selected_plan_id := 'plan_3m';
             new.swaps_count := 0;
             new.likes_count := 0;
             new.rating := 0;
@@ -192,13 +184,11 @@ begin
 
     if current_user in ('anon', 'authenticated') then
         if new.id is distinct from old.id
-           or new.is_premium is distinct from old.is_premium
-           or new.selected_plan_id is distinct from old.selected_plan_id
            or new.swaps_count is distinct from old.swaps_count
            or new.likes_count is distinct from old.likes_count
            or new.rating is distinct from old.rating
            or new.created_at is distinct from old.created_at then
-            raise exception 'Premium status, plan, counts, and rating are backend controlled';
+            raise exception 'Profile counts and rating are backend controlled';
         end if;
     end if;
     new.updated_at := now();
@@ -212,6 +202,11 @@ drop trigger if exists trg_profiles_trusted_fields on public.profiles;
 create trigger trg_profiles_trusted_fields
     before insert or update on public.profiles
     for each row execute procedure public.enforce_profile_trusted_fields();
+
+-- Remove deprecated premium flag and plan id columns (#68) after updating
+-- the insert policy and trigger above so existing databases migrate cleanly.
+alter table public.profiles drop column if exists is_premium;
+alter table public.profiles drop column if exists selected_plan_id;
 
 -- Public member search by username/name without exposing private email/phone columns.
 -- Escapes SQL LIKE wildcards (\\, %, _) and supports limit/offset pagination (#39).

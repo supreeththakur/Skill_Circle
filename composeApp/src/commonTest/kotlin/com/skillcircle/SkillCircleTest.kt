@@ -1065,11 +1065,11 @@ class SkillCircleTest {
     @Test
     fun profileWritePayloadExcludesBackendControlledFieldsAndKeepsPublicEdits() {
         val defaultRow = ProfileRow(id = "user-default")
-        assertFalse(defaultRow.isPremium)
-        assertEquals("plan_3m", defaultRow.selectedPlanId)
         assertEquals(0, defaultRow.swapsCount)
         assertEquals(0, defaultRow.likesCount)
         assertEquals(0f, defaultRow.rating)
+        assertFalse(PROTECTED_PROFILE_COLUMNS.contains("is_premium"))
+        assertFalse(PROTECTED_PROFILE_COLUMNS.contains("selected_plan_id"))
 
         val spoofedRow = ProfileRow(
             id = "user-123",
@@ -1090,8 +1090,6 @@ class SkillCircleTest {
             achievements = "Guitar",
             avatarUrl = "https://cdn.example.com/a1.jpg",
             secondaryAvatarUrl = "https://cdn.example.com/a2.jpg",
-            isPremium = true,
-            selectedPlanId = "plan_12m",
             swapsCount = 9999,
             likesCount = 9999,
             rating = 5.0f,
@@ -1121,8 +1119,8 @@ class SkillCircleTest {
 
         // Even a raw JSON object containing injected trusted keys has them stripped before write
         val injectedJson = Json.encodeToJsonElement(ProfileRow.serializer(), spoofedRow) as kotlinx.serialization.json.JsonObject
-        assertTrue(injectedJson.containsKey("is_premium"))
-        assertTrue(injectedJson.containsKey("selected_plan_id"))
+        assertFalse(injectedJson.containsKey("is_premium"))
+        assertFalse(injectedJson.containsKey("selected_plan_id"))
         assertTrue(injectedJson.containsKey("swaps_count"))
         assertTrue(injectedJson.containsKey("likes_count"))
         assertTrue(injectedJson.containsKey("rating"))

@@ -165,7 +165,6 @@ import com.skillcircle.model.DEFAULT_LANGUAGE
 import com.skillcircle.model.DEFAULT_NOTIFICATIONS_ENABLED
 import com.skillcircle.model.DEFAULT_PREFERRED_SWAP_MODE
 import com.skillcircle.model.DEFAULT_REMEMBER_ME_ENABLED
-import com.skillcircle.model.DEFAULT_SELECTED_PLAN_ID
 import com.skillcircle.model.AuthDeepLinkErrorKind
 import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
 import com.skillcircle.model.PUSH_TOKEN_STORAGE_KEY
@@ -429,10 +428,6 @@ class SkillCircleStore {
             allowRememberedEmailPolicy = DEFAULT_ALLOW_REMEMBERED_EMAIL_POLICY
         )
     )
-    var isPremium by mutableStateOf(false)
-        private set
-    var selectedPlanId by mutableStateOf(DEFAULT_SELECTED_PLAN_ID)
-        private set
     var selectedLanguage by mutableStateOf(DEFAULT_LANGUAGE)
 
     var swapsCount by mutableStateOf(0)
@@ -1185,8 +1180,6 @@ class SkillCircleStore {
         tabSlideDirection = 1
         currentUserId = null
         isLoggedIn = false
-        isPremium = false
-        selectedPlanId = DEFAULT_SELECTED_PLAN_ID
         selectedLanguage = DEFAULT_LANGUAGE
         notificationsEnabled = DEFAULT_NOTIFICATIONS_ENABLED
         AppStorage.putBoolean("notifications_enabled", DEFAULT_NOTIFICATIONS_ENABLED)
@@ -2062,8 +2055,6 @@ class SkillCircleStore {
         )
         remoteAvatarUrl = remoteProfile.avatarUrl
         remoteSecondaryAvatarUrl = remoteProfile.secondaryAvatarUrl
-        isPremium = remoteProfile.isPremium
-        selectedPlanId = remoteProfile.selectedPlanId
         swapsCount = remoteProfile.swapsCount
         likesCount = remoteProfile.likesCount
         profileRating = remoteProfile.rating
@@ -2616,8 +2607,6 @@ class SkillCircleStore {
             achievements = p.achievements,
             avatarUrl = remoteAvatarUrl,
             secondaryAvatarUrl = remoteSecondaryAvatarUrl,
-            isPremium = isPremium,
-            selectedPlanId = selectedPlanId,
             swapsCount = swapsCount,
             likesCount = likesCount,
             rating = profileRating,
@@ -2711,8 +2700,6 @@ class SkillCircleStore {
             runCatching { supabase.fetchProfile(uid) }
                 .onSuccess { remoteProfile ->
                     if (currentUserId == uid && remoteProfile != null) {
-                        isPremium = remoteProfile.isPremium
-                        selectedPlanId = remoteProfile.selectedPlanId
                         swapsCount = remoteProfile.swapsCount
                         likesCount = remoteProfile.likesCount
                         profileRating = remoteProfile.rating
