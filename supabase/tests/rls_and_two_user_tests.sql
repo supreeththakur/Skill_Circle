@@ -1715,4 +1715,188 @@ begin
     raise notice 'PASS: delete_my_account_data removes all user-owned public rows and avatar DELETE RLS isolates users';
 end $$;
 
+-- 22. Verify availability time ranges RLS, get_booked_slots, and double-booking guards (#57)
+set local role anon;
+do $$
+begin
+    begin
+        perform * from public.user_availability;
+        raise exception 'FAIL: anon read user_availability';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        perform * from public.get_booked_slots('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+        raise exception 'FAIL: anon executed get_booked_slots';
+    exception when insufficient_privilege then null;
+    end;
+end $$;
+
+reset role;
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_count int;
+    v_slot_ts timestamptz := date_trunc('hour', now() + interval '10 days') + interval '2 hours';
+    v_slot_date date := current_date + 10;
+    v_rows int;
+begin
+    -- Alice saves availability with time ranges
+    insert into public.user_availability (user_id, day_of_week, start_hour, end_hour, mode)
+    values
+        ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 0, 18, 20, 'Online'),
+        ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 2, 10, 12, 'Online')
+    on conflict (user_id, day_of_week) do update
+        set start_hour = excluded.start_hour,
+            end_hour = excluded.end_hour,
+            mode = excluded.mode;
+
+    -- Invalid range (end_hour <= start_hour) must fail
+    begin
+        insert into public.user_availability (user_id, day_of_week, start_hour, end_hour, mode)
+        values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 4, 19, 17, 'Online');
+        raise exception 'FAIL: Invalid availability time range allowed';
+    exception when check_violation then null;
+    end;
+
+    -- Bob can read Alice availability but cannot modify or delete it
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select count(*) into v_count
+    from public.user_availability
+    where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+      and start_hour = 18
+      and end_hour = 20;
+    if v_count <> 1 then
+        raise exception 'FAIL: Bob could not read Alice availability time ranges';
+    end if;
+
+    begin
+        insert into public.user_availability (user_id, day_of_week, start_hour, end_hour, mode)
+        values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 5, 9, 11, 'Online');
+        raise exception 'FAIL: Bob inserted availability for Alice';
+    exception when insufficient_privilege or check_violation then null;
+    end;
+
+    update public.user_availability
+    set end_hour = 23
+    where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Bob updated Alice availability row';
+    end if;
+
+    delete from public.user_availability
+    where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    get diagnostics v_rows = row_count;
+    if v_rows <> 0 then
+        raise exception 'FAIL: Bob deleted Alice availability row';
+    end if;
+
+    -- Bob creates a scheduled class; duplicate same slot is blocked with clear message
+    insert into public.scheduled_classes (
+        id, user_id, month_name, day_of_month, year, timing_label, topic, partner_name
+    ) values (
+        'test_dbl_cls_1',
+        'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        to_char(v_slot_date, 'FMMonth'),
+        extract(day from v_slot_date)::int,
+        extract(year from v_slot_date)::int,
+        '5:00 - 6:00 pm',
+        'Piano Practice',
+        'Solo'
+    );
+    begin
+        insert into public.scheduled_classes (
+            id, user_id, month_name, day_of_month, year, timing_label, topic, partner_name
+        ) values (
+            'test_dbl_cls_2',
+            'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+            to_char(v_slot_date, 'FMMonth'),
+            extract(day from v_slot_date)::int,
+            extract(year from v_slot_date)::int,
+            '5:00 - 6:00 pm',
+            'Guitar Practice',
+            'Solo'
+        );
+        raise exception 'FAIL: Double-booked scheduled_classes slot was allowed';
+    exception when others then
+        if sqlerrm not ilike '%already booked%' then
+            raise exception 'FAIL: Unexpected double-booking error for scheduled_classes: %', sqlerrm;
+        end if;
+    end;
+
+    -- Different hour on the same day succeeds
+    insert into public.scheduled_classes (
+        id, user_id, month_name, day_of_month, year, timing_label, topic, partner_name
+    ) values (
+        'test_dbl_cls_3',
+        'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        to_char(v_slot_date, 'FMMonth'),
+        extract(day from v_slot_date)::int,
+        extract(year from v_slot_date)::int,
+        '7:00 - 8:00 pm',
+        'Theory Practice',
+        'Solo'
+    );
+
+    -- Swap double-booking across distinct users (Bob -> Charlie books slot, then Alice -> Charlie same slot fails)
+    insert into public.swap_requests (
+        id, user_id, sender_id, recipient_id, mentor_id, status, proposed_time, proposed_start_at
+    ) values (
+        'test_dbl_swap_1',
+        'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        'cccccccc-cccc-cccc-cccc-cccccccccccc',
+        'cccccccc-cccc-cccc-cccc-cccccccccccc',
+        'PENDING',
+        'Slot 1',
+        v_slot_ts
+    );
+
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    -- Privacy-safe RPC reports Charlie's occupied slot to Alice
+    select count(*) into v_count
+    from public.get_booked_slots('cccccccc-cccc-cccc-cccc-cccccccccccc', v_slot_ts - interval '1 hour', v_slot_ts + interval '2 hours')
+    where slot_start_at = v_slot_ts;
+    if v_count <> 1 then
+        raise exception 'FAIL: get_booked_slots did not report Charlie occupied slot';
+    end if;
+
+    begin
+        insert into public.swap_requests (
+            id, user_id, sender_id, recipient_id, mentor_id, status, proposed_time, proposed_start_at
+        ) values (
+            'test_dbl_swap_2',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            'cccccccc-cccc-cccc-cccc-cccccccccccc',
+            'cccccccc-cccc-cccc-cccc-cccccccccccc',
+            'PENDING',
+            'Slot 1',
+            v_slot_ts
+        );
+        raise exception 'FAIL: Cross-user double-booked swap slot was allowed';
+    exception when others then
+        if sqlerrm not ilike '%already booked%' then
+            raise exception 'FAIL: Unexpected double-booking error for swap_requests: %', sqlerrm;
+        end if;
+    end;
+
+    -- Different hour for Alice -> Charlie succeeds
+    insert into public.swap_requests (
+        id, user_id, sender_id, recipient_id, mentor_id, status, proposed_time, proposed_start_at
+    ) values (
+        'test_dbl_swap_3',
+        'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        'cccccccc-cccc-cccc-cccc-cccccccccccc',
+        'cccccccc-cccc-cccc-cccc-cccccccccccc',
+        'PENDING',
+        'Slot 2',
+        v_slot_ts + interval '2 hours'
+    );
+
+    raise notice 'PASS: Availability RLS, get_booked_slots, and cross-user double-booking guards verified';
+end $$;
+
 rollback;

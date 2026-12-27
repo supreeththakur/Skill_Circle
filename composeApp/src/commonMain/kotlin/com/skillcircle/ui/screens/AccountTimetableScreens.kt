@@ -1195,6 +1195,14 @@ fun AccountScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Free: ${store.myAvailabilitySummary()}",
+                            fontSize = 12.sp,
+                            color = SkillCircleColors.Faint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     ChevronRightIcon(tint = SkillCircleColors.Secondary, size = 18.dp)
                 }

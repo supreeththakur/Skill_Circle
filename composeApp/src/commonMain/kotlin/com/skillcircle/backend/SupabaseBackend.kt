@@ -1,7 +1,9 @@
 package com.skillcircle.backend
 
 import com.skillcircle.model.AppLinks
+import com.skillcircle.model.AvailabilitySlot
 import com.skillcircle.model.AvatarImageFormat
+import com.skillcircle.model.normalizeAvailabilityMode
 import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
 import com.skillcircle.model.PUSH_TOKEN_STORAGE_KEY
 import com.skillcircle.model.PUSH_TOKEN_USER_STORAGE_KEY
@@ -108,6 +110,7 @@ data class RemoteSnapshot(
     val creditLedger: List<CreditLedgerRow> = emptyList(),
     val joinedWorkshopIds: Set<String> = emptySet(),
     val members: List<MemberDirectoryRow> = emptyList(),
+    val availability: List<AvailabilityRow> = emptyList(),
     val userRoles: Set<String> = emptySet(),
     val isBackendAdmin: Boolean = false
 )
@@ -575,6 +578,7 @@ class SupabaseBackend {
             val history = fetchHistoryLogs(userId)
             val creditLedger = runCatching { fetchCreditLedger(userId) }.getOrDefault(emptyList())
             val joinedWorkshops = runCatching { fetchJoinedWorkshopIds(userId) }.getOrDefault(emptySet())
+            val availability = runCatching { fetchAvailability(userId) }.getOrDefault(emptyList())
             val (userRoles, isBackendAdmin) = fetchUserRoleStatus(userId)
 
             RemoteSnapshot(
@@ -593,6 +597,7 @@ class SupabaseBackend {
                 creditLedger = creditLedger,
                 joinedWorkshopIds = joinedWorkshops,
                 members = members,
+                availability = availability,
                 userRoles = userRoles,
                 isBackendAdmin = isBackendAdmin
             )
@@ -1761,21 +1766,71 @@ class SupabaseBackend {
         }.getOrDefault(emptyList())
     }
 
-    suspend fun saveAvailability(userId: String, freeDays: List<Int>, mode: String): Result<Unit> = runCatching {
+    suspend fun saveAvailability(
+        userId: String,
+        freeDays: List<Int>,
+        mode: String
+    ): Result<Unit> = saveAvailabilitySlots(
+        userId = userId,
+        slots = freeDays.distinct().filter { it in 0..6 }.map { day ->
+            AvailabilitySlot(dayOfWeek = day, startHour = 17, endHour = 19, mode = mode)
+        },
+        defaultMode = mode
+    )
+
+    suspend fun saveAvailabilitySlots(
+        userId: String,
+        slots: List<AvailabilitySlot>,
+        defaultMode: String
+    ): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["user_availability"].delete {
-            filter { eq("user_id", userId) }
-        }
-        val validMode = when (mode) {
-            "Online", "In person", "Both" -> mode
-            else -> "Both"
-        }
-        val rows = freeDays.distinct().filter { it in 0..6 }.map { day ->
-            AvailabilityRow(userId = userId, dayOfWeek = day, startHour = 17, endHour = 19, mode = validMode)
-        }
+        val fallbackMode = normalizeAvailabilityMode(defaultMode)
+        val rows = slots
+            .filter { it.isValid() }
+            .distinctBy { it.dayOfWeek }
+            .sortedBy { it.dayOfWeek }
+            .map { slot ->
+                AvailabilityRow(
+                    userId = userId,
+                    dayOfWeek = slot.dayOfWeek,
+                    startHour = slot.startHour,
+                    endHour = slot.endHour,
+                    mode = normalizeAvailabilityMode(slot.mode.ifBlank { fallbackMode })
+                )
+            }
         if (rows.isNotEmpty()) {
-            c.postgrest["user_availability"].insert(rows)
+            c.postgrest["user_availability"].upsert(rows) {
+                onConflict = "user_id,day_of_week"
+            }
         }
+        val activeDays = rows.map { it.dayOfWeek }.toSet()
+        val removedDays = (0..6).filter { it !in activeDays }
+        if (removedDays.isNotEmpty()) {
+            c.postgrest["user_availability"].delete {
+                filter {
+                    eq("user_id", userId)
+                    isIn("day_of_week", removedDays)
+                }
+            }
+        }
+    }
+
+    suspend fun fetchBookedSlots(
+        userId: String,
+        fromIsoUtc: String,
+        toIsoUtc: String
+    ): List<BookedSlotRow> {
+        val c = runCatching { ensureClient() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            c.postgrest.rpc(
+                "get_booked_slots",
+                buildJsonObject {
+                    put("p_user_id", userId)
+                    put("p_from", fromIsoUtc)
+                    put("p_to", toIsoUtc)
+                }
+            ).decodeList<BookedSlotRow>()
+        }.getOrDefault(emptyList())
     }
 
     // ==================== SWAP EXPIRY & COUNTER-PROPOSE (#58) ====================

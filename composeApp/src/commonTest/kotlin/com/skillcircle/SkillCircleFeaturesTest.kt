@@ -6,9 +6,19 @@ import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
 import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.model.AppLinks
+import com.skillcircle.model.AvailabilitySlot
 import com.skillcircle.model.AuthDeepLinkErrorKind
 import com.skillcircle.model.BackDismissalTarget
+import com.skillcircle.model.BookedSlot
 import com.skillcircle.model.CalendarDate
+import com.skillcircle.model.DOUBLE_BOOKING_ERROR_MESSAGE
+import com.skillcircle.model.buildAvailabilitySlots
+import com.skillcircle.model.findBookedSwapConflict
+import com.skillcircle.model.formatAvailabilitySummary
+import com.skillcircle.model.generateProposedSwapSlots
+import com.skillcircle.model.isDoubleBookingError
+import com.skillcircle.model.isSlotBooked
+import com.skillcircle.model.validateAvailabilityTimeRange
 import com.skillcircle.model.CommunityGroup
 import com.skillcircle.model.ContactVisibility
 import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
@@ -1374,5 +1384,185 @@ class SkillCircleFeaturesTest {
             "Could not delete your account right now. Please try again.",
             resolveAccountDeletionErrorMessage(500, "unexpected non-json body")
         )
+    }
+
+    @Test
+    fun availabilitySummaryAndTimeRangeValidationWork() {
+        assertNull(validateAvailabilityTimeRange(17, 19))
+        assertNotNull(validateAvailabilityTimeRange(19, 17))
+        assertNotNull(validateAvailabilityTimeRange(17, 17))
+        assertNotNull(validateAvailabilityTimeRange(-1, 12))
+        assertNotNull(validateAvailabilityTimeRange(12, 25))
+
+        val sameRange = listOf(
+            AvailabilitySlot(dayOfWeek = 0, startHour = 17, endHour = 19, mode = "Online"),
+            AvailabilitySlot(dayOfWeek = 2, startHour = 17, endHour = 19, mode = "Online")
+        )
+        assertEquals(
+            "Mon, Wed · 5:00 pm – 7:00 pm · Online",
+            formatAvailabilitySummary(sameRange)
+        )
+
+        val mixedRange = listOf(
+            AvailabilitySlot(dayOfWeek = 0, startHour = 9, endHour = 11, mode = "Online"),
+            AvailabilitySlot(dayOfWeek = 4, startHour = 18, endHour = 20, mode = "In person")
+        )
+        assertEquals(
+            "Mon · 9:00 am – 11:00 am, Fri · 6:00 pm – 8:00 pm · Online",
+            formatAvailabilitySummary(mixedRange)
+        )
+
+        assertEquals(
+            "Tue, Thu · Both",
+            formatAvailabilitySummary(emptyList(), fallbackFreeDays = listOf(3, 1), preferredMode = "Both")
+        )
+        assertEquals(
+            "Flexible / ask in chat",
+            formatAvailabilitySummary(emptyList(), fallbackFreeDays = emptyList(), preferredMode = "Online")
+        )
+
+        val rebuilt = buildAvailabilitySlots(
+            freeDays = listOf(4, 0, 0, 9),
+            mode = "Online",
+            existingSlots = listOf(AvailabilitySlot(dayOfWeek = 0, startHour = 10, endHour = 12, mode = "Online")),
+            defaultStartHour = 18,
+            defaultEndHour = 20
+        )
+        assertEquals(2, rebuilt.size)
+        assertEquals(10, rebuilt[0].startHour)
+        assertEquals(12, rebuilt[0].endHour)
+        assertEquals(18, rebuilt[1].startHour)
+        assertEquals(20, rebuilt[1].endHour)
+    }
+
+    @Test
+    fun proposedSwapSlotsComeFromRecipientAvailabilityAndFlagBookedSlots() {
+        // 2026-12-27 is Sunday (dayOfWeekMonday0 == 6); next Monday is 2026-12-28 (dayOfWeekMonday0 == 0)
+        val today = CalendarDate(2026, 12, 27)
+        val recipientSlots = listOf(
+            AvailabilitySlot(dayOfWeek = 0, startHour = 18, endHour = 20, mode = "Online"),
+            AvailabilitySlot(dayOfWeek = 2, startHour = 9, endHour = 11, mode = "Online")
+        )
+        val booked = listOf(
+            BookedSlot(date = CalendarDate(2026, 12, 28), startMinutesOfDay = 18 * 60)
+        )
+        val slots = generateProposedSwapSlots(
+            today = today,
+            nowMinutesOfDay = 12 * 60,
+            recipientSlots = recipientSlots,
+            bookedSlots = booked,
+            daysAhead = 7,
+            maxSlots = 4
+        )
+        assertEquals(4, slots.size)
+        assertEquals(CalendarDate(2026, 12, 28), slots[0].date)
+        assertEquals(18, slots[0].hour24)
+        assertTrue(slots[0].isBooked)
+        assertEquals(CalendarDate(2026, 12, 28), slots[1].date)
+        assertEquals(19, slots[1].hour24)
+        assertFalse(slots[1].isBooked)
+        assertEquals(CalendarDate(2026, 12, 30), slots[2].date)
+        assertEquals(9, slots[2].hour24)
+        assertFalse(slots[2].isBooked)
+
+        assertTrue(
+            isSlotBooked(
+                date = CalendarDate(2026, 12, 28),
+                hour24 = 18,
+                minute = 30,
+                bookedSlots = booked
+            )
+        )
+        assertFalse(
+            isSlotBooked(
+                date = CalendarDate(2026, 12, 28),
+                hour24 = 19,
+                minute = 30,
+                bookedSlots = booked
+            )
+        )
+    }
+
+    @Test
+    fun doubleBookingConflictChecksBlockSameSlotAcrossClassesSwapsAndRecipient() {
+        val targetDate = CalendarDate(2026, 12, 29)
+        val myClass = ScheduledClass(
+            id = "cls_1",
+            monthName = "December",
+            dayOfMonth = 29,
+            year = 2026,
+            timingLabel = "5:00 - 6:00 pm",
+            totalDays = 1,
+            gapDays = 0,
+            note = "",
+            partnerName = "Bob",
+            topic = "Guitar",
+            status = ScheduledClassStatus.SCHEDULED
+        )
+        val classConflict = findBookedSwapConflict(
+            date = targetDate,
+            hour24 = 17,
+            minute = 0,
+            slotEpochMs = null,
+            myClasses = listOf(myClass),
+            mySwaps = emptyList()
+        )
+        assertNotNull(classConflict)
+
+        val cancelledClass = myClass.copy(status = ScheduledClassStatus.CANCELLED)
+        assertNull(
+            findBookedSwapConflict(
+                date = targetDate,
+                hour24 = 17,
+                minute = 0,
+                slotEpochMs = null,
+                myClasses = listOf(cancelledClass),
+                mySwaps = emptyList()
+            )
+        )
+
+        val swapIso = "2026-12-29T18:00:00Z"
+        val swapEpoch = parseIsoInstantToEpochMillis(swapIso)!!
+        val mySwap = SwapEntry(
+            id = "sw_1",
+            mentorId = "u_bob",
+            isSentByMe = true,
+            status = SwapStatus.PENDING,
+            note = "Swap",
+            proposedStartAt = swapIso
+        )
+        assertNotNull(
+            findBookedSwapConflict(
+                date = targetDate,
+                hour24 = 18,
+                minute = 0,
+                slotEpochMs = swapEpoch,
+                myClasses = emptyList(),
+                mySwaps = listOf(mySwap)
+            )
+        )
+        assertNull(
+            findBookedSwapConflict(
+                date = targetDate,
+                hour24 = 20,
+                minute = 0,
+                slotEpochMs = swapEpoch + 2L * 60L * 60L * 1000L,
+                myClasses = emptyList(),
+                mySwaps = listOf(mySwap)
+            )
+        )
+
+        val recipientConflict = findBookedSwapConflict(
+            date = targetDate,
+            hour24 = 19,
+            minute = 0,
+            slotEpochMs = swapEpoch + 60L * 60L * 1000L,
+            myClasses = emptyList(),
+            mySwaps = emptyList(),
+            recipientBookedSlots = listOf(BookedSlot(startEpochMs = swapEpoch + 60L * 60L * 1000L))
+        )
+        assertEquals(DOUBLE_BOOKING_ERROR_MESSAGE, recipientConflict)
+        assertTrue(isDoubleBookingError(IllegalStateException(DOUBLE_BOOKING_ERROR_MESSAGE)))
+        assertFalse(isDoubleBookingError(IllegalStateException("Network timeout")))
     }
 }

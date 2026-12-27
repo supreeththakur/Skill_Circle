@@ -62,8 +62,11 @@ import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.SwapRequestGuard
 import com.skillcircle.model.WEEKDAY_SHORT_NAMES_MON_FIRST
 import com.skillcircle.model.defaultFutureSwapDateTime
+import com.skillcircle.model.findBookedSwapConflict
+import com.skillcircle.model.formatAvailabilitySummary
 import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatLocalSlotLabel
+import com.skillcircle.model.generateProposedSwapSlots
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.resolveScheduledClassDate
 import com.skillcircle.model.selectNextUpcomingClass
@@ -1222,7 +1225,10 @@ fun MentorProfileScreen(
         }
         return
     }
-    LaunchedEffect(mentor.id) { store.loadReviewsFor(mentor.id) }
+    LaunchedEffect(mentor.id) {
+        store.loadReviewsFor(mentor.id)
+        store.loadAvailabilityFor(mentor.id)
+    }
     val isBookmarked = store.isMentorBookmarked(mentor.id)
     var showMenu by remember { mutableStateOf(false) }
 
@@ -1231,9 +1237,15 @@ fun MentorProfileScreen(
     val profileReviews = remember(mentor.id, store.reviewsRevision) { store.reviewsFor(mentor.id) }
     val displayedRating = store.realRatingFor(mentor.id, mentor.rating)
     val swapsDone = mentor.swapsLabel.filter { it.isDigit() }.ifBlank { "0" }
-    val availabilityLabel = remember(mentor.freeDays) {
-        if (mentor.freeDays.isEmpty()) "Flexible / ask in chat"
-        else mentor.freeDays.sorted().mapNotNull { WEEKDAY_SHORT_NAMES_MON_FIRST.getOrNull(it) }.joinToString(", ")
+    val mentorAvailabilitySlots = remember(mentor.id, store.availabilityRevision) {
+        store.availabilityFor(mentor.id)
+    }
+    val availabilityLabel = remember(mentorAvailabilitySlots, mentor.freeDays, mentor.preferredMode) {
+        formatAvailabilitySummary(
+            slots = mentorAvailabilitySlots,
+            fallbackFreeDays = mentor.freeDays,
+            preferredMode = mentor.preferredMode
+        )
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -1412,13 +1424,21 @@ fun MentorProfileScreen(
                         color = SkillCircleColors.Secondary
                     )
                     Text(
-                        text = listOf(availabilityLabel, mentor.preferredMode)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" · "),
+                        text = availabilityLabel,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = SkillCircleColors.Ink
                     )
+                    if (mentorAvailabilitySlots.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            mentorAvailabilitySlots.forEach { slot ->
+                                GlassTag(text = slot.formatLabel(), dark = false)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1576,6 +1596,10 @@ fun RequestSwapScreen(
         }
         return
     }
+    LaunchedEffect(mentor.id) {
+        store.loadAvailabilityFor(mentor.id)
+        store.loadBookedSlotsFor(mentor.id)
+    }
     val learnOptions = remember(mentor.id) {
         (listOf(mentor.role) + mentor.categoryTags).distinct()
     }
@@ -1586,18 +1610,75 @@ fun RequestSwapScreen(
     }
     val timezoneLabel = remember { currentTimezoneLabel() }
     val today = remember { currentLocalDate() }
+    val nowMinutes = remember { currentTimeMinutesOfDay() }
+    val recipientSlots = remember(mentor.id, store.availabilityRevision) {
+        store.availabilityFor(mentor.id)
+    }
+    val recipientBookedSlots = remember(mentor.id, store.bookedSlotsRevision) {
+        store.bookedSlotsFor(mentor.id)
+    }
+    val proposedSlots = remember(
+        mentor.id,
+        recipientSlots,
+        mentor.freeDays,
+        recipientBookedSlots,
+        store.scheduledClasses.size,
+        store.swaps.size,
+        today,
+        nowMinutes
+    ) {
+        generateProposedSwapSlots(
+            today = today,
+            nowMinutesOfDay = nowMinutes,
+            recipientSlots = recipientSlots,
+            recipientFreeDays = mentor.freeDays,
+            bookedSlots = recipientBookedSlots,
+            slotEpochMsProvider = { d, h, m -> localDateTimeToEpochMillis(d, h, m) },
+            daysAhead = 14,
+            maxSlots = 12
+        ).map { slot ->
+            val conflict = findBookedSwapConflict(
+                date = slot.date,
+                hour24 = slot.hour24,
+                minute = slot.minute,
+                slotEpochMs = localDateTimeToEpochMillis(slot.date, slot.hour24, slot.minute),
+                myClasses = store.scheduledClasses,
+                mySwaps = store.swaps,
+                recipientBookedSlots = recipientBookedSlots
+            )
+            slot.copy(isBooked = slot.isBooked || conflict != null)
+        }
+    }
     val initialSlot = remember(mentor.id, mentor.freeDays, today) {
         defaultFutureSwapDateTime(today, mentor.freeDays)
     }
 
     var learnIdx by remember { mutableStateOf(0) }
     var teachIdx by remember { mutableStateOf(0) }
+    var userPickedCustomTime by remember(mentor.id) { mutableStateOf(false) }
     var selectedDate by remember(mentor.id) { mutableStateOf(initialSlot.first) }
     var selectedHour24 by remember(mentor.id) { mutableStateOf(initialSlot.second) }
     var selectedMinute by remember(mentor.id) { mutableStateOf(initialSlot.third) }
+    LaunchedEffect(proposedSlots, userPickedCustomTime) {
+        if (!userPickedCustomTime) {
+            val firstOpen = proposedSlots.firstOrNull { !it.isBooked }
+            if (firstOpen != null) {
+                selectedDate = firstOpen.date
+                selectedHour24 = firstOpen.hour24
+                selectedMinute = firstOpen.minute
+            }
+        }
+    }
     var showDateTimePicker by remember { mutableStateOf(false) }
-    var mode by remember {
-        mutableStateOf(if (store.preferredSwapMode == "In person") "In person" else "Online")
+    var mode by remember(mentor.id, mentor.preferredMode, store.preferredSwapMode) {
+        mutableStateOf(
+            when {
+                mentor.preferredMode == "In person" -> "In person"
+                mentor.preferredMode == "Online" -> "Online"
+                store.preferredSwapMode == "In person" -> "In person"
+                else -> "Online"
+            }
+        )
     }
     var message by remember {
         mutableStateOf(
@@ -1606,6 +1687,15 @@ fun RequestSwapScreen(
     }
     val proposedTimeLabel = formatLocalSlotLabel(selectedDate, selectedHour24, selectedMinute, timezoneLabel)
     val proposedStartEpochMs = localDateTimeToEpochMillis(selectedDate, selectedHour24, selectedMinute)
+    val bookingConflictError = findBookedSwapConflict(
+        date = selectedDate,
+        hour24 = selectedHour24,
+        minute = selectedMinute,
+        slotEpochMs = proposedStartEpochMs,
+        myClasses = store.scheduledClasses,
+        mySwaps = store.swaps,
+        recipientBookedSlots = recipientBookedSlots
+    )
     val timeValidationError = validateFutureDateTime(
         date = selectedDate,
         hour24 = selectedHour24,
@@ -1615,14 +1705,14 @@ fun RequestSwapScreen(
     ) ?: if (proposedStartEpochMs <= currentEpochMillis()) {
         "Proposed time must be in the future."
     } else {
-        null
+        bookingConflictError
     }
-    val mentorAvailabilityHint = remember(mentor.freeDays) {
-        mentor.freeDays
-            .filter { it in 0..6 }
-            .distinct()
-            .sorted()
-            .joinToString(", ") { WEEKDAY_SHORT_NAMES_MON_FIRST[it] }
+    val mentorAvailabilityHint = remember(recipientSlots, mentor.freeDays, mentor.preferredMode) {
+        formatAvailabilitySummary(
+            slots = recipientSlots,
+            fallbackFreeDays = mentor.freeDays,
+            preferredMode = mentor.preferredMode
+        )
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -1726,23 +1816,51 @@ fun RequestSwapScreen(
                                     fontSize = 12.sp,
                                     color = SkillCircleColors.Accent
                                 )
-                            } else if (mentorAvailabilityHint.isNotEmpty()) {
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = "Tap to pick date & time · Usually free: $mentorAvailabilityHint",
-                                    fontSize = 12.sp,
-                                    color = SkillCircleColors.Secondary
-                                )
                             } else {
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = "Tap to pick date & time",
+                                    text = "Available: $mentorAvailabilityHint · Tap to customize",
                                     fontSize = 12.sp,
                                     color = SkillCircleColors.Secondary
                                 )
                             }
                         }
                         CalendarIcon(tint = SkillCircleColors.Secondary, size = 20.dp)
+                    }
+
+                    if (proposedSlots.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Suggested slots from availability",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SkillCircleColors.Secondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                proposedSlots.forEach { slot ->
+                                    val isSelected = selectedDate == slot.date &&
+                                        selectedHour24 == slot.hour24 &&
+                                        selectedMinute == slot.minute
+                                    GlassChip(
+                                        label = if (slot.isBooked) "${slot.formatChipLabel()} · Booked" else slot.formatChipLabel(),
+                                        selected = isSelected && !slot.isBooked,
+                                        onClick = {
+                                            if (slot.isBooked) {
+                                                store.showToast("That time slot is already booked. Please choose a different time.")
+                                            } else {
+                                                userPickedCustomTime = true
+                                                selectedDate = slot.date
+                                                selectedHour24 = slot.hour24
+                                                selectedMinute = slot.minute
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1853,6 +1971,7 @@ fun RequestSwapScreen(
                     swapGuard == SwapRequestGuard.ALREADY_ACCEPTED -> "Already accepted"
                     swapGuard == SwapRequestGuard.INSUFFICIENT_CREDITS -> "No time credits left"
                     swapGuard == SwapRequestGuard.IN_FLIGHT -> "Sending request..."
+                    bookingConflictError != null -> "Slot already booked"
                     timeValidationError != null -> "Choose a future time"
                     else -> "Send request"
                 },
@@ -1874,7 +1993,10 @@ fun RequestSwapScreen(
                         proposedTime = formatLocalSlotLabel(selectedDate, selectedHour24, selectedMinute, timezoneLabel),
                         mode = mode,
                         message = message,
-                        proposedStartAt = formatEpochMillisAsIsoUtc(freshEpochMs)
+                        proposedStartAt = formatEpochMillisAsIsoUtc(freshEpochMs),
+                        proposedDate = selectedDate,
+                        proposedHour24 = selectedHour24,
+                        proposedMinute = selectedMinute
                     )
                 }
             )
@@ -1889,6 +2011,7 @@ fun RequestSwapScreen(
             title = "Proposed swap time",
             timezoneLabel = timezoneLabel,
             onConfirm = { date, hour24, minute ->
+                userPickedCustomTime = true
                 selectedDate = date
                 selectedHour24 = hour24
                 selectedMinute = minute

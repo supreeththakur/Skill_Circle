@@ -34,8 +34,20 @@ import com.skillcircle.backend.WorkshopRow
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppRoute
+import com.skillcircle.model.AvailabilitySlot
 import com.skillcircle.model.BackDismissalTarget
+import com.skillcircle.model.BookedSlot
 import com.skillcircle.model.BottomTab
+import com.skillcircle.model.DEFAULT_AVAILABILITY_END_HOUR
+import com.skillcircle.model.DEFAULT_AVAILABILITY_START_HOUR
+import com.skillcircle.model.DOUBLE_BOOKING_ERROR_MESSAGE
+import com.skillcircle.model.buildAvailabilitySlots
+import com.skillcircle.model.findBookedSwapConflict
+import com.skillcircle.model.formatAvailabilitySummary
+import com.skillcircle.model.isDoubleBookingError
+import com.skillcircle.model.normalizeAvailabilityMode
+import com.skillcircle.model.parseIsoLocalDate
+import com.skillcircle.model.validateAvailabilityTimeRange
 import com.skillcircle.model.resolveBackDismissalTarget
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.CatalogSource
@@ -437,6 +449,8 @@ class SkillCircleStore {
     // Blocked users, reviews, posts, taxonomy, course progress (#60, #61, #63, #65, #67)
     val blockedUserIds = mutableStateListOf<String>()
     val reviewsByUserId = mutableMapOf<String, List<UserReview>>()
+    val availabilityByUserId = mutableMapOf<String, List<AvailabilitySlot>>()
+    val bookedSlotsByUserId = mutableMapOf<String, List<BookedSlot>>()
     val communityPostsById = mutableMapOf<String, List<CommunityPost>>()
     val skillTaxonomy = mutableStateListOf<SkillTaxonomyRow>()
     val completedCourseLessons = mutableMapOf<String, Set<Int>>()
@@ -470,12 +484,17 @@ class SkillCircleStore {
         get() = calculateWeeklyRolloutStatus(weekStartSundayMs, nextSundayRefillMs, clockNowMs)
 
     val freeDays = mutableStateListOf<Int>()
+    val myAvailabilitySlots = mutableStateListOf<AvailabilitySlot>()
+    var defaultAvailabilityStartHour by mutableStateOf(DEFAULT_AVAILABILITY_START_HOUR)
+    var defaultAvailabilityEndHour by mutableStateOf(DEFAULT_AVAILABILITY_END_HOUR)
     var preferredSwapMode by mutableStateOf("Both")
     val workshops = mutableStateListOf<WorkshopItem>().apply { addAll(SeedData.defaultWorkshops) }
     val notifications = mutableStateListOf<UiNotification>()
     val adminReports = mutableStateListOf<AdminReportItem>()
     var hasSyncedNotifications by mutableStateOf(false)
     var reviewsRevision by mutableStateOf(0)
+    var availabilityRevision by mutableStateOf(0)
+    var bookedSlotsRevision by mutableStateOf(0)
     var postsRevision by mutableStateOf(0)
     var courseProgressRevision by mutableStateOf(0)
 
@@ -999,14 +1018,21 @@ class SkillCircleStore {
         directoryUsers.clear()
         blockedUserIds.clear()
         reviewsByUserId.clear()
+        availabilityByUserId.clear()
+        bookedSlotsByUserId.clear()
         communityPostsById.clear()
         completedCourseLessons.clear()
         reviewsRevision += 1
+        availabilityRevision += 1
+        bookedSlotsRevision += 1
         postsRevision += 1
         courseProgressRevision += 1
         reportTargetMentor = null
         // Reset user-scoped preferences & filters so the next account starts clean (#35)
         freeDays.clear()
+        myAvailabilitySlots.clear()
+        defaultAvailabilityStartHour = DEFAULT_AVAILABILITY_START_HOUR
+        defaultAvailabilityEndHour = DEFAULT_AVAILABILITY_END_HOUR
         preferredSwapMode = DEFAULT_PREFERRED_SWAP_MODE
         contactVisibility = ContactVisibility.ACCEPTED_SWAPS
         minExperienceFilter = 0
@@ -1771,6 +1797,17 @@ class SkillCircleStore {
         contactVisibility = ContactVisibility.fromWire(remoteProfile.contactVisibility)
         freeDays.clear()
         freeDays.addAll(remoteProfile.freeDays.filter { it in 0..6 }.distinct())
+        if (myAvailabilitySlots.isEmpty() && freeDays.isNotEmpty()) {
+            myAvailabilitySlots.addAll(
+                buildAvailabilitySlots(
+                    freeDays = freeDays.toList(),
+                    mode = preferredSwapMode,
+                    defaultStartHour = defaultAvailabilityStartHour,
+                    defaultEndHour = defaultAvailabilityEndHour
+                )
+            )
+            availabilityRevision += 1
+        }
     }
 
     private fun mapMentorRow(m: MentorRow): Mentor = Mentor(
@@ -1969,11 +2006,18 @@ class SkillCircleStore {
             notificationsMutationSeq = 0L
             blockedUserIds.clear()
             reviewsByUserId.clear()
+            availabilityByUserId.clear()
+            bookedSlotsByUserId.clear()
             communityPostsById.clear()
             completedCourseLessons.clear()
             adminReports.clear()
             reportTargetMentor = null
             freeDays.clear()
+            myAvailabilitySlots.clear()
+            defaultAvailabilityStartHour = DEFAULT_AVAILABILITY_START_HOUR
+            defaultAvailabilityEndHour = DEFAULT_AVAILABILITY_END_HOUR
+            availabilityRevision += 1
+            bookedSlotsRevision += 1
             preferredSwapMode = DEFAULT_PREFERRED_SWAP_MODE
             contactVisibility = ContactVisibility.ACCEPTED_SWAPS
             minExperienceFilter = 0
@@ -2006,6 +2050,48 @@ class SkillCircleStore {
         } else if (remoteProfile == null) {
             currentUserId?.let { hydrateUsernameFromLocalAndAuth(it) }
         }
+
+        val availUid = currentUserId ?: remoteProfile?.id.orEmpty()
+        val remoteSlots = snapshot.availability
+            .map { r ->
+                AvailabilitySlot(
+                    dayOfWeek = r.dayOfWeek,
+                    startHour = r.startHour,
+                    endHour = r.endHour,
+                    mode = normalizeAvailabilityMode(r.mode)
+                )
+            }
+            .filter { it.isValid() }
+            .distinctBy { it.dayOfWeek }
+            .sortedBy { it.dayOfWeek }
+        if (remoteSlots.isNotEmpty()) {
+            myAvailabilitySlots.clear()
+            myAvailabilitySlots.addAll(remoteSlots)
+            defaultAvailabilityStartHour = remoteSlots.first().startHour
+            defaultAvailabilityEndHour = remoteSlots.first().endHour
+            freeDays.clear()
+            freeDays.addAll(remoteSlots.map { it.dayOfWeek })
+            val firstMode = remoteSlots.first().mode
+            if (preferredSwapMode.isBlank() || preferredSwapMode == DEFAULT_PREFERRED_SWAP_MODE) {
+                preferredSwapMode = firstMode
+            }
+        } else if (freeDays.isNotEmpty()) {
+            myAvailabilitySlots.clear()
+            myAvailabilitySlots.addAll(
+                buildAvailabilitySlots(
+                    freeDays = freeDays.toList(),
+                    mode = preferredSwapMode,
+                    defaultStartHour = defaultAvailabilityStartHour,
+                    defaultEndHour = defaultAvailabilityEndHour
+                )
+            )
+        } else {
+            myAvailabilitySlots.clear()
+        }
+        if (availUid.isNotBlank()) {
+            availabilityByUserId[availUid] = myAvailabilitySlots.toList()
+        }
+        availabilityRevision += 1
 
         applySwapRows(
             uid = currentUserId ?: remoteProfile?.id.orEmpty(),
@@ -4165,7 +4251,7 @@ class SkillCircleStore {
             return
         }
         if (hasScheduleConflict(scheduledClasses, resolvedDate, cleanTiming)) {
-            showToast("You already have a class scheduled at that date and time.")
+            showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
             return
         }
         val newClass = ScheduledClass(
@@ -4211,7 +4297,11 @@ class SkillCircleStore {
                     val rolledBack = rollbackScheduledClass(scheduledClasses, newClass.id)
                     scheduledClasses.clear()
                     scheduledClasses.addAll(rolledBack)
-                    reportBackendError("Save class", err)
+                    if (isDoubleBookingError(err)) {
+                        showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
+                    } else {
+                        reportBackendError("Save class", err)
+                    }
                 }
             } finally {
                 pendingClassSyncJobs.remove(newClass.id)
@@ -4394,29 +4484,124 @@ class SkillCircleStore {
         return true
     }
 
-    fun toggleFreeDay(dayIdx: Int) {
-        if (dayIdx !in 0..6) return
-        if (dayIdx in freeDays) freeDays.remove(dayIdx) else freeDays.add(dayIdx)
+    fun myAvailabilitySummary(): String =
+        formatAvailabilitySummary(
+            slots = myAvailabilitySlots.toList(),
+            fallbackFreeDays = freeDays.toList(),
+            preferredMode = preferredSwapMode
+        )
+
+    private fun persistAvailabilityChange(
+        previousDays: List<Int>,
+        previousSlots: List<AvailabilitySlot>,
+        previousMode: String,
+        previousStartHour: Int,
+        previousEndHour: Int,
+        successMessage: String? = null
+    ) {
         val uid = currentUserId ?: return
+        val nextDays = freeDays.toList()
+        val nextSlots = myAvailabilitySlots.toList()
+        val nextMode = preferredSwapMode
+        availabilityByUserId[uid] = nextSlots
+        availabilityRevision += 1
         backendScope.launch {
-            supabase.saveAvailability(uid, freeDays.toList(), preferredSwapMode)
-            syncProfileToBackend(
-                previousProfile = userProfile,
-                previousLanguage = selectedLanguage
-            )
+            val saveRes = supabase.saveAvailabilitySlots(uid, nextSlots, nextMode)
+            saveRes.onSuccess {
+                if (currentUserId != uid) return@onSuccess
+                syncProfileToBackend(
+                    previousProfile = userProfile,
+                    previousLanguage = selectedLanguage,
+                    successMessage = successMessage
+                )
+            }.onFailure { err ->
+                if (currentUserId != uid) return@onFailure
+                freeDays.clear()
+                freeDays.addAll(previousDays)
+                myAvailabilitySlots.clear()
+                myAvailabilitySlots.addAll(previousSlots)
+                preferredSwapMode = previousMode
+                defaultAvailabilityStartHour = previousStartHour
+                defaultAvailabilityEndHour = previousEndHour
+                availabilityByUserId[uid] = previousSlots
+                availabilityRevision += 1
+                reportBackendError("Availability", err)
+            }
         }
     }
 
-    fun updatePreferredSwapMode(mode: String) {
-        preferredSwapMode = mode
-        val uid = currentUserId ?: return
-        backendScope.launch {
-            supabase.saveAvailability(uid, freeDays.toList(), mode)
-            syncProfileToBackend(
-                previousProfile = userProfile,
-                previousLanguage = selectedLanguage
+    fun toggleFreeDay(dayIdx: Int) {
+        if (dayIdx !in 0..6) return
+        val prevDays = freeDays.toList()
+        val prevSlots = myAvailabilitySlots.toList()
+        val prevMode = preferredSwapMode
+        val prevStart = defaultAvailabilityStartHour
+        val prevEnd = defaultAvailabilityEndHour
+        if (dayIdx in freeDays) {
+            freeDays.remove(dayIdx)
+            myAvailabilitySlots.removeAll { it.dayOfWeek == dayIdx }
+        } else {
+            freeDays.add(dayIdx)
+            val added = AvailabilitySlot(
+                dayOfWeek = dayIdx,
+                startHour = defaultAvailabilityStartHour,
+                endHour = defaultAvailabilityEndHour,
+                mode = normalizeAvailabilityMode(preferredSwapMode)
             )
+            myAvailabilitySlots.removeAll { it.dayOfWeek == dayIdx }
+            myAvailabilitySlots.add(added)
+            myAvailabilitySlots.sortBy { it.dayOfWeek }
         }
+        persistAvailabilityChange(prevDays, prevSlots, prevMode, prevStart, prevEnd)
+    }
+
+    fun updateAvailabilityTimeRange(startHour: Int, endHour: Int, showSavedToast: Boolean = true) {
+        validateAvailabilityTimeRange(startHour, endHour)?.let {
+            showToast(it)
+            return
+        }
+        val prevDays = freeDays.toList()
+        val prevSlots = myAvailabilitySlots.toList()
+        val prevMode = preferredSwapMode
+        val prevStart = defaultAvailabilityStartHour
+        val prevEnd = defaultAvailabilityEndHour
+        defaultAvailabilityStartHour = startHour
+        defaultAvailabilityEndHour = endHour
+        val updated = buildAvailabilitySlots(
+            freeDays = freeDays.toList(),
+            mode = preferredSwapMode,
+            existingSlots = emptyList(),
+            defaultStartHour = startHour,
+            defaultEndHour = endHour
+        )
+        myAvailabilitySlots.clear()
+        myAvailabilitySlots.addAll(updated)
+        if (currentUserId == null) {
+            availabilityRevision += 1
+            return
+        }
+        persistAvailabilityChange(
+            previousDays = prevDays,
+            previousSlots = prevSlots,
+            previousMode = prevMode,
+            previousStartHour = prevStart,
+            previousEndHour = prevEnd,
+            successMessage = if (showSavedToast && freeDays.isNotEmpty()) "Availability updated" else null
+        )
+    }
+
+    fun updatePreferredSwapMode(mode: String) {
+        val cleanMode = normalizeAvailabilityMode(mode)
+        val prevDays = freeDays.toList()
+        val prevSlots = myAvailabilitySlots.toList()
+        val prevMode = preferredSwapMode
+        val prevStart = defaultAvailabilityStartHour
+        val prevEnd = defaultAvailabilityEndHour
+        preferredSwapMode = cleanMode
+        val updated = myAvailabilitySlots.map { it.copy(mode = cleanMode) }
+        myAvailabilitySlots.clear()
+        myAvailabilitySlots.addAll(updated)
+        persistAvailabilityChange(prevDays, prevSlots, prevMode, prevStart, prevEnd)
     }
 
     fun sendSwapProposal(
@@ -4426,7 +4611,10 @@ class SkillCircleStore {
         proposedTime: String,
         mode: String,
         message: String,
-        proposedStartAt: String? = null
+        proposedStartAt: String? = null,
+        proposedDate: CalendarDate? = null,
+        proposedHour24: Int? = null,
+        proposedMinute: Int? = null
     ) {
         val uid = requireSignedInUser() ?: return
         if (isCatalogReadOnly) {
@@ -4469,6 +4657,21 @@ class SkillCircleStore {
             parseIsoInstantToEpochMillis(proposedStartAt)?.let { formatEpochMillisAsIsoUtc(it) }
         } else {
             null
+        }
+        val proposedEpochMs = normalizedStartAt?.let(::parseIsoInstantToEpochMillis)
+        if (proposedDate != null && proposedHour24 != null && proposedMinute != null) {
+            findBookedSwapConflict(
+                date = proposedDate,
+                hour24 = proposedHour24,
+                minute = proposedMinute,
+                slotEpochMs = proposedEpochMs,
+                myClasses = scheduledClasses,
+                mySwaps = swaps,
+                recipientBookedSlots = bookedSlotsFor(cleanMentorId)
+            )?.let { conflictMessage ->
+                showToast(conflictMessage)
+                return
+            }
         }
         validateTextLength(cleanMessage, "Message", MAX_SWAP_NOTE_LENGTH, required = false)?.let {
             showToast(it)
@@ -4549,7 +4752,12 @@ class SkillCircleStore {
                     knownSwapIds.remove(newEntry.id)
                     knownSwapStatuses.remove(newEntry.id)
                     syncBadgeCount()
-                    reportBackendError("Swap request", it)
+                    if (isDoubleBookingError(it)) {
+                        showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
+                        loadBookedSlotsFor(cleanMentorId)
+                    } else {
+                        reportBackendError("Swap request", it)
+                    }
                 }
             } finally {
                 inFlightSwapTargetIds.remove(targetKey)
@@ -4982,6 +5190,58 @@ class SkillCircleStore {
             matchFor = ::computeMatchFor
         )
 
+    fun loadAvailabilityFor(userId: String) {
+        if (userId == currentUserId) {
+            availabilityByUserId[userId] = myAvailabilitySlots.toList()
+            availabilityRevision += 1
+            return
+        }
+        if (!isUuid(userId)) return
+        backendScope.launch {
+            val rows = supabase.fetchAvailability(userId)
+            val slots = rows
+                .map { r ->
+                    AvailabilitySlot(
+                        dayOfWeek = r.dayOfWeek,
+                        startHour = r.startHour,
+                        endHour = r.endHour,
+                        mode = normalizeAvailabilityMode(r.mode)
+                    )
+                }
+                .filter { it.isValid() }
+                .distinctBy { it.dayOfWeek }
+                .sortedBy { it.dayOfWeek }
+            availabilityByUserId[userId] = slots
+            availabilityRevision += 1
+        }
+    }
+
+    fun availabilityFor(userId: String): List<AvailabilitySlot> =
+        if (userId == currentUserId) myAvailabilitySlots.toList()
+        else availabilityByUserId[userId].orEmpty()
+
+    fun loadBookedSlotsFor(userId: String) {
+        if (!isUuid(userId)) return
+        val nowMs = currentEpochMillis()
+        val fromIso = formatEpochMillisAsIsoUtc(nowMs)
+        val toIso = formatEpochMillisAsIsoUtc(nowMs + 21L * 24L * 60L * 60L * 1000L)
+        backendScope.launch {
+            val rows = supabase.fetchBookedSlots(userId, fromIso, toIso)
+            val mapped = rows.map { r ->
+                BookedSlot(
+                    startEpochMs = parseIsoInstantToEpochMillis(r.slotStartAt),
+                    date = parseIsoLocalDate(r.slotDate),
+                    startMinutesOfDay = r.startMinute
+                )
+            }
+            bookedSlotsByUserId[userId] = mapped
+            bookedSlotsRevision += 1
+        }
+    }
+
+    fun bookedSlotsFor(userId: String): List<BookedSlot> =
+        bookedSlotsByUserId[userId].orEmpty()
+
     fun loadReviewsFor(userId: String) {
         if (!isUuid(userId)) return
         backendScope.launch {
@@ -5224,7 +5484,13 @@ class SkillCircleStore {
                     }
                     showToast("Counter-proposal sent!")
                 }
-                .onFailure { reportBackendError("Counter-propose", it) }
+                .onFailure {
+                    if (isDoubleBookingError(it)) {
+                        showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
+                    } else {
+                        reportBackendError("Counter-propose", it)
+                    }
+                }
         }
     }
 
@@ -5250,6 +5516,10 @@ class SkillCircleStore {
             showToast(it)
             return
         }
+        if (hasScheduleConflict(scheduledClasses.filter { it.id != scheduledClass.id }, targetDate, timingLabel)) {
+            showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
+            return
+        }
         backendScope.launch {
             supabase.rescheduleScheduledClass(
                 classId = scheduledClass.id,
@@ -5261,7 +5531,13 @@ class SkillCircleStore {
             ).onSuccess {
                 refreshScheduledClasses(uid)
                 showToast("Class rescheduled to $dayOfMonth $monthName.")
-            }.onFailure { reportBackendError("Reschedule class", it) }
+            }.onFailure {
+                if (isDoubleBookingError(it)) {
+                    showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
+                } else {
+                    reportBackendError("Reschedule class", it)
+                }
+            }
         }
     }
 

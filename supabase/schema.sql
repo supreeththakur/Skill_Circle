@@ -4589,6 +4589,321 @@ $$;
 revoke execute on function public.delete_my_account_data() from public, anon;
 grant execute on function public.delete_my_account_data() to authenticated;
 
+-- 13m. Availability time ranges, occupied slot RPC, and double-booking guards (#57)
+alter table public.user_availability enable row level security;
+revoke all on table public.user_availability from public, anon;
+grant select, insert, update, delete on table public.user_availability to authenticated;
+
+drop policy if exists "Availability readable by authenticated users" on public.user_availability;
+create policy "Availability readable by authenticated users"
+    on public.user_availability for select
+    to authenticated
+    using (true);
+
+drop policy if exists "Users manage own availability" on public.user_availability;
+create policy "Users manage own availability"
+    on public.user_availability for all
+    to authenticated
+    using ((select auth.uid()) = user_id)
+    with check ((select auth.uid()) = user_id);
+
+-- Mirror Kotlin parseStartTimeMinutes for conflict detection on scheduled_classes.
+create or replace function public.parse_timing_start_minutes(raw_timing text)
+returns int
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+    v_trimmed text := btrim(coalesce(raw_timing, ''));
+    v_start text;
+    v_end text := '';
+    v_lower_start text;
+    v_lower_end text;
+    v_has_am boolean;
+    v_has_pm boolean;
+    v_is_24h boolean;
+    v_numeric text;
+    v_hour_str text;
+    v_min_str text;
+    v_hour int;
+    v_min int := 0;
+    v_use_am boolean;
+    v_hour24 int;
+begin
+    if v_trimmed = '' then
+        return null;
+    end if;
+    if position('-' in v_trimmed) > 0 then
+        v_start := btrim(split_part(v_trimmed, '-', 1));
+        v_end := btrim(substr(v_trimmed, position('-' in v_trimmed) + 1));
+    else
+        v_start := v_trimmed;
+    end if;
+    v_lower_start := lower(v_start);
+    v_lower_end := lower(v_end);
+    v_has_am := position('am' in v_lower_start) > 0;
+    v_has_pm := position('pm' in v_lower_start) > 0;
+    v_is_24h := not v_has_am and not v_has_pm
+        and position('am' in v_lower_end) = 0
+        and position('pm' in v_lower_end) = 0;
+    v_numeric := btrim(replace(replace(v_lower_start, 'am', ''), 'pm', ''));
+    if position(':' in v_numeric) > 0 then
+        v_hour_str := btrim(split_part(v_numeric, ':', 1));
+        v_min_str := left(btrim(split_part(v_numeric, ':', 2)), 2);
+        if v_min_str ~ '^[0-9]{1,2}$' then
+            v_min := least(greatest(v_min_str::int, 0), 59);
+        end if;
+    else
+        v_hour_str := v_numeric;
+    end if;
+    if v_hour_str !~ '^[0-9]{1,2}$' then
+        return null;
+    end if;
+    v_hour := v_hour_str::int;
+    if v_is_24h and v_hour between 0 and 23 then
+        return v_hour * 60 + v_min;
+    end if;
+    v_use_am := v_has_am or (not v_has_pm and position('am' in v_lower_end) > 0 and v_hour < 12);
+    if v_use_am then
+        v_hour24 := case when v_hour = 12 then 0 else least(greatest(v_hour, 0), 11) end;
+    elsif v_hour = 12 then
+        v_hour24 := 12;
+    elsif v_hour between 1 and 11 then
+        v_hour24 := v_hour + 12;
+    else
+        v_hour24 := least(greatest(v_hour, 0), 23);
+    end if;
+    return v_hour24 * 60 + v_min;
+end;
+$$;
+
+revoke execute on function public.parse_timing_start_minutes(text) from public, anon, authenticated;
+
+create index if not exists idx_swap_requests_active_start_at
+    on public.swap_requests (proposed_start_at)
+    where proposed_start_at is not null and status in ('PENDING', 'SEEN', 'ACCEPTED', 'COUNTER_PROPOSED');
+
+create index if not exists idx_swap_requests_active_counter_start_at
+    on public.swap_requests (counter_proposed_start_at)
+    where counter_proposed_start_at is not null and status = 'COUNTER_PROPOSED';
+
+-- Prevent double booking the same 1-hour slot on swap_requests (sender, recipient, or mentor target).
+-- Uses SECURITY DEFINER so RLS cannot hide another participant's active booking.
+create or replace function public.prevent_swap_slot_double_booking()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_sender uuid := coalesce(new.sender_id, new.user_id);
+    v_recipient uuid := new.recipient_id;
+    v_target_start timestamptz;
+    v_conflict_exists boolean := false;
+begin
+    if new.status not in ('PENDING', 'SEEN', 'ACCEPTED', 'COUNTER_PROPOSED') then
+        return new;
+    end if;
+    v_target_start := case
+        when new.status = 'COUNTER_PROPOSED' and new.counter_proposed_start_at is not null
+            then new.counter_proposed_start_at
+        else new.proposed_start_at
+    end;
+    if v_target_start is null then
+        return new;
+    end if;
+
+    select exists (
+        select 1
+        from public.swap_requests sr
+        where sr.id is distinct from new.id
+          and sr.status in ('PENDING', 'SEEN', 'ACCEPTED', 'COUNTER_PROPOSED')
+          and (
+              case
+                  when sr.status = 'COUNTER_PROPOSED' and sr.counter_proposed_start_at is not null
+                      then sr.counter_proposed_start_at
+                  else sr.proposed_start_at
+              end
+          ) is not null
+          and abs(extract(epoch from (
+              (case
+                  when sr.status = 'COUNTER_PROPOSED' and sr.counter_proposed_start_at is not null
+                      then sr.counter_proposed_start_at
+                  else sr.proposed_start_at
+              end) - v_target_start
+          ))) < 3600
+          and (
+              sr.user_id = v_sender
+              or sr.sender_id = v_sender
+              or sr.recipient_id = v_sender
+              or (
+                  v_recipient is not null
+                  and (
+                      sr.user_id = v_recipient
+                      or sr.sender_id = v_recipient
+                      or sr.recipient_id = v_recipient
+                  )
+              )
+              or (
+                  v_recipient is null
+                  and btrim(coalesce(new.mentor_id, '')) <> ''
+                  and lower(btrim(sr.mentor_id)) = lower(btrim(new.mentor_id))
+              )
+          )
+    ) into v_conflict_exists;
+
+    if v_conflict_exists then
+        raise exception 'That time slot is already booked. Please choose a different time.';
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.prevent_swap_slot_double_booking() from public, anon, authenticated;
+
+drop trigger if exists trg_swap_requests_no_double_booking on public.swap_requests;
+create trigger trg_swap_requests_no_double_booking
+    before insert or update of proposed_start_at, counter_proposed_start_at, status
+    on public.swap_requests
+    for each row execute procedure public.prevent_swap_slot_double_booking();
+
+-- Prevent double booking the same 1-hour slot on scheduled_classes for either participant.
+-- Uses SECURITY DEFINER so RLS cannot hide a participant's other bookings.
+create or replace function public.prevent_class_slot_double_booking()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_target_minutes int;
+    v_conflict_exists boolean := false;
+begin
+    if new.status not in ('scheduled', 'rescheduled') then
+        return new;
+    end if;
+    if tg_op = 'UPDATE'
+       and new.class_date is not distinct from old.class_date
+       and new.timing_label is not distinct from old.timing_label
+       and old.status in ('scheduled', 'rescheduled') then
+        return new;
+    end if;
+    if new.class_date is null then
+        return new;
+    end if;
+    v_target_minutes := public.parse_timing_start_minutes(new.timing_label);
+    if v_target_minutes is null then
+        return new;
+    end if;
+
+    select exists (
+        select 1
+        from public.scheduled_classes sc
+        where sc.id is distinct from new.id
+          and sc.status in ('scheduled', 'rescheduled')
+          and sc.class_date = new.class_date
+          and not (
+              new.source_invite_message_id is not null
+              and sc.source_invite_message_id = new.source_invite_message_id
+          )
+          and public.parse_timing_start_minutes(sc.timing_label) is not null
+          and abs(public.parse_timing_start_minutes(sc.timing_label) - v_target_minutes) < 60
+          and (
+              sc.user_id = new.user_id
+              or sc.partner_id = new.user_id
+              or (
+                  new.partner_id is not null
+                  and (sc.user_id = new.partner_id or sc.partner_id = new.partner_id)
+              )
+          )
+    ) into v_conflict_exists;
+
+    if v_conflict_exists then
+        raise exception 'That time slot is already booked. Please choose a different time.';
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.prevent_class_slot_double_booking() from public, anon, authenticated;
+
+drop trigger if exists trg_scheduled_classes_no_double_booking on public.scheduled_classes;
+create trigger trg_scheduled_classes_no_double_booking
+    before insert or update of class_date, timing_label, status
+    on public.scheduled_classes
+    for each row execute procedure public.prevent_class_slot_double_booking();
+
+-- Privacy-safe RPC exposing only occupied slot times (no partner names, skills, or messages).
+create or replace function public.get_booked_slots(
+    p_user_id uuid,
+    p_from timestamptz default now(),
+    p_to timestamptz default (now() + interval '21 days')
+)
+returns table (
+    slot_start_at timestamptz,
+    slot_date date,
+    start_minute int
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+    if (select auth.uid()) is null then
+        raise exception 'Authentication required';
+    end if;
+    if p_user_id is null then
+        return;
+    end if;
+
+    return query
+    select distinct
+        case
+            when sr.status = 'COUNTER_PROPOSED' and sr.counter_proposed_start_at is not null
+                then sr.counter_proposed_start_at
+            else sr.proposed_start_at
+        end as slot_start_at,
+        null::date as slot_date,
+        null::int as start_minute
+    from public.swap_requests sr
+    where sr.status in ('PENDING', 'SEEN', 'ACCEPTED', 'COUNTER_PROPOSED')
+      and (sr.user_id = p_user_id or sr.sender_id = p_user_id or sr.recipient_id = p_user_id)
+      and (
+          case
+              when sr.status = 'COUNTER_PROPOSED' and sr.counter_proposed_start_at is not null
+                  then sr.counter_proposed_start_at
+              else sr.proposed_start_at
+          end
+      ) is not null
+      and (
+          case
+              when sr.status = 'COUNTER_PROPOSED' and sr.counter_proposed_start_at is not null
+                  then sr.counter_proposed_start_at
+              else sr.proposed_start_at
+          end
+      ) between coalesce(p_from, now()) and coalesce(p_to, now() + interval '21 days')
+
+    union all
+
+    select distinct
+        null::timestamptz as slot_start_at,
+        sc.class_date as slot_date,
+        public.parse_timing_start_minutes(sc.timing_label) as start_minute
+    from public.scheduled_classes sc
+    where sc.status in ('scheduled', 'rescheduled')
+      and (sc.user_id = p_user_id or sc.partner_id = p_user_id)
+      and sc.class_date is not null
+      and sc.class_date between (coalesce(p_from, now()) at time zone 'UTC')::date - 1
+                            and (coalesce(p_to, now() + interval '21 days') at time zone 'UTC')::date + 1
+      and public.parse_timing_start_minutes(sc.timing_label) is not null;
+end;
+$$;
+
+revoke execute on function public.get_booked_slots(uuid, timestamptz, timestamptz) from public, anon;
+grant execute on function public.get_booked_slots(uuid, timestamptz, timestamptz) to authenticated;
+
 -- Realtime for notifications
 alter table public.notifications replica identity full;
 do $$

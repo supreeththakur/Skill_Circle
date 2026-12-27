@@ -58,6 +58,13 @@ data class AvailabilityRow(
 )
 
 @Serializable
+data class BookedSlotRow(
+    @SerialName("slot_start_at") val slotStartAt: String? = null,
+    @SerialName("slot_date") val slotDate: String? = null,
+    @SerialName("start_minute") val startMinute: Int? = null
+)
+
+@Serializable
 data class SkillTaxonomyRow(
     val id: String,
     val name: String,

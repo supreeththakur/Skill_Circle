@@ -58,6 +58,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skillcircle.data.SeedData
+import com.skillcircle.model.AVAILABILITY_TIME_PRESETS
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AppRoute
 import com.skillcircle.model.CalendarDate
@@ -70,6 +71,7 @@ import com.skillcircle.model.MAX_PHONE_INPUT_LENGTH
 import com.skillcircle.model.MAX_SKILL_NAME_LENGTH
 import com.skillcircle.model.daysInGregorianMonth
 import com.skillcircle.model.dobBounds
+import com.skillcircle.model.formatHour12
 import com.skillcircle.model.validateEmail
 import com.skillcircle.model.validatePasswordStrength
 import com.skillcircle.model.validatePhone
@@ -1013,6 +1015,138 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
                 }
             }
             Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Time range",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SkillCircleColors.Secondary
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AVAILABILITY_TIME_PRESETS.forEach { preset ->
+                    val selected = store.defaultAvailabilityStartHour == preset.startHour &&
+                        store.defaultAvailabilityEndHour == preset.endHour
+                    GlassChip(
+                        label = preset.label,
+                        selected = selected,
+                        onClick = { store.updateAvailabilityTimeRange(preset.startHour, preset.endHour, showSavedToast = false) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.72f))
+                        .border(0.8.dp, Color.White, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("From", fontSize = 11.sp, color = SkillCircleColors.Secondary)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable(enabled = store.defaultAvailabilityStartHour > 0) {
+                                    store.updateAvailabilityTimeRange(
+                                        store.defaultAvailabilityStartHour - 1,
+                                        store.defaultAvailabilityEndHour,
+                                        showSavedToast = false
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) { Text("−", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) }
+                        Text(
+                            text = formatHour12(store.defaultAvailabilityStartHour),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable(enabled = store.defaultAvailabilityStartHour + 1 < store.defaultAvailabilityEndHour) {
+                                    store.updateAvailabilityTimeRange(
+                                        store.defaultAvailabilityStartHour + 1,
+                                        store.defaultAvailabilityEndHour,
+                                        showSavedToast = false
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) { Text("+", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.72f))
+                        .border(0.8.dp, Color.White, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("To", fontSize = 11.sp, color = SkillCircleColors.Secondary)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable(enabled = store.defaultAvailabilityEndHour - 1 > store.defaultAvailabilityStartHour) {
+                                    store.updateAvailabilityTimeRange(
+                                        store.defaultAvailabilityStartHour,
+                                        store.defaultAvailabilityEndHour - 1,
+                                        showSavedToast = false
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) { Text("−", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) }
+                        Text(
+                            text = formatHour12(store.defaultAvailabilityEndHour),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable(enabled = store.defaultAvailabilityEndHour < 24) {
+                                    store.updateAvailabilityTimeRange(
+                                        store.defaultAvailabilityStartHour,
+                                        store.defaultAvailabilityEndHour + 1,
+                                        showSavedToast = false
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) { Text("+", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Online", "In person", "Both").forEach { mode ->
                     GlassChip(
@@ -1022,6 +1156,16 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
                     )
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = if (store.freeDays.isEmpty()) {
+                    "Select at least one free day above to show your availability on your profile."
+                } else {
+                    "Shown on your profile: ${store.myAvailabilitySummary()}"
+                },
+                fontSize = 12.sp,
+                color = SkillCircleColors.Secondary
+            )
         }
 
         Spacer(Modifier.height(20.dp))
@@ -1030,7 +1174,7 @@ fun PersonalCoreScreen(store: SkillCircleStore, fromAccount: Boolean) {
             onClick = {
                 if (fromAccount) {
                     store.navigateBack()
-                    store.showToast("Skills saved")
+                    store.showToast("Skills & availability saved")
                 } else {
                     if (teachSkills.isEmpty()) {
                         store.showToast("Add at least one skill you can teach to continue.")

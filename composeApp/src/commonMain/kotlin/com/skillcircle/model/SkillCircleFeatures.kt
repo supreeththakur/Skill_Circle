@@ -521,16 +521,127 @@ fun validateOnboardingCompleteness(
 
 // ==================== AVAILABILITY (#57) ====================
 
+const val DEFAULT_AVAILABILITY_START_HOUR = 17
+const val DEFAULT_AVAILABILITY_END_HOUR = 19
+const val DOUBLE_BOOKING_ERROR_MESSAGE = "That time slot is already booked. Please choose a different time."
+
+data class AvailabilityTimePreset(
+    val label: String,
+    val startHour: Int,
+    val endHour: Int
+)
+
+val AVAILABILITY_TIME_PRESETS: List<AvailabilityTimePreset> = listOf(
+    AvailabilityTimePreset("9am–12pm", 9, 12),
+    AvailabilityTimePreset("12pm–3pm", 12, 15),
+    AvailabilityTimePreset("5pm–7pm", 17, 19),
+    AvailabilityTimePreset("7pm–9pm", 19, 21)
+)
+
 data class AvailabilitySlot(
     val dayOfWeek: Int, // 0 = Mon .. 6 = Sun
-    val startHour: Int = 17,
-    val endHour: Int = 19,
+    val startHour: Int = DEFAULT_AVAILABILITY_START_HOUR,
+    val endHour: Int = DEFAULT_AVAILABILITY_END_HOUR,
     val mode: String = "Both"
 ) {
+    fun isValid(): Boolean =
+        dayOfWeek in 0..6 && startHour in 0..23 && endHour in 1..24 && endHour > startHour
+
+    fun formatTimeRange(): String =
+        "${formatHour12(startHour)} – ${formatHour12(endHour)}"
+
     fun formatLabel(): String {
         val dayName = WEEKDAY_SHORT_NAMES_MON_FIRST.getOrElse(dayOfWeek) { "Day" }
-        return "$dayName · ${formatHour12(startHour)} – ${formatHour12(endHour)}"
+        return "$dayName · ${formatTimeRange()}"
     }
+}
+
+data class BookedSlot(
+    val startEpochMs: Long? = null,
+    val date: CalendarDate? = null,
+    val startMinutesOfDay: Int? = null
+)
+
+data class ProposedSwapSlot(
+    val date: CalendarDate,
+    val hour24: Int,
+    val minute: Int = 0,
+    val isBooked: Boolean = false
+) {
+    fun formatChipLabel(): String {
+        val dayShort = WEEKDAY_SHORT_NAMES_MON_FIRST.getOrElse(date.dayOfWeekMonday0()) { "" }
+        val h12 = when {
+            hour24 == 0 -> 12
+            hour24 > 12 -> hour24 - 12
+            else -> hour24
+        }
+        val amPm = if (hour24 < 12) "am" else "pm"
+        val timeText = if (minute == 0) "$h12 $amPm" else "$h12:${pad2(minute)} $amPm"
+        return "$dayShort ${date.dayOfMonth} · $timeText"
+    }
+}
+
+fun normalizeAvailabilityMode(mode: String): String = when (mode.trim()) {
+    "Online", "In person", "Both" -> mode.trim()
+    else -> "Both"
+}
+
+fun validateAvailabilityTimeRange(startHour: Int, endHour: Int): String? = when {
+    startHour !in 0..23 -> "Start hour must be between 12:00 am and 11:00 pm."
+    endHour !in 1..24 -> "End hour must be between 1:00 am and 12:00 am."
+    endHour <= startHour -> "End time must be after start time."
+    else -> null
+}
+
+fun buildAvailabilitySlots(
+    freeDays: List<Int>,
+    mode: String,
+    existingSlots: List<AvailabilitySlot> = emptyList(),
+    defaultStartHour: Int = DEFAULT_AVAILABILITY_START_HOUR,
+    defaultEndHour: Int = DEFAULT_AVAILABILITY_END_HOUR
+): List<AvailabilitySlot> {
+    val cleanMode = normalizeAvailabilityMode(mode)
+    val safeStart = defaultStartHour.coerceIn(0, 23)
+    val safeEnd = defaultEndHour.coerceIn(safeStart + 1, 24)
+    val byDay = existingSlots.filter { it.isValid() }.associateBy { it.dayOfWeek }
+    return freeDays
+        .filter { it in 0..6 }
+        .distinct()
+        .sorted()
+        .map { day ->
+            val prev = byDay[day]
+            AvailabilitySlot(
+                dayOfWeek = day,
+                startHour = prev?.startHour ?: safeStart,
+                endHour = prev?.endHour ?: safeEnd,
+                mode = prev?.mode?.let(::normalizeAvailabilityMode) ?: cleanMode
+            )
+        }
+}
+
+fun formatAvailabilitySummary(
+    slots: List<AvailabilitySlot>,
+    fallbackFreeDays: List<Int> = emptyList(),
+    preferredMode: String = ""
+): String {
+    val validSlots = slots.filter { it.isValid() }.distinctBy { it.dayOfWeek }.sortedBy { it.dayOfWeek }
+    val modeLabel = preferredMode.trim().ifBlank {
+        validSlots.firstOrNull()?.mode.orEmpty().trim()
+    }
+    if (validSlots.isEmpty()) {
+        val cleanDays = fallbackFreeDays.filter { it in 0..6 }.distinct().sorted()
+        if (cleanDays.isEmpty()) return "Flexible / ask in chat"
+        val dayText = cleanDays.joinToString(", ") { WEEKDAY_SHORT_NAMES_MON_FIRST[it] }
+        return listOf(dayText, modeLabel).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+    val ranges = validSlots.map { it.startHour to it.endHour }.distinct()
+    val scheduleText = if (ranges.size == 1) {
+        val daysText = validSlots.joinToString(", ") { WEEKDAY_SHORT_NAMES_MON_FIRST[it.dayOfWeek] }
+        "$daysText · ${validSlots.first().formatTimeRange()}"
+    } else {
+        validSlots.joinToString(", ") { it.formatLabel() }
+    }
+    return listOf(scheduleText, modeLabel).filter { it.isNotBlank() }.joinToString(" · ")
 }
 
 fun formatHour12(hour24: Int): String {
@@ -541,6 +652,111 @@ fun formatHour12(hour24: Int): String {
         h == 12 -> "12:00 pm"
         else -> "${h - 12}:00 pm"
     }
+}
+
+fun isSlotBooked(
+    date: CalendarDate,
+    hour24: Int,
+    minute: Int,
+    bookedSlots: List<BookedSlot>,
+    slotEpochMs: Long? = null
+): Boolean {
+    val targetMin = hour24 * 60 + minute
+    return bookedSlots.any { booked ->
+        val epochConflict = booked.startEpochMs != null &&
+            slotEpochMs != null &&
+            kotlin.math.abs(slotEpochMs - booked.startEpochMs) < 60L * 60L * 1000L
+        val localDateConflict = booked.date != null &&
+            booked.startMinutesOfDay != null &&
+            booked.date == date &&
+            kotlin.math.abs(targetMin - booked.startMinutesOfDay) < 60
+        epochConflict || localDateConflict
+    }
+}
+
+fun generateProposedSwapSlots(
+    today: CalendarDate,
+    nowMinutesOfDay: Int,
+    recipientSlots: List<AvailabilitySlot>,
+    recipientFreeDays: List<Int> = emptyList(),
+    bookedSlots: List<BookedSlot> = emptyList(),
+    slotEpochMsProvider: ((CalendarDate, Int, Int) -> Long)? = null,
+    daysAhead: Int = 14,
+    maxSlots: Int = 12
+): List<ProposedSwapSlot> {
+    if (maxSlots <= 0 || daysAhead < 0) return emptyList()
+    val effectiveSlots = recipientSlots.filter { it.isValid() }.distinctBy { it.dayOfWeek }
+        .ifEmpty {
+            recipientFreeDays.filter { it in 0..6 }.distinct().sorted().map { day ->
+                AvailabilitySlot(dayOfWeek = day)
+            }
+        }
+        .associateBy { it.dayOfWeek }
+    if (effectiveSlots.isEmpty()) return emptyList()
+
+    val result = mutableListOf<ProposedSwapSlot>()
+    for (offset in 0..daysAhead) {
+        val date = today.plusDays(offset)
+        val slot = effectiveSlots[date.dayOfWeekMonday0()] ?: continue
+        for (hour in slot.startHour until slot.endHour) {
+            if (date == today && hour * 60 <= nowMinutesOfDay) continue
+            val epochMs = slotEpochMsProvider?.invoke(date, hour, 0)
+            val booked = isSlotBooked(date, hour, 0, bookedSlots, epochMs)
+            result.add(ProposedSwapSlot(date = date, hour24 = hour, minute = 0, isBooked = booked))
+            if (result.size >= maxSlots) return result
+        }
+    }
+    return result
+}
+
+fun findBookedSwapConflict(
+    date: CalendarDate,
+    hour24: Int,
+    minute: Int,
+    slotEpochMs: Long?,
+    myClasses: List<ScheduledClass>,
+    mySwaps: List<SwapEntry>,
+    recipientBookedSlots: List<BookedSlot> = emptyList()
+): String? {
+    val proposedMinutes = hour24 * 60 + minute
+    val hasMyClassConflict = filterActiveScheduledClasses(myClasses).any { cls ->
+        val clsDate = resolveScheduledClassDate(cls) ?: return@any false
+        val clsMinutes = parseStartTimeMinutes(cls.timingLabel)
+        clsDate == date && clsMinutes in 0..1439 && kotlin.math.abs(clsMinutes - proposedMinutes) < 60
+    }
+    if (hasMyClassConflict) {
+        return "You already have a class booked at that time. Please choose a different slot."
+    }
+
+    if (slotEpochMs != null) {
+        val hasMySwapConflict = mySwaps.any { swap ->
+            if (swap.status !in setOf(SwapStatus.PENDING, SwapStatus.SEEN, SwapStatus.ACCEPTED, SwapStatus.COUNTER_PROPOSED)) {
+                return@any false
+            }
+            val iso = if (swap.status == SwapStatus.COUNTER_PROPOSED && !swap.counterProposedStartAt.isNullOrBlank()) {
+                swap.counterProposedStartAt
+            } else {
+                swap.proposedStartAt
+            }
+            val existingMs = parseIsoInstantToEpochMillis(iso) ?: return@any false
+            kotlin.math.abs(existingMs - slotEpochMs) < 60L * 60L * 1000L
+        }
+        if (hasMySwapConflict) {
+            return "You already have a swap booked or pending at that time. Please choose a different slot."
+        }
+    }
+
+    if (isSlotBooked(date, hour24, minute, recipientBookedSlots, slotEpochMs)) {
+        return DOUBLE_BOOKING_ERROR_MESSAGE
+    }
+    return null
+}
+
+fun isDoubleBookingError(error: Throwable): Boolean {
+    val msg = error.message.orEmpty().lowercase()
+    return msg.contains("already booked") ||
+        msg.contains("slot conflict") ||
+        msg.contains("double book")
 }
 
 fun hasScheduleConflict(
