@@ -1,4 +1,5 @@
 // Copy this file to Config.xcconfig (gitignored) and set your own Apple Developer Team ID.
+// Loaded automatically by iosApp/Base.xcconfig via `#include? "Config.xcconfig"`.
 // Never commit personal team IDs or signing certificates (#54).
 DEVELOPMENT_TEAM =
 PRODUCT_BUNDLE_IDENTIFIER = com.supreeththakur.skillcircle

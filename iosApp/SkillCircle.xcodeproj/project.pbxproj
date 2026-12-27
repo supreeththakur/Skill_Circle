@@ -32,6 +32,8 @@
 		B01A00022B00000100000005 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B01A00022B00000100000006 /* SkillCircle.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = SkillCircle.entitlements; sourceTree = "<group>"; };
 		B01A00022B00000100000007 /* SkillCircleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillCircleTests.swift; sourceTree = "<group>"; };
+		B01A00022B00000100000008 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		B01A00022B00000100000009 /* Config.xcconfig.template */ = {isa = PBXFileReference; lastKnownFileType = text; path = Config.xcconfig.template; sourceTree = "<group>"; };
 		B01A00032B00000100000001 /* SkillCircle.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkillCircle.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B01A00032B00000100000002 /* SkillCircleTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SkillCircleTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -57,6 +59,8 @@
 		B01A00052B00000100000001 = {
 			isa = PBXGroup;
 			children = (
+				B01A00022B00000100000008 /* Base.xcconfig */,
+				B01A00022B00000100000009 /* Config.xcconfig.template */,
 				B01A00052B00000100000002 /* iosApp */,
 				B01A00052B00000100000004 /* SkillCircleTests */,
 				B01A00052B00000100000003 /* Products */,
@@ -244,6 +248,7 @@
 /* Begin XCBuildConfiguration section */
 		B01A000C2B00000100000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = B01A00022B00000100000008 /* Base.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -301,6 +306,7 @@
 		};
 		B01A000C2B00000100000002 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = B01A00022B00000100000008 /* Base.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -373,7 +379,6 @@
 					"-framework",
 					ComposeApp,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.supreeththakur.skillcircle;
 				PRODUCT_NAME = SkillCircle;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -409,7 +414,6 @@
 					"-framework",
 					ComposeApp,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.supreeththakur.skillcircle;
 				PRODUCT_NAME = SkillCircle;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -432,7 +436,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 2.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.supreeththakur.skillcircleTests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(inherited)Tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 5.0;
@@ -454,7 +458,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 2.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.supreeththakur.skillcircleTests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(inherited)Tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 5.0;

@@ -1,0 +1,10 @@
+// Shared base configuration for SkillCircle iOS targets.
+// Do not commit personal team IDs or signing certificates here (#54).
+// Copy iosApp/Config.xcconfig.template to iosApp/Config.xcconfig (gitignored)
+// to set your local DEVELOPMENT_TEAM and optional PRODUCT_BUNDLE_IDENTIFIER override.
+
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.supreeththakur.skillcircle
+
+// Optional local overrides (gitignored). The `?` avoids errors/warnings on fresh clones and CI.
+#include? "Config.xcconfig"

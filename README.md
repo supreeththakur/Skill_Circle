@@ -17,7 +17,7 @@ Browse all releases anytime on the [Releases page](https://github.com/supreethth
 ## Development & Release Docs
 
 - **Version sync:** Android (`versionName = "2.0.0"`, `versionCode = 2`), iOS (`MARKETING_VERSION = 2.0.0`, `CURRENT_PROJECT_VERSION = 2`), and this README stay in sync.
-- **iOS setup:** Copy `iosApp/Config.xcconfig.template` to `iosApp/Config.xcconfig` and set your own `DEVELOPMENT_TEAM`. Minimum supported version is **iOS 15.0** (`IPHONEOS_DEPLOYMENT_TARGET = 15.0` across project and targets). iOS simulator builds target **Apple Silicon (`arm64`)** only (`iosX64` is not enabled because Compose Multiplatform 1.11.1+ dropped Intel simulator support).
+- **iOS setup:** See [iOS Setup & Signing](#ios-setup--signing) below. Minimum supported version is **iOS 15.0** (`IPHONEOS_DEPLOYMENT_TARGET = 15.0` across project and targets). iOS simulator builds target **Apple Silicon (`arm64`)** only (`iosX64` is not enabled because Compose Multiplatform 1.11.1+ dropped Intel simulator support).
 - **Android signing & release:** See [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
 - **Android device checklist:** See [docs/ANDROID_DEVICE_TEST_CHECKLIST.md](docs/ANDROID_DEVICE_TEST_CHECKLIST.md).
 - **RLS & two-user tests:** Run `supabase/tests/rls_and_two_user_tests.sql` against a local/staging Postgres database (never production data):
@@ -35,3 +35,27 @@ Browse all releases anytime on the [Releases page](https://github.com/supreethth
 - **Shared unit tests (Android host):** Run `./gradlew :composeApp:testAndroidHostTest`.
 - **Android UI tests (device/emulator):** Run `./gradlew :androidApp:connectedDebugAndroidTest` (compile-only check: `./gradlew :androidApp:assembleDebugAndroidTest`). See [docs/ANDROID_DEVICE_TEST_CHECKLIST.md](docs/ANDROID_DEVICE_TEST_CHECKLIST.md) for the repeatable phone & emulator checklist.
 - **Product decisions & auth/push setup:** See [docs/DECISIONS.md](docs/DECISIONS.md).
+
+## iOS Setup & Signing
+
+No personal Apple Developer Team ID is committed to the Xcode project (`iosApp/SkillCircle.xcodeproj/project.pbxproj`). Signing settings flow from `iosApp/Base.xcconfig`, which optionally includes the gitignored `iosApp/Config.xcconfig` (`#include? "Config.xcconfig"`).
+
+1. **Prerequisites:** macOS with Xcode and JDK 21 (the Gradle build phase checks `/usr/libexec/java_home -v 21`, then `17`, then the default `java_home`, and falls back to `/opt/homebrew/opt/openjdk@21`).
+2. **Configure your team (one place):**
+   ```bash
+   cp iosApp/Config.xcconfig.template iosApp/Config.xcconfig
+   ```
+   Open `iosApp/Config.xcconfig` (gitignored) and set `DEVELOPMENT_TEAM` to your Apple Developer Team ID. Optionally override `PRODUCT_BUNDLE_IDENTIFIER` if registering a separate App ID (`SkillCircleTests` automatically derives `$(inherited)Tests`).
+3. **Capabilities & entitlements:** App capabilities live in the checked-in `iosApp/iosApp/SkillCircle.entitlements` (wired via `CODE_SIGN_ENTITLEMENTS` for Debug and Release). Push Notifications (`aps-environment`) is configured; Xcode automatically switches it to `production` for distribution archives. Note that free Personal Teams do not support APNs. Associated Domains and Sign in with Apple can be added to the same entitlements file when enabled.
+4. **Build or archive:**
+   - Open `iosApp/SkillCircle.xcodeproj`, select the `SkillCircle` scheme, and choose **Product → Archive** (or run on an Apple Silicon simulator/device).
+   - Or archive from the CLI:
+     ```bash
+     xcodebuild \
+       -project iosApp/SkillCircle.xcodeproj \
+       -scheme SkillCircle \
+       -configuration Release \
+       -archivePath build/SkillCircle.xcarchive \
+       archive
+     ```
+   - For unsigned simulator builds (fresh clone / CI, no `Config.xcconfig` required), pass `-sdk iphonesimulator CODE_SIGNING_ALLOWED=NO`.
