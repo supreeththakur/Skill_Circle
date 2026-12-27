@@ -1554,7 +1554,8 @@ fun resolveWorkshopAfterToggle(
     applied: Boolean,
     duplicate: Boolean,
     serverFilledSeats: Int? = null,
-    serverTotalSeats: Int? = null
+    serverTotalSeats: Int? = null,
+    serverWaitlistCount: Int? = null
 ): WorkshopItem {
     val resolvedTotal = (serverTotalSeats ?: current.totalSeats).coerceAtLeast(1)
     val confirmedMembership = applied || duplicate
@@ -1565,12 +1566,76 @@ fun resolveWorkshopAfterToggle(
         !joining && applied -> (current.filledSeats - 1).coerceIn(0, resolvedTotal)
         else -> current.filledSeats.coerceIn(0, resolvedTotal)
     }
+    val nextWaitlistCount = (serverWaitlistCount ?: current.waitlistCount).coerceAtLeast(0)
     return current.copy(
         joined = nextJoined,
         waitlisted = if (nextJoined) false else current.waitlisted,
+        waitlistCount = nextWaitlistCount,
         filledSeats = nextSeats,
         totalSeats = resolvedTotal
     )
+}
+
+enum class WorkshopAction {
+    HOST_MANAGE,
+    LEAVE,
+    JOIN,
+    JOIN_WAITLIST,
+    LEAVE_WAITLIST,
+    INSUFFICIENT_CREDITS
+}
+
+fun resolveWorkshopAction(
+    workshop: WorkshopItem,
+    availableCredits: Int,
+    currentUserId: String?
+): WorkshopAction {
+    if (!currentUserId.isNullOrBlank() && workshop.hostId == currentUserId) {
+        return WorkshopAction.HOST_MANAGE
+    }
+    if (workshop.joined) return WorkshopAction.LEAVE
+    val hasOpenSeat = workshop.totalSeats > 0 && workshop.filledSeats < workshop.totalSeats
+    val requiredCredits = workshop.creditCost.coerceAtLeast(0)
+    if (workshop.waitlisted) {
+        return if (hasOpenSeat) {
+            if (requiredCredits > 0 && availableCredits < requiredCredits) {
+                WorkshopAction.INSUFFICIENT_CREDITS
+            } else {
+                WorkshopAction.JOIN
+            }
+        } else {
+            WorkshopAction.LEAVE_WAITLIST
+        }
+    }
+    if (!hasOpenSeat) return WorkshopAction.JOIN_WAITLIST
+    if (requiredCredits > 0 && availableCredits < requiredCredits) {
+        return WorkshopAction.INSUFFICIENT_CREDITS
+    }
+    return WorkshopAction.JOIN
+}
+
+fun resolveWorkshopAfterWaitlistToggle(
+    current: WorkshopItem,
+    waitlisted: Boolean,
+    serverFilledSeats: Int? = null,
+    serverTotalSeats: Int? = null,
+    serverWaitlistCount: Int? = null
+): WorkshopItem {
+    val resolvedTotal = (serverTotalSeats ?: current.totalSeats).coerceAtLeast(1)
+    val resolvedFilled = (serverFilledSeats ?: current.filledSeats).coerceIn(0, resolvedTotal)
+    val resolvedWaitlist = (serverWaitlistCount ?: current.waitlistCount).coerceAtLeast(0)
+    return current.copy(
+        waitlisted = if (current.joined) false else waitlisted,
+        filledSeats = resolvedFilled,
+        totalSeats = resolvedTotal,
+        waitlistCount = resolvedWaitlist
+    )
+}
+
+fun formatWorkshopCostLabel(creditCost: Int): String = when {
+    creditCost <= 0 -> "Free"
+    creditCost == 1 -> "1 credit"
+    else -> "$creditCost credits"
 }
 
 // ==================== REVIEWS (#60) ====================

@@ -5065,7 +5065,7 @@ $$;
 
 grant execute on function public.get_community_preview(text) to anon, authenticated;
 
--- 13i. Real Workshops Backend with Atomic Capacity & Credit Rules (#33, #66)
+-- 13i. Real Workshops Backend with Atomic Capacity, Waitlist & Credit Rules (#33, #66)
 create table if not exists public.workshops (
     id text primary key,
     title text not null check (char_length(title) between 3 and 80),
@@ -5073,13 +5073,17 @@ create table if not exists public.workshops (
     host_name text not null default '',
     community_id text references public.communities(id) on delete set null,
     date_time_label text not null default '',
-    location text not null default '',
+    location text not null default '' check (char_length(location) <= 120),
     filled_seats int not null default 0 check (filled_seats >= 0),
     total_seats int not null default 20 check (total_seats between 1 and 500),
-    credit_cost int not null default 1 check (credit_cost >= 0),
+    waitlist_count int not null default 0 check (waitlist_count >= 0),
+    credit_cost int not null default 1 check (credit_cost between 0 and 5),
     tone_index int not null default 0,
     created_at timestamptz not null default now()
 );
+
+alter table public.workshops
+    add column if not exists waitlist_count int not null default 0;
 
 -- Allow multi-credit workshop costs and matching refunds in credit_ledger (#33)
 alter table public.credit_ledger drop constraint if exists credit_ledger_amount_sign_check;
@@ -5091,10 +5095,22 @@ alter table public.credit_ledger add constraint credit_ledger_amount_sign_check 
     or (entry_type = 'WORKSHOP_REFUND' and amount >= 1)
 );
 
--- Ensure workshops can never exceed total_seats (#33)
+-- Ensure workshops can never exceed total_seats or violate credit/location bounds (#33, #66)
 update public.workshops
 set filled_seats = least(greatest(0, filled_seats), total_seats)
 where filled_seats < 0 or filled_seats > total_seats;
+
+update public.workshops
+set waitlist_count = greatest(0, waitlist_count)
+where waitlist_count < 0;
+
+update public.workshops
+set credit_cost = least(greatest(0, credit_cost), 5)
+where credit_cost < 0 or credit_cost > 5;
+
+update public.workshops
+set location = left(location, 120)
+where char_length(location) > 120;
 
 do $$
 begin
@@ -5106,6 +5122,33 @@ begin
         alter table public.workshops
             add constraint workshops_filled_le_total_check
             check (filled_seats >= 0 and filled_seats <= total_seats);
+    end if;
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'workshops_waitlist_nonneg_check'
+          and conrelid = 'public.workshops'::regclass
+    ) then
+        alter table public.workshops
+            add constraint workshops_waitlist_nonneg_check
+            check (waitlist_count >= 0);
+    end if;
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'workshops_credit_cost_range_check'
+          and conrelid = 'public.workshops'::regclass
+    ) then
+        alter table public.workshops
+            add constraint workshops_credit_cost_range_check
+            check (credit_cost between 0 and 5);
+    end if;
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'workshops_location_length_check'
+          and conrelid = 'public.workshops'::regclass
+    ) then
+        alter table public.workshops
+            add constraint workshops_location_length_check
+            check (char_length(location) <= 120);
     end if;
 end $$;
 
@@ -5126,6 +5169,8 @@ create policy "Authenticated users create workshops"
     with check (
         (select auth.uid()) = host_id
         and filled_seats = 0
+        and waitlist_count = 0
+        and credit_cost between 0 and 5
         and (
             community_id is null
             or exists (
@@ -5191,13 +5236,22 @@ create table if not exists public.workshop_attendees (
     workshop_id text not null references public.workshops(id) on delete cascade,
     user_id uuid not null references auth.users(id) on delete cascade,
     status text not null default 'JOINED' check (status in ('JOINED', 'WAITLISTED', 'LEFT')),
+    waitlisted_at timestamptz,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
     primary key (workshop_id, user_id)
 );
 
+alter table public.workshop_attendees
+    add column if not exists waitlisted_at timestamptz;
+
+create index if not exists idx_workshop_attendees_waitlist
+    on public.workshop_attendees (workshop_id, waitlisted_at, created_at)
+    where status = 'WAITLISTED';
+
 alter table public.workshop_attendees enable row level security;
-revoke insert, update, delete, truncate on table public.workshop_attendees from public, anon, authenticated;
+revoke all on table public.workshop_attendees from public, anon;
+revoke insert, update, delete, truncate on table public.workshop_attendees from authenticated;
 grant select on table public.workshop_attendees to authenticated;
 drop policy if exists "Users read workshop attendance" on public.workshop_attendees;
 create policy "Users read workshop attendance"
@@ -5208,6 +5262,278 @@ create policy "Users read workshop attendance"
         or exists (select 1 from public.workshops w where w.id = workshop_id and w.host_id = (select auth.uid()))
     );
 
+-- Host-only RPC: list joined and waitlisted attendees in deterministic order (#66)
+create or replace function public.get_workshop_attendees(p_workshop_id text)
+returns table (
+    user_id uuid,
+    username text,
+    first_name text,
+    last_name text,
+    occupation text,
+    avatar_url text,
+    status text,
+    waitlist_position int,
+    updated_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_id text := btrim(coalesce(p_workshop_id, ''));
+    v_host_id uuid;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_id = '' then
+        raise exception 'Workshop ID is required';
+    end if;
+
+    select w.host_id
+      into v_host_id
+    from public.workshops w
+    where w.id = v_clean_id;
+
+    if not found then
+        raise exception 'Workshop not found';
+    end if;
+    if v_host_id is distinct from v_uid then
+        raise exception 'Only the workshop host can view attendees';
+    end if;
+
+    return query
+    select
+        wa.user_id,
+        coalesce(p.username, '') as username,
+        coalesce(p.first_name, '') as first_name,
+        coalesce(p.last_name, '') as last_name,
+        coalesce(p.occupation, '') as occupation,
+        coalesce(p.avatar_url, '') as avatar_url,
+        wa.status,
+        case
+            when wa.status = 'WAITLISTED' then
+                row_number() over (
+                    partition by wa.status
+                    order by coalesce(wa.waitlisted_at, wa.updated_at, wa.created_at) asc,
+                             wa.created_at asc,
+                             wa.user_id asc
+                )::int
+            else null
+        end as waitlist_position,
+        wa.updated_at
+    from public.workshop_attendees wa
+    left join public.profiles p on p.id = wa.user_id
+    where wa.workshop_id = v_clean_id
+      and wa.status in ('JOINED', 'WAITLISTED')
+    order by
+        case when wa.status = 'JOINED' then 0 else 1 end asc,
+        coalesce(wa.waitlisted_at, wa.updated_at, wa.created_at) asc,
+        wa.created_at asc,
+        wa.user_id asc;
+end;
+$$;
+
+revoke execute on function public.get_workshop_attendees(text) from public, anon;
+grant execute on function public.get_workshop_attendees(text) to authenticated;
+
+-- Trusted RPC: join waitlist for a full workshop (#66)
+create or replace function public.join_workshop_waitlist(p_workshop_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_id text := btrim(coalesce(p_workshop_id, ''));
+    v_ws public.workshops%rowtype;
+    v_att public.workshop_attendees%rowtype;
+    v_has_att boolean := false;
+    v_waitlist_count int := 0;
+    v_pos int := null;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_id = '' then
+        raise exception 'Workshop ID is required';
+    end if;
+
+    select * into v_ws from public.workshops where id = v_clean_id for update;
+    if not found then
+        raise exception 'Workshop not found';
+    end if;
+
+    if v_ws.host_id is not null and v_ws.host_id = v_uid then
+        raise exception 'Hosts cannot join the waitlist for their own workshop';
+    end if;
+
+    select * into v_att
+    from public.workshop_attendees
+    where workshop_id = v_clean_id and user_id = v_uid
+    for update;
+    v_has_att := found;
+
+    if v_has_att and v_att.status = 'JOINED' then
+        raise exception 'You have already joined this workshop';
+    end if;
+
+    if v_has_att and v_att.status = 'WAITLISTED' then
+        select count(*)::int into v_waitlist_count
+        from public.workshop_attendees
+        where workshop_id = v_clean_id and status = 'WAITLISTED';
+
+        select pos into v_pos
+        from (
+            select
+                wa.user_id,
+                row_number() over (
+                    order by coalesce(wa.waitlisted_at, wa.updated_at, wa.created_at) asc,
+                             wa.created_at asc,
+                             wa.user_id asc
+                )::int as pos
+            from public.workshop_attendees wa
+            where wa.workshop_id = v_clean_id and wa.status = 'WAITLISTED'
+        ) ranked
+        where ranked.user_id = v_uid;
+
+        update public.workshops set waitlist_count = v_waitlist_count where id = v_clean_id;
+
+        return jsonb_build_object(
+            'applied', false,
+            'duplicate', true,
+            'waitlisted', true,
+            'filled_seats', v_ws.filled_seats,
+            'total_seats', v_ws.total_seats,
+            'waitlist_count', v_waitlist_count,
+            'waitlist_position', v_pos
+        );
+    end if;
+
+    if v_ws.filled_seats < v_ws.total_seats then
+        raise exception 'Workshop still has open seats. Join directly instead.';
+    end if;
+
+    insert into public.workshop_attendees (workshop_id, user_id, status, waitlisted_at, updated_at)
+    values (v_clean_id, v_uid, 'WAITLISTED', now(), now())
+    on conflict (workshop_id, user_id) do update
+    set status = 'WAITLISTED',
+        waitlisted_at = now(),
+        updated_at = now();
+
+    select count(*)::int into v_waitlist_count
+    from public.workshop_attendees
+    where workshop_id = v_clean_id and status = 'WAITLISTED';
+
+    update public.workshops set waitlist_count = v_waitlist_count where id = v_clean_id;
+
+    select pos into v_pos
+    from (
+        select
+            wa.user_id,
+            row_number() over (
+                order by coalesce(wa.waitlisted_at, wa.updated_at, wa.created_at) asc,
+                         wa.created_at asc,
+                         wa.user_id asc
+            )::int as pos
+        from public.workshop_attendees wa
+        where wa.workshop_id = v_clean_id and wa.status = 'WAITLISTED'
+    ) ranked
+    where ranked.user_id = v_uid;
+
+    return jsonb_build_object(
+        'applied', true,
+        'duplicate', false,
+        'waitlisted', true,
+        'filled_seats', v_ws.filled_seats,
+        'total_seats', v_ws.total_seats,
+        'waitlist_count', v_waitlist_count,
+        'waitlist_position', v_pos
+    );
+end;
+$$;
+
+revoke execute on function public.join_workshop_waitlist(text) from public, anon;
+grant execute on function public.join_workshop_waitlist(text) to authenticated;
+
+-- Trusted RPC: leave waitlist for a workshop (#66)
+create or replace function public.leave_workshop_waitlist(p_workshop_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_id text := btrim(coalesce(p_workshop_id, ''));
+    v_ws public.workshops%rowtype;
+    v_att public.workshop_attendees%rowtype;
+    v_waitlist_count int := 0;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_id = '' then
+        raise exception 'Workshop ID is required';
+    end if;
+
+    select * into v_ws from public.workshops where id = v_clean_id for update;
+    if not found then
+        raise exception 'Workshop not found';
+    end if;
+
+    select * into v_att
+    from public.workshop_attendees
+    where workshop_id = v_clean_id and user_id = v_uid
+    for update;
+
+    if not found or v_att.status <> 'WAITLISTED' then
+        select count(*)::int into v_waitlist_count
+        from public.workshop_attendees
+        where workshop_id = v_clean_id and status = 'WAITLISTED';
+        update public.workshops set waitlist_count = v_waitlist_count where id = v_clean_id;
+
+        return jsonb_build_object(
+            'applied', false,
+            'duplicate', true,
+            'waitlisted', false,
+            'filled_seats', v_ws.filled_seats,
+            'total_seats', v_ws.total_seats,
+            'waitlist_count', v_waitlist_count,
+            'waitlist_position', null
+        );
+    end if;
+
+    update public.workshop_attendees
+    set status = 'LEFT',
+        waitlisted_at = null,
+        updated_at = now()
+    where workshop_id = v_clean_id and user_id = v_uid;
+
+    select count(*)::int into v_waitlist_count
+    from public.workshop_attendees
+    where workshop_id = v_clean_id and status = 'WAITLISTED';
+
+    update public.workshops set waitlist_count = v_waitlist_count where id = v_clean_id;
+
+    return jsonb_build_object(
+        'applied', true,
+        'duplicate', false,
+        'waitlisted', false,
+        'filled_seats', v_ws.filled_seats,
+        'total_seats', v_ws.total_seats,
+        'waitlist_count', v_waitlist_count,
+        'waitlist_position', null
+    );
+end;
+$$;
+
+revoke execute on function public.leave_workshop_waitlist(text) from public, anon;
+grant execute on function public.leave_workshop_waitlist(text) to authenticated;
+
 -- Seed default catalog workshops idempotently so seat enforcement applies out of the box
 insert into public.workshops (id, title, host_name, date_time_label, location, filled_seats, total_seats, credit_cost, tone_index)
 values
@@ -5216,7 +5542,7 @@ values
     ('ws_cooking', 'Home Cooking: South Indian', 'by Lakshmi Rao', 'Wed, 2 Dec · 5:00 pm', 'In person · Shahapur', 5, 10, 1, 2)
 on conflict (id) do nothing;
 
--- Strengthen join_workshop_credit to check workshop seat capacity and credit balance atomically (#33, #66)
+-- Strengthen join_workshop_credit to check workshop existence, host guard, seat capacity, and credit balance atomically (#33, #66)
 create or replace function public.join_workshop_credit(
     p_workshop_id text,
     p_title text default 'Workshop',
@@ -5231,14 +5557,15 @@ declare
     v_uid uuid := (select auth.uid());
     v_clean_id text := btrim(coalesce(p_workshop_id, ''));
     v_ws public.workshops%rowtype;
-    v_has_ws boolean := false;
     v_reg public.workshop_registrations%rowtype;
     v_has_reg boolean := false;
     v_balance int;
     v_cost int := 1;
+    v_title text;
+    v_subtitle text;
     v_seq int;
-    v_next_filled int := null;
-    v_total_seats int := null;
+    v_next_filled int := 0;
+    v_waitlist_count int := 0;
     v_summary jsonb;
 begin
     if v_uid is null then
@@ -5253,12 +5580,17 @@ begin
     perform public.ensure_starter_credits_internal(v_uid);
 
     select * into v_ws from public.workshops where id = v_clean_id for update;
-    if found then
-        v_has_ws := true;
-        v_cost := greatest(0, coalesce(v_ws.credit_cost, 1));
-        v_next_filled := v_ws.filled_seats;
-        v_total_seats := v_ws.total_seats;
+    if not found then
+        raise exception 'Workshop not found';
     end if;
+
+    if v_ws.host_id is not null and v_ws.host_id = v_uid then
+        raise exception 'Hosts cannot join their own workshop';
+    end if;
+
+    v_cost := greatest(0, coalesce(v_ws.credit_cost, 1));
+    v_title := left(coalesce(nullif(btrim(v_ws.title), ''), nullif(btrim(p_title), ''), 'Workshop'), 140);
+    v_subtitle := left(coalesce(nullif(btrim(p_subtitle), ''), nullif(btrim(v_ws.host_name || ' · ' || v_ws.date_time_label), '· '), ''), 200);
 
     select *
       into v_reg
@@ -5269,22 +5601,25 @@ begin
     v_has_reg := found;
 
     if v_has_reg and v_reg.status = 'JOINED' then
+        select count(*)::int into v_waitlist_count
+        from public.workshop_attendees
+        where workshop_id = v_clean_id and status = 'WAITLISTED';
+
         v_summary := public.wallet_summary_json_internal(v_uid, false, true, 0, false);
-        if v_has_ws then
-            v_summary := v_summary || jsonb_build_object(
-                'filled_seats', v_ws.filled_seats,
-                'total_seats', v_ws.total_seats
-            );
-        end if;
-        return v_summary;
+        return v_summary || jsonb_build_object(
+            'filled_seats', v_ws.filled_seats,
+            'total_seats', v_ws.total_seats,
+            'waitlisted', false,
+            'waitlist_count', v_waitlist_count
+        );
     end if;
 
     -- Block full workshop cleanly before any seat, ledger, or history change
-    if v_has_ws and v_ws.filled_seats >= v_ws.total_seats then
+    if v_ws.filled_seats >= v_ws.total_seats then
         raise exception 'Workshop is full. No seats are currently available.';
     end if;
 
-    -- Check balance atomically before claiming a seat or recording spent history
+    -- Check balance atomically against server-authoritative credit_cost before claiming a seat
     select greatest(0, coalesce(sum(amount), 0))::int
       into v_balance
     from public.credit_ledger
@@ -5305,16 +5640,20 @@ begin
         values (v_clean_id, v_uid, 'JOINED', v_seq);
     end if;
 
-    if v_has_ws then
-        v_next_filled := v_ws.filled_seats + 1;
-        update public.workshops
-        set filled_seats = v_next_filled
-        where id = v_clean_id;
-        insert into public.workshop_attendees (workshop_id, user_id, status, updated_at)
-        values (v_clean_id, v_uid, 'JOINED', now())
-        on conflict (workshop_id, user_id) do update
-        set status = 'JOINED', updated_at = now();
-    end if;
+    insert into public.workshop_attendees (workshop_id, user_id, status, waitlisted_at, updated_at)
+    values (v_clean_id, v_uid, 'JOINED', null, now())
+    on conflict (workshop_id, user_id) do update
+    set status = 'JOINED', waitlisted_at = null, updated_at = now();
+
+    select count(*)::int into v_waitlist_count
+    from public.workshop_attendees
+    where workshop_id = v_clean_id and status = 'WAITLISTED';
+
+    v_next_filled := v_ws.filled_seats + 1;
+    update public.workshops
+    set filled_seats = v_next_filled,
+        waitlist_count = v_waitlist_count
+    where id = v_clean_id;
 
     if v_cost > 0 then
         insert into public.credit_ledger (
@@ -5327,8 +5666,8 @@ begin
             -v_cost,
             'workshop_join:' || v_clean_id || ':' || v_uid::text || ':' || v_seq::text,
             v_clean_id,
-            left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 140),
-            left(btrim(coalesce(p_subtitle, '')), 200),
+            v_title,
+            v_subtitle,
             'Just now'
         )
         on conflict (user_id, idempotency_key) do nothing;
@@ -5337,8 +5676,8 @@ begin
         values (
             'hist_ws_join_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_seq::text,
             v_uid,
-            left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 140),
-            left(btrim(coalesce(p_subtitle, '')), 200),
+            v_title,
+            v_subtitle,
             'Just now',
             'Spent'
         )
@@ -5346,20 +5685,19 @@ begin
     end if;
 
     v_summary := public.wallet_summary_json_internal(v_uid, true, false, -v_cost, false);
-    if v_has_ws then
-        v_summary := v_summary || jsonb_build_object(
-            'filled_seats', v_next_filled,
-            'total_seats', v_total_seats
-        );
-    end if;
-    return v_summary;
+    return v_summary || jsonb_build_object(
+        'filled_seats', v_next_filled,
+        'total_seats', v_ws.total_seats,
+        'waitlisted', false,
+        'waitlist_count', v_waitlist_count
+    );
 end;
 $$;
 
 revoke execute on function public.join_workshop_credit(text, text, text) from public, anon;
 grant execute on function public.join_workshop_credit(text, text, text) to authenticated;
 
--- Strengthen leave_workshop_credit to restore seat and refund exact credit paid atomically (#33, #66)
+-- Strengthen leave_workshop_credit to restore seat, refund exact credit paid, and notify waitlist (#33, #66)
 create or replace function public.leave_workshop_credit(
     p_workshop_id text,
     p_title text default 'Workshop'
@@ -5376,8 +5714,12 @@ declare
     v_has_ws boolean := false;
     v_reg public.workshop_registrations%rowtype;
     v_refund int := 0;
+    v_title text;
     v_next_filled int := null;
     v_total_seats int := null;
+    v_waitlist_count int := 0;
+    v_notified_count int := 0;
+    v_waitlisted record;
     v_summary jsonb;
 begin
     if v_uid is null then
@@ -5396,6 +5738,9 @@ begin
         v_has_ws := true;
         v_next_filled := v_ws.filled_seats;
         v_total_seats := v_ws.total_seats;
+        v_title := left(coalesce(nullif(btrim(v_ws.title), ''), nullif(btrim(p_title), ''), 'Workshop'), 130);
+    else
+        v_title := left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 130);
     end if;
 
     select *
@@ -5408,9 +5753,14 @@ begin
     if not found or v_reg.status <> 'JOINED' then
         v_summary := public.wallet_summary_json_internal(v_uid, false, true, 0, false);
         if v_has_ws then
+            select count(*)::int into v_waitlist_count
+            from public.workshop_attendees
+            where workshop_id = v_clean_id and status = 'WAITLISTED';
             v_summary := v_summary || jsonb_build_object(
                 'filled_seats', v_ws.filled_seats,
-                'total_seats', v_ws.total_seats
+                'total_seats', v_ws.total_seats,
+                'waitlist_count', v_waitlist_count,
+                'waitlisted_notified', 0
             );
         end if;
         return v_summary;
@@ -5435,10 +5785,42 @@ begin
         update public.workshops
         set filled_seats = v_next_filled
         where id = v_clean_id;
-        insert into public.workshop_attendees (workshop_id, user_id, status, updated_at)
-        values (v_clean_id, v_uid, 'LEFT', now())
+        insert into public.workshop_attendees (workshop_id, user_id, status, waitlisted_at, updated_at)
+        values (v_clean_id, v_uid, 'LEFT', null, now())
         on conflict (workshop_id, user_id) do update
-        set status = 'LEFT', updated_at = now();
+        set status = 'LEFT', waitlisted_at = null, updated_at = now();
+
+        select count(*)::int into v_waitlist_count
+        from public.workshop_attendees
+        where workshop_id = v_clean_id and status = 'WAITLISTED';
+
+        update public.workshops
+        set waitlist_count = v_waitlist_count
+        where id = v_clean_id;
+
+        -- Notify waitlisted users in FIFO order when a seat opens up (#66)
+        if v_next_filled < v_ws.total_seats and v_waitlist_count > 0 then
+            for v_waitlisted in
+                select wa.user_id
+                from public.workshop_attendees wa
+                where wa.workshop_id = v_clean_id
+                  and wa.status = 'WAITLISTED'
+                  and wa.user_id <> v_uid
+                order by coalesce(wa.waitlisted_at, wa.updated_at, wa.created_at) asc,
+                         wa.created_at asc,
+                         wa.user_id asc
+                limit 50
+            loop
+                perform public.create_notification_internal(
+                    v_waitlisted.user_id,
+                    'workshop',
+                    'Seat opened: ' || v_ws.title,
+                    'A seat just freed up in ' || v_ws.title || '. Open Workshops to claim your spot!',
+                    v_ws.id
+                );
+                v_notified_count := v_notified_count + 1;
+            end loop;
+        end if;
     end if;
 
     if v_refund > 0 then
@@ -5452,7 +5834,7 @@ begin
             v_refund,
             'workshop_refund:' || v_clean_id || ':' || v_uid::text || ':' || v_reg.join_count::text,
             v_clean_id,
-            'Refund: ' || left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 130),
+            'Refund: ' || v_title,
             'Workshop registration cancelled',
             'Just now'
         )
@@ -5462,7 +5844,7 @@ begin
         values (
             'hist_ws_refund_' || v_clean_id || '_' || left(v_uid::text, 8) || '_' || v_reg.join_count::text,
             v_uid,
-            'Refund: ' || left(coalesce(nullif(btrim(p_title), ''), 'Workshop'), 130),
+            'Refund: ' || v_title,
             'Workshop registration cancelled',
             'Just now',
             'Refunded'
@@ -5474,7 +5856,9 @@ begin
     if v_has_ws then
         v_summary := v_summary || jsonb_build_object(
             'filled_seats', v_next_filled,
-            'total_seats', v_total_seats
+            'total_seats', v_total_seats,
+            'waitlist_count', v_waitlist_count,
+            'waitlisted_notified', v_notified_count
         );
     end if;
     return v_summary;
@@ -5568,7 +5952,19 @@ begin
     delete from public.credit_refills where user_id = v_uid;
     delete from public.class_completions where user_id = v_uid;
     delete from public.workshop_registrations where user_id = v_uid;
+    update public.workshops w
+       set filled_seats = greatest(0, w.filled_seats - 1)
+     where exists (
+         select 1 from public.workshop_attendees wa
+         where wa.workshop_id = w.id and wa.user_id = v_uid and wa.status = 'JOINED'
+     );
     delete from public.workshop_attendees where user_id = v_uid;
+    update public.workshops w
+       set waitlist_count = (
+           select count(*)::int from public.workshop_attendees wa
+           where wa.workshop_id = w.id and wa.status = 'WAITLISTED'
+       )
+     where w.waitlist_count > 0;
     delete from public.reviews where reviewer_id = v_uid or reviewee_id = v_uid;
     delete from public.reports where reporter_id = v_uid;
     update public.reports set reported_user_id = null where reported_user_id = v_uid;

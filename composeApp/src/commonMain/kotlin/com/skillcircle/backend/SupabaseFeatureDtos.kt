@@ -155,6 +155,7 @@ data class WorkshopRow(
     val location: String = "",
     @SerialName("filled_seats") val filledSeats: Int = 0,
     @SerialName("total_seats") val totalSeats: Int = 20,
+    @SerialName("waitlist_count") val waitlistCount: Int = 0,
     @SerialName("credit_cost") val creditCost: Int = 1,
     @SerialName("tone_index") val toneIndex: Int = 0,
     @SerialName("created_at") val createdAt: String? = null
@@ -165,7 +166,21 @@ data class WorkshopAttendeeRow(
     @SerialName("workshop_id") val workshopId: String,
     @SerialName("user_id") val userId: String,
     val status: String = "JOINED", // JOINED, WAITLISTED, LEFT
+    @SerialName("waitlisted_at") val waitlistedAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null
+)
+
+@Serializable
+data class WorkshopAttendeeDetailRow(
+    @SerialName("user_id") val userId: String,
+    val username: String = "",
+    @SerialName("first_name") val firstName: String = "",
+    @SerialName("last_name") val lastName: String = "",
+    val occupation: String = "",
+    @SerialName("avatar_url") val avatarUrl: String = "",
+    val status: String = "JOINED",
+    @SerialName("waitlist_position") val waitlistPosition: Int? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
 )
 
 @Serializable

@@ -437,5 +437,19 @@ data class CreditRpcResult(
     @SerialName("class_status") val classStatus: String? = null,
     @SerialName("confirmation_timeout_at") val confirmationTimeoutAt: String? = null,
     @SerialName("filled_seats") val filledSeats: Int? = null,
-    @SerialName("total_seats") val totalSeats: Int? = null
+    @SerialName("total_seats") val totalSeats: Int? = null,
+    val waitlisted: Boolean? = null,
+    @SerialName("waitlist_count") val waitlistCount: Int? = null,
+    @SerialName("waitlisted_notified") val waitlistedNotified: Int? = null
+)
+
+@Serializable
+data class WorkshopWaitlistRpcResult(
+    val applied: Boolean = false,
+    val duplicate: Boolean = false,
+    val waitlisted: Boolean = false,
+    @SerialName("filled_seats") val filledSeats: Int? = null,
+    @SerialName("total_seats") val totalSeats: Int? = null,
+    @SerialName("waitlist_count") val waitlistCount: Int? = null,
+    @SerialName("waitlist_position") val waitlistPosition: Int? = null
 )

@@ -121,6 +121,10 @@ import com.skillcircle.model.SwapTab
 import com.skillcircle.model.TeachSkillEntry
 import com.skillcircle.model.UserProfile
 import com.skillcircle.model.UserReview
+import com.skillcircle.backend.WorkshopAttendeeDetailRow
+import com.skillcircle.backend.WorkshopRow
+import com.skillcircle.backend.WorkshopWaitlistRpcResult
+import com.skillcircle.model.WorkshopAction
 import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.WorkshopJoinGuard
 import com.skillcircle.model.authDeepLinkErrorMessage
@@ -187,8 +191,11 @@ import com.skillcircle.model.resolveNotificationSwapTab
 import com.skillcircle.model.resolvePushTokenSyncPlan
 import com.skillcircle.model.resolveRememberedEmailForSave
 import com.skillcircle.model.resolveRememberedEmailOnLogout
+import com.skillcircle.model.formatWorkshopCostLabel
 import com.skillcircle.model.resolveSwapDisplayTime
+import com.skillcircle.model.resolveWorkshopAction
 import com.skillcircle.model.resolveWorkshopAfterToggle
+import com.skillcircle.model.resolveWorkshopAfterWaitlistToggle
 import com.skillcircle.model.rollbackNotificationReadState
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateDobAgeRange
@@ -2593,5 +2600,89 @@ class SkillCircleFeaturesTest {
         assertEquals(7, previewRow.commentCount)
         assertEquals(2, previewRow.workshopCount)
         assertFalse(previewRow.isMember)
+    }
+
+    @Test
+    fun workshopWaitlistActionsHostModeDtosAndNotificationMapping() {
+        val hostId = "11111111-1111-1111-1111-111111111111"
+        val userId = "22222222-2222-2222-2222-222222222222"
+        val openPaid = WorkshopItem(
+            id = "ws_1",
+            title = "Design Lab",
+            host = "by Host",
+            dateTime = "Sat 4 pm",
+            location = "Online",
+            filledSeats = 1,
+            totalSeats = 2,
+            creditCost = 2,
+            hostId = hostId
+        )
+        val full = openPaid.copy(filledSeats = 2, waitlistCount = 1)
+        val joined = full.copy(joined = true)
+        val waitlistedOnFull = full.copy(waitlisted = true)
+        val waitlistedSeatOpened = openPaid.copy(waitlisted = true)
+
+        assertEquals(WorkshopAction.HOST_MANAGE, resolveWorkshopAction(openPaid, availableCredits = 5, currentUserId = hostId))
+        assertEquals(WorkshopAction.JOIN, resolveWorkshopAction(openPaid, availableCredits = 2, currentUserId = userId))
+        assertEquals(WorkshopAction.INSUFFICIENT_CREDITS, resolveWorkshopAction(openPaid, availableCredits = 1, currentUserId = userId))
+        assertEquals(WorkshopAction.JOIN_WAITLIST, resolveWorkshopAction(full, availableCredits = 0, currentUserId = userId))
+        assertEquals(WorkshopAction.LEAVE, resolveWorkshopAction(joined, availableCredits = 0, currentUserId = userId))
+        assertEquals(WorkshopAction.LEAVE_WAITLIST, resolveWorkshopAction(waitlistedOnFull, availableCredits = 5, currentUserId = userId))
+        assertEquals(WorkshopAction.JOIN, resolveWorkshopAction(waitlistedSeatOpened, availableCredits = 2, currentUserId = userId))
+        assertEquals(WorkshopAction.INSUFFICIENT_CREDITS, resolveWorkshopAction(waitlistedSeatOpened, availableCredits = 1, currentUserId = userId))
+
+        assertEquals("Free", formatWorkshopCostLabel(0))
+        assertEquals("1 credit", formatWorkshopCostLabel(1))
+        assertEquals("3 credits", formatWorkshopCostLabel(3))
+
+        val afterWaitlist = resolveWorkshopAfterWaitlistToggle(full, waitlisted = true, serverFilledSeats = 2, serverTotalSeats = 2, serverWaitlistCount = 2)
+        assertTrue(afterWaitlist.waitlisted)
+        assertEquals(2, afterWaitlist.waitlistCount)
+        val afterJoinFromWaitlist = resolveWorkshopAfterToggle(
+            current = afterWaitlist.copy(filledSeats = 1),
+            joining = true,
+            applied = true,
+            duplicate = false,
+            serverFilledSeats = 2,
+            serverTotalSeats = 2,
+            serverWaitlistCount = 1
+        )
+        assertTrue(afterJoinFromWaitlist.joined)
+        assertFalse(afterJoinFromWaitlist.waitlisted)
+        assertEquals(1, afterJoinFromWaitlist.waitlistCount)
+
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val wsRow = json.decodeFromString<WorkshopRow>(
+            """{"id":"ws_1","title":"Design Lab","host_id":"$hostId","host_name":"by Host","filled_seats":2,"total_seats":2,"waitlist_count":3,"credit_cost":2}"""
+        )
+        assertEquals(3, wsRow.waitlistCount)
+        assertEquals(2, wsRow.creditCost)
+
+        val attRow = json.decodeFromString<WorkshopAttendeeDetailRow>(
+            """{"user_id":"$userId","username":"bob","first_name":"Bob","last_name":"W","status":"WAITLISTED","waitlist_position":1}"""
+        )
+        assertEquals("WAITLISTED", attRow.status)
+        assertEquals(1, attRow.waitlistPosition)
+
+        val rpcRow = json.decodeFromString<WorkshopWaitlistRpcResult>(
+            """{"applied":true,"duplicate":false,"waitlisted":true,"filled_seats":2,"total_seats":2,"waitlist_count":1,"waitlist_position":1}"""
+        )
+        assertTrue(rpcRow.waitlisted)
+        assertEquals(1, rpcRow.waitlistPosition)
+
+        val notif = mapBackendNotificationToUi(
+            id = "ntf_ws_1",
+            type = "workshop",
+            title = "Seat opened: Design Lab",
+            body = "A seat just freed up.",
+            relatedId = "ws_1",
+            isRead = false,
+            createdAt = null,
+            today = CalendarDate(2026, 12, 27),
+            toLocalDateTime = { Pair(CalendarDate(2026, 12, 27), 600) },
+            swaps = emptyList()
+        )
+        assertEquals("workshop", notif.kind)
+        assertEquals("ws_1", notif.relatedId)
     }
 }

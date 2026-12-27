@@ -1547,6 +1547,7 @@ begin
     begin perform 1 from public.credit_refills limit 1; raise exception 'FAIL: anon read credit_refills'; exception when insufficient_privilege then null; end;
     begin perform 1 from public.class_completions limit 1; raise exception 'FAIL: anon read class_completions'; exception when insufficient_privilege then null; end;
     begin perform 1 from public.workshop_registrations limit 1; raise exception 'FAIL: anon read workshop_registrations'; exception when insufficient_privilege then null; end;
+    begin perform 1 from public.workshop_attendees limit 1; raise exception 'FAIL: anon read workshop_attendees'; exception when insufficient_privilege then null; end;
 
     -- RLS-protected private tables expose 0 rows to anon
     select count(*) into v_count from public.profiles;
@@ -1581,6 +1582,9 @@ begin
     begin perform public.claim_weekly_credit_refill(); raise exception 'FAIL: anon executed claim_weekly_credit_refill'; exception when insufficient_privilege then null; end;
     begin perform public.join_workshop_credit('test_ws_free', 'Free Test Workshop', 'Host'); raise exception 'FAIL: anon executed join_workshop_credit'; exception when insufficient_privilege then null; end;
     begin perform public.leave_workshop_credit('test_ws_free', 'Free Test Workshop'); raise exception 'FAIL: anon executed leave_workshop_credit'; exception when insufficient_privilege then null; end;
+    begin perform public.join_workshop_waitlist('test_ws_full'); raise exception 'FAIL: anon executed join_workshop_waitlist'; exception when insufficient_privilege then null; end;
+    begin perform public.leave_workshop_waitlist('test_ws_full'); raise exception 'FAIL: anon executed leave_workshop_waitlist'; exception when insufficient_privilege then null; end;
+    begin perform 1 from public.get_workshop_attendees('test_ws_free'); raise exception 'FAIL: anon executed get_workshop_attendees'; exception when insufficient_privilege then null; end;
     begin perform public.counter_propose_swap('test_swap_1', 'Mon 5 pm', null, 'Anon'); raise exception 'FAIL: anon executed counter_propose_swap'; exception when insufficient_privilege then null; end;
     begin perform public.mark_all_notifications_read(); raise exception 'FAIL: anon executed mark_all_notifications_read'; exception when insufficient_privilege then null; end;
     begin perform public.delete_my_account_data(); raise exception 'FAIL: anon executed delete_my_account_data'; exception when insufficient_privilege then null; end;
@@ -3115,6 +3119,243 @@ begin
     end if;
 
     raise notice 'PASS: Community posts, comments, member list, preview-only RLS, and workshop linking verified';
+end $$;
+
+-- 37. Real workshops backend: create guards, host attendee list, waitlist FIFO & seat-open notifications, backend credit enforcement (#66)
+reset role;
+insert into auth.users (id, email) values
+    ('f6600000-0000-0000-0000-000000000001', 'ws66_host@example.com'),
+    ('f6600000-0000-0000-0000-000000000002', 'ws66_alice@example.com'),
+    ('f6600000-0000-0000-0000-000000000003', 'ws66_bob@example.com'),
+    ('f6600000-0000-0000-0000-000000000004', 'ws66_charlie@example.com'),
+    ('f6600000-0000-0000-0000-000000000005', 'ws66_broke@example.com')
+on conflict (id) do nothing;
+
+insert into public.profiles (id, username, first_name, last_name, occupation, email) values
+    ('f6600000-0000-0000-0000-000000000001', 'ws66_host', 'Host', 'User', 'Educator', 'ws66_host@example.com'),
+    ('f6600000-0000-0000-0000-000000000002', 'ws66_alice', 'Alice', 'Attendee', 'Designer', 'ws66_alice@example.com'),
+    ('f6600000-0000-0000-0000-000000000003', 'ws66_bob', 'Bob', 'Waitlist', 'Developer', 'ws66_bob@example.com'),
+    ('f6600000-0000-0000-0000-000000000004', 'ws66_charlie', 'Charlie', 'Waitlist', 'Writer', 'ws66_charlie@example.com'),
+    ('f6600000-0000-0000-0000-000000000005', 'ws66_broke', 'Broke', 'User', 'Learner', 'ws66_broke@example.com')
+on conflict (id) do nothing;
+
+select public.ensure_starter_credits_internal('f6600000-0000-0000-0000-000000000002');
+select public.ensure_starter_credits_internal('f6600000-0000-0000-0000-000000000003');
+select public.ensure_starter_credits_internal('f6600000-0000-0000-0000-000000000004');
+select public.ensure_starter_credits_internal('f6600000-0000-0000-0000-000000000005');
+insert into public.credit_ledger (id, user_id, entry_type, amount, idempotency_key, reference_id, title)
+values ('ws66_drain_broke', 'f6600000-0000-0000-0000-000000000005', 'WORKSHOP_JOINED', -5, 'ws66_drain:broke', 'drain', 'Drain')
+on conflict (user_id, idempotency_key) do nothing;
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"f6600000-0000-0000-0000-000000000001","role":"authenticated"}';
+do $$
+declare
+    v_host uuid := 'f6600000-0000-0000-0000-000000000001';
+    v_alice uuid := 'f6600000-0000-0000-0000-000000000002';
+    v_bob uuid := 'f6600000-0000-0000-0000-000000000003';
+    v_charlie uuid := 'f6600000-0000-0000-0000-000000000004';
+    v_broke uuid := 'f6600000-0000-0000-0000-000000000005';
+    v_res jsonb;
+    v_count int;
+    v_seats int;
+    v_wait int;
+    v_bal int;
+    v_att record;
+begin
+    -- Forged filled_seats, waitlist_count, and out-of-range credit_cost rejected on INSERT
+    begin
+        insert into public.workshops (id, title, host_id, host_name, filled_seats, total_seats, credit_cost)
+        values ('ws_66_bad_seats', 'Bad Seats', v_host, 'by Host', 1, 5, 1);
+        raise exception 'FAIL: Forged filled_seats > 0 accepted';
+    exception when insufficient_privilege or check_violation then null;
+        when others then
+            if sqlerrm not ilike '%row-level security%' and sqlerrm not ilike '%policy%' then raise; end if;
+    end;
+
+    begin
+        insert into public.workshops (id, title, host_id, host_name, filled_seats, total_seats, waitlist_count, credit_cost)
+        values ('ws_66_bad_wait', 'Bad Wait', v_host, 'by Host', 0, 5, 2, 1);
+        raise exception 'FAIL: Forged waitlist_count > 0 accepted';
+    exception when insufficient_privilege or check_violation then null;
+        when others then
+            if sqlerrm not ilike '%row-level security%' and sqlerrm not ilike '%policy%' then raise; end if;
+    end;
+
+    begin
+        insert into public.workshops (id, title, host_id, host_name, filled_seats, total_seats, credit_cost)
+        values ('ws_66_bad_cost', 'Bad Cost', v_host, 'by Host', 0, 5, 9);
+        raise exception 'FAIL: Out-of-range credit_cost accepted';
+    exception when check_violation then null;
+        when others then
+            if sqlerrm not ilike '%credit_cost%' and sqlerrm not ilike '%row-level security%' and sqlerrm not ilike '%policy%' then raise; end if;
+    end;
+
+    -- Host creates a valid 1-seat workshop costing 2 credits
+    insert into public.workshops (id, title, host_id, host_name, date_time_label, location, filled_seats, total_seats, waitlist_count, credit_cost)
+    values ('ws_66_real', 'System Design Lab', v_host, 'by Host User', 'Sat 4 pm', 'Online', 0, 1, 0, 2);
+
+    -- Direct update/delete on workshops and direct writes to workshop_attendees blocked
+    begin
+        update public.workshops set total_seats = 99 where id = 'ws_66_real';
+        raise exception 'FAIL: Direct workshops update allowed';
+    exception when insufficient_privilege then null; end;
+    begin
+        insert into public.workshop_attendees (workshop_id, user_id, status) values ('ws_66_real', v_host, 'JOINED');
+        raise exception 'FAIL: Direct workshop_attendees insert allowed';
+    exception when insufficient_privilege then null; end;
+
+    -- Host cannot join or waitlist their own workshop
+    begin
+        perform public.join_workshop_credit('ws_66_real', 'System Design Lab', 'Host');
+        raise exception 'FAIL: Host joined own workshop';
+    exception when others then
+        if sqlerrm not ilike '%Hosts cannot join%' then raise; end if;
+    end;
+    begin
+        perform public.join_workshop_waitlist('ws_66_real');
+        raise exception 'FAIL: Host waitlisted own workshop';
+    exception when others then
+        if sqlerrm not ilike '%Hosts cannot join%' then raise; end if;
+    end;
+
+    -- Non-existent workshop rejected by join_workshop_credit (backend credit rules)
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    begin
+        perform public.join_workshop_credit('ws_66_does_not_exist', 'Fake', 'Fake');
+        raise exception 'FAIL: Unknown workshop join allowed';
+    exception when others then
+        if sqlerrm not ilike '%Workshop not found%' then raise; end if;
+    end;
+
+    -- Waitlist rejected while workshop still has an open seat
+    begin
+        perform public.join_workshop_waitlist('ws_66_real');
+        raise exception 'FAIL: Waitlist allowed while seat open';
+    exception when others then
+        if sqlerrm not ilike '%open seats%' then raise; end if;
+    end;
+
+    -- Zero-balance user blocked before claiming the seat
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000005","role":"authenticated"}', true);
+    begin
+        perform public.join_workshop_credit('ws_66_real', 'Spoofed Title', 'Host');
+        raise exception 'FAIL: Zero-balance user joined 2-credit workshop';
+    exception when others then
+        if sqlerrm not ilike '%Insufficient time credits%' then raise; end if;
+    end;
+
+    -- Alice joins the only seat; server enforces cost=2 and canonical title
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    v_res := public.join_workshop_credit('ws_66_real', 'Spoofed Free Title', 'by Host User');
+    if (v_res->>'filled_seats')::int <> 1 or (v_res->>'total_seats')::int <> 1 or (v_res->>'balance')::int <> 3 then
+        raise exception 'FAIL: Alice join returned unexpected payload: %', v_res;
+    end if;
+    if not exists (
+        select 1 from public.credit_ledger
+        where user_id = v_alice and reference_id = 'ws_66_real' and amount = -2 and title = 'System Design Lab'
+    ) then
+        raise exception 'FAIL: Ledger entry did not use canonical workshop title and credit cost';
+    end if;
+
+    -- Non-host Alice cannot view host attendee list
+    begin
+        perform 1 from public.get_workshop_attendees('ws_66_real');
+        raise exception 'FAIL: Non-host read get_workshop_attendees';
+    exception when others then
+        if sqlerrm not ilike '%Only the workshop host%' then raise; end if;
+    end;
+
+    -- Workshop is full: Bob cannot join directly, joins waitlist at #1
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000003","role":"authenticated"}', true);
+    begin
+        perform public.join_workshop_credit('ws_66_real', 'System Design Lab', 'Host');
+        raise exception 'FAIL: Bob bypassed full workshop check';
+    exception when others then
+        if sqlerrm not ilike '%Workshop is full%' then raise; end if;
+    end;
+    v_res := public.join_workshop_waitlist('ws_66_real');
+    if (v_res->>'waitlisted')::boolean is not true or (v_res->>'waitlist_count')::int <> 1 or (v_res->>'waitlist_position')::int <> 1 then
+        raise exception 'FAIL: Bob waitlist join failed: %', v_res;
+    end if;
+    -- Duplicate waitlist join is idempotent
+    v_res := public.join_workshop_waitlist('ws_66_real');
+    if (v_res->>'duplicate')::boolean is not true or (v_res->>'waitlist_position')::int <> 1 then
+        raise exception 'FAIL: Duplicate waitlist join not idempotent: %', v_res;
+    end if;
+
+    -- Charlie joins waitlist at #2
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000004","role":"authenticated"}', true);
+    v_res := public.join_workshop_waitlist('ws_66_real');
+    if (v_res->>'waitlist_count')::int <> 2 or (v_res->>'waitlist_position')::int <> 2 then
+        raise exception 'FAIL: Charlie waitlist join failed: %', v_res;
+    end if;
+
+    -- Host sees Joined (Alice) and Waitlisted (Bob #1, Charlie #2) in exact FIFO order
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+    select count(*) into v_count from public.get_workshop_attendees('ws_66_real');
+    if v_count <> 3 then
+        raise exception 'FAIL: Host expected 3 attendees (1 joined + 2 waitlisted), got %', v_count;
+    end if;
+    select * into v_att from public.get_workshop_attendees('ws_66_real') where user_id = v_bob;
+    if v_att.status <> 'WAITLISTED' or v_att.waitlist_position <> 1 then
+        raise exception 'FAIL: Bob waitlist position mismatch: %', v_att;
+    end if;
+    select * into v_att from public.get_workshop_attendees('ws_66_real') where user_id = v_charlie;
+    if v_att.status <> 'WAITLISTED' or v_att.waitlist_position <> 2 then
+        raise exception 'FAIL: Charlie waitlist position mismatch: %', v_att;
+    end if;
+
+    -- Bob cannot read Charlie's workshop_attendees row via direct SELECT
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000003","role":"authenticated"}', true);
+    select count(*) into v_count from public.workshop_attendees where workshop_id = 'ws_66_real';
+    if v_count <> 1 then
+        raise exception 'FAIL: Bob saw % attendee rows instead of only his own', v_count;
+    end if;
+
+    -- Alice leaves -> seat frees up, exact 2 credits refunded, and waitlist (Bob & Charlie) notified!
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    v_res := public.leave_workshop_credit('ws_66_real', 'System Design Lab');
+    if (v_res->>'filled_seats')::int <> 0 or (v_res->>'balance')::int <> 5 or (v_res->>'waitlisted_notified')::int <> 2 then
+        raise exception 'FAIL: Alice leave did not free seat/refund/notify waitlist: %', v_res;
+    end if;
+
+    -- Verify Bob received the seat-open notification
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000003","role":"authenticated"}', true);
+    select count(*) into v_count
+    from public.notifications
+    where recipient_id = v_bob and type = 'workshop' and related_id = 'ws_66_real';
+    if v_count <> 1 then
+        raise exception 'FAIL: Expected 1 workshop seat-open notification for Bob, got %', v_count;
+    end if;
+
+    -- Bob claims the freed seat -> transitions from WAITLISTED to JOINED and waitlist_count drops to 1
+    v_res := public.join_workshop_credit('ws_66_real', 'System Design Lab', 'by Host User');
+    if (v_res->>'filled_seats')::int <> 1 or (v_res->>'waitlisted')::boolean is not false or (v_res->>'waitlist_count')::int <> 1 then
+        raise exception 'FAIL: Waitlisted Bob claim failed: %', v_res;
+    end if;
+    select filled_seats, waitlist_count into v_seats, v_wait from public.workshops where id = 'ws_66_real';
+    if v_seats <> 1 or v_wait <> 1 then
+        raise exception 'FAIL: Workshop counts drifted after claim (seats=%, wait=%)', v_seats, v_wait;
+    end if;
+    select greatest(0, coalesce(sum(amount), 0))::int into v_bal from public.credit_ledger where user_id = v_bob;
+    if v_bal <> 3 then
+        raise exception 'FAIL: Bob balance after claiming 2-credit seat expected 3, got %', v_bal;
+    end if;
+
+    -- Charlie leaves waitlist -> waitlist_count becomes 0
+    perform set_config('request.jwt.claims', '{"sub":"f6600000-0000-0000-0000-000000000004","role":"authenticated"}', true);
+    v_res := public.leave_workshop_waitlist('ws_66_real');
+    if (v_res->>'waitlisted')::boolean is not false or (v_res->>'waitlist_count')::int <> 0 then
+        raise exception 'FAIL: Charlie leave waitlist failed: %', v_res;
+    end if;
+    -- Duplicate leave waitlist is idempotent
+    v_res := public.leave_workshop_waitlist('ws_66_real');
+    if (v_res->>'duplicate')::boolean is not true then
+        raise exception 'FAIL: Duplicate leave waitlist not idempotent: %', v_res;
+    end if;
+
+    raise notice 'PASS: Real workshops create guards, host attendee list, FIFO waitlist, seat-open notifications, and backend credit rules verified';
 end $$;
 
 rollback;

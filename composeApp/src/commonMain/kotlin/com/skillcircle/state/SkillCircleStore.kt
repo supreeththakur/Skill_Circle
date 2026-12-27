@@ -128,6 +128,8 @@ import com.skillcircle.model.UserReview
 import com.skillcircle.model.WEEKLY_CREDITS_ALLOWANCE
 import com.skillcircle.model.WEEKLY_CYCLE_MILLIS
 import com.skillcircle.model.WeeklyRolloutStatus
+import com.skillcircle.model.WorkshopAction
+import com.skillcircle.model.WorkshopAttendeeItem
 import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.WorkshopJoinGuard
 import com.skillcircle.model.calculateProfileCompleteness
@@ -171,7 +173,9 @@ import com.skillcircle.model.resetUserScopedWorkshops
 import com.skillcircle.model.resolveRememberedEmailForSave
 import com.skillcircle.model.resolveRememberedEmailOnLogout
 import com.skillcircle.model.resolvePushTokenSyncPlan
+import com.skillcircle.model.resolveWorkshopAction
 import com.skillcircle.model.resolveWorkshopAfterToggle
+import com.skillcircle.model.resolveWorkshopAfterWaitlistToggle
 import com.skillcircle.model.rollbackNotificationReadState
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateEmail
@@ -544,6 +548,10 @@ class SkillCircleStore {
     var defaultAvailabilityEndHour by mutableStateOf(DEFAULT_AVAILABILITY_END_HOUR)
     var preferredSwapMode by mutableStateOf("Both")
     val workshops = mutableStateListOf<WorkshopItem>().apply { addAll(SeedData.defaultWorkshops) }
+    val workshopAttendees = mutableStateListOf<WorkshopAttendeeItem>()
+    var workshopAttendeesWorkshopId by mutableStateOf<String?>(null)
+    var isLoadingWorkshopAttendees by mutableStateOf(false)
+    var workshopAttendeesError by mutableStateOf<String?>(null)
     val notifications = mutableStateListOf<UiNotification>()
     val adminReports = mutableStateListOf<AdminReportItem>()
     var isLoadingAdminReports by mutableStateOf(false)
@@ -1025,7 +1033,15 @@ class SkillCircleStore {
                 msg.contains("cannot send a swap request to yourself", ignoreCase = true) ->
                 "You cannot send a swap request to yourself."
             msg.contains("Workshop is full", ignoreCase = true) ->
-                "This workshop is full. No seats are currently available."
+                "This workshop is full. You can join the waitlist instead."
+            msg.contains("still has open seats", ignoreCase = true) ->
+                "A seat is open! Tap Join to claim your spot."
+            msg.contains("Hosts cannot join", ignoreCase = true) ->
+                "You're hosting this workshop."
+            msg.contains("Only the workshop host", ignoreCase = true) ->
+                "Only the workshop host can view the attendee list."
+            msg.contains("Workshop not found", ignoreCase = true) ->
+                "This workshop is no longer available."
             msg.contains("Insufficient time credits", ignoreCase = true) ->
                 "You don't have enough time credits to join this workshop."
             isDuplicateUsernameError(msg) ->
@@ -1251,6 +1267,10 @@ class SkillCircleStore {
         val resetWorkshops = resetUserScopedWorkshops(workshops.toList(), SeedData.defaultWorkshops)
         workshops.clear()
         workshops.addAll(resetWorkshops)
+        workshopAttendees.clear()
+        workshopAttendeesWorkshopId = null
+        isLoadingWorkshopAttendees = false
+        workshopAttendeesError = null
         if (catalogSource == CatalogSource.REMOTE) {
             catalogSource = if (mentors.isNotEmpty() || courses.isNotEmpty() || communities.isNotEmpty()) {
                 CatalogSource.CACHED
@@ -2287,9 +2307,33 @@ class SkillCircleStore {
             minRatingFilter = 0f
             exploreFilter = ExploreFilterState()
             rateSheetClass = null
-            val resetWorkshops = resetUserScopedWorkshops(workshops.toList(), SeedData.defaultWorkshops)
-            workshops.clear()
-            workshops.addAll(resetWorkshops)
+            if (snapshot.workshops.isNotEmpty()) {
+                workshops.clear()
+                workshops.addAll(
+                    snapshot.workshops.map { w ->
+                        WorkshopItem(
+                            id = w.id,
+                            title = w.title,
+                            host = w.hostName,
+                            dateTime = w.dateTimeLabel,
+                            location = w.location,
+                            filledSeats = w.filledSeats.coerceIn(0, w.totalSeats.coerceAtLeast(1)),
+                            totalSeats = w.totalSeats.coerceAtLeast(1),
+                            toneIndex = w.toneIndex,
+                            joined = false,
+                            waitlisted = false,
+                            waitlistCount = w.waitlistCount.coerceAtLeast(0),
+                            creditCost = w.creditCost.coerceAtLeast(0),
+                            hostId = w.hostId,
+                            communityId = w.communityId
+                        )
+                    }
+                )
+            } else {
+                val resetWorkshops = resetUserScopedWorkshops(workshops.toList(), SeedData.defaultWorkshops)
+                workshops.clear()
+                workshops.addAll(resetWorkshops)
+            }
             return
         }
 
@@ -2412,11 +2456,38 @@ class SkillCircleStore {
         )
 
         val joinedWorkshops = snapshot.joinedWorkshopIds
-        for (i in workshops.indices) {
-            val w = workshops[i]
-            val shouldBeJoined = w.id in joinedWorkshops
-            if (w.joined != shouldBeJoined) {
-                workshops[i] = w.copy(joined = shouldBeJoined)
+        val waitlistedWorkshops = snapshot.waitlistedWorkshopIds
+        if (snapshot.workshops.isNotEmpty()) {
+            workshops.clear()
+            workshops.addAll(
+                snapshot.workshops.map { w ->
+                    val isJoined = w.id in joinedWorkshops
+                    WorkshopItem(
+                        id = w.id,
+                        title = w.title,
+                        host = w.hostName,
+                        dateTime = w.dateTimeLabel,
+                        location = w.location,
+                        filledSeats = w.filledSeats.coerceIn(0, w.totalSeats.coerceAtLeast(1)),
+                        totalSeats = w.totalSeats.coerceAtLeast(1),
+                        toneIndex = w.toneIndex,
+                        joined = isJoined,
+                        waitlisted = !isJoined && w.id in waitlistedWorkshops,
+                        waitlistCount = w.waitlistCount.coerceAtLeast(0),
+                        creditCost = w.creditCost.coerceAtLeast(0),
+                        hostId = w.hostId,
+                        communityId = w.communityId
+                    )
+                }
+            )
+        } else {
+            for (i in workshops.indices) {
+                val w = workshops[i]
+                val shouldBeJoined = w.id in joinedWorkshops
+                val shouldBeWaitlisted = !shouldBeJoined && w.id in waitlistedWorkshops
+                if (w.joined != shouldBeJoined || w.waitlisted != shouldBeWaitlisted) {
+                    workshops[i] = w.copy(joined = shouldBeJoined, waitlisted = shouldBeWaitlisted)
+                }
             }
         }
         hasLoadedProfileSnapshot = true
@@ -5706,10 +5777,13 @@ class SkillCircleStore {
             if (currentUserId != uid || remoteWorkshops.isEmpty()) return@launch
             val joinedSet = runCatching { supabase.fetchJoinedWorkshopIds(uid) }
                 .getOrElse { workshops.filter { w -> w.joined }.mapTo(mutableSetOf()) { w -> w.id } }
+            val waitlistedSet = runCatching { supabase.fetchWaitlistedWorkshopIds(uid) }
+                .getOrElse { workshops.filter { w -> w.waitlisted }.mapTo(mutableSetOf()) { w -> w.id } }
             if (currentUserId != uid) return@launch
             workshops.clear()
             workshops.addAll(
                 remoteWorkshops.map { w ->
+                    val isJoined = w.id in joinedSet
                     WorkshopItem(
                         id = w.id,
                         title = w.title,
@@ -5719,7 +5793,9 @@ class SkillCircleStore {
                         filledSeats = w.filledSeats.coerceIn(0, w.totalSeats.coerceAtLeast(1)),
                         totalSeats = w.totalSeats.coerceAtLeast(1),
                         toneIndex = w.toneIndex,
-                        joined = w.id in joinedSet,
+                        joined = isJoined,
+                        waitlisted = !isJoined && w.id in waitlistedSet,
+                        waitlistCount = w.waitlistCount.coerceAtLeast(0),
                         creditCost = w.creditCost.coerceAtLeast(0),
                         hostId = w.hostId,
                         communityId = w.communityId
@@ -5735,20 +5811,31 @@ class SkillCircleStore {
             showToast("Offline catalog is read-only. Reconnect to join workshops.")
             return
         }
-        if (!pendingWorkshopIds.add(workshopId)) return
         val idx = workshops.indexOfFirst { it.id == workshopId }
-        if (idx < 0) {
-            pendingWorkshopIds.remove(workshopId)
-            return
-        }
+        if (idx < 0) return
         val w = workshops[idx]
-        val joinGuard = evaluateWorkshopJoinGuard(w, timeCredits, w.creditCost)
-        if (joinGuard != WorkshopJoinGuard.ALLOW_JOIN && joinGuard != WorkshopJoinGuard.ALLOW_LEAVE) {
-            pendingWorkshopIds.remove(workshopId)
-            workshopJoinGuardMessage(joinGuard, w.creditCost)?.let { showToast(it) }
-            return
+        val action = resolveWorkshopAction(w, timeCredits, uid)
+        when (action) {
+            WorkshopAction.HOST_MANAGE -> {
+                showToast("You're hosting this workshop.")
+                return
+            }
+            WorkshopAction.JOIN_WAITLIST -> {
+                toggleWorkshopWaitlist(workshopId, join = true)
+                return
+            }
+            WorkshopAction.LEAVE_WAITLIST -> {
+                toggleWorkshopWaitlist(workshopId, join = false)
+                return
+            }
+            WorkshopAction.INSUFFICIENT_CREDITS -> {
+                workshopJoinGuardMessage(WorkshopJoinGuard.INSUFFICIENT_CREDITS, w.creditCost)?.let { showToast(it) }
+                return
+            }
+            WorkshopAction.JOIN, WorkshopAction.LEAVE -> Unit
         }
-        val joining = !w.joined
+        if (!pendingWorkshopIds.add(workshopId)) return
+        val joining = action == WorkshopAction.JOIN
         backendScope.launch {
             try {
                 val rpcResult = if (joining) {
@@ -5773,7 +5860,8 @@ class SkillCircleStore {
                             applied = result.applied,
                             duplicate = result.duplicate,
                             serverFilledSeats = result.filledSeats,
-                            serverTotalSeats = result.totalSeats
+                            serverTotalSeats = result.totalSeats,
+                            serverWaitlistCount = result.waitlistCount
                         )
                     }
                     refreshWalletFromServer(uid)
@@ -5783,7 +5871,14 @@ class SkillCircleStore {
                     when {
                         joining && result.applied -> showToast("Joined workshop: ${w.title}")
                         joining && result.duplicate -> showToast("Already joined: ${w.title}")
-                        !joining && result.applied -> showToast("Left ${w.title}")
+                        !joining && result.applied -> {
+                            val notified = result.waitlistedNotified ?: 0
+                            if (notified > 0) {
+                                showToast("Left ${w.title} · Waitlist notified")
+                            } else {
+                                showToast("Left ${w.title}")
+                            }
+                        }
                         !joining && result.duplicate -> showToast("You're not registered for ${w.title}")
                     }
                 }.onFailure { err ->
@@ -5795,6 +5890,110 @@ class SkillCircleStore {
                 pendingWorkshopIds.remove(workshopId)
             }
         }
+    }
+
+    fun toggleWorkshopWaitlist(workshopId: String, join: Boolean) {
+        val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to update waitlist.")
+            return
+        }
+        if (!pendingWorkshopIds.add(workshopId)) return
+        val idx = workshops.indexOfFirst { it.id == workshopId }
+        if (idx < 0) {
+            pendingWorkshopIds.remove(workshopId)
+            return
+        }
+        val w = workshops[idx]
+        backendScope.launch {
+            try {
+                val rpcResult = if (join) {
+                    supabase.joinWorkshopWaitlist(w.id)
+                } else {
+                    supabase.leaveWorkshopWaitlist(w.id)
+                }
+                rpcResult.onSuccess { result ->
+                    if (currentUserId != uid) return@onSuccess
+                    val curIdx = workshops.indexOfFirst { it.id == workshopId }
+                    if (curIdx >= 0) {
+                        workshops[curIdx] = resolveWorkshopAfterWaitlistToggle(
+                            current = workshops[curIdx],
+                            waitlisted = result.waitlisted,
+                            serverFilledSeats = result.filledSeats,
+                            serverTotalSeats = result.totalSeats,
+                            serverWaitlistCount = result.waitlistCount
+                        )
+                    }
+                    when {
+                        join && result.waitlisted -> {
+                            val posLabel = result.waitlistPosition?.let { " (#$it)" }.orEmpty()
+                            showToast("Added to waitlist$posLabel for ${w.title}")
+                        }
+                        !join && !result.waitlisted -> showToast("Removed from waitlist for ${w.title}")
+                    }
+                }.onFailure { err ->
+                    refreshWorkshops(uid)
+                    reportBackendError(if (join) "Join waitlist" else "Leave waitlist", err)
+                }
+            } finally {
+                pendingWorkshopIds.remove(workshopId)
+            }
+        }
+    }
+
+    fun loadWorkshopAttendees(workshopId: String) {
+        val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            workshopAttendeesWorkshopId = workshopId
+            workshopAttendees.clear()
+            workshopAttendeesError = "Reconnect to view live attendees."
+            isLoadingWorkshopAttendees = false
+            return
+        }
+        workshopAttendeesWorkshopId = workshopId
+        workshopAttendees.clear()
+        workshopAttendeesError = null
+        isLoadingWorkshopAttendees = true
+        backendScope.launch {
+            supabase.fetchWorkshopAttendees(workshopId)
+                .onSuccess { rows ->
+                    if (currentUserId != uid || workshopAttendeesWorkshopId != workshopId) return@onSuccess
+                    workshopAttendees.clear()
+                    workshopAttendees.addAll(
+                        rows.map { row ->
+                            val fullName = listOf(row.firstName, row.lastName)
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" ")
+                                .ifBlank { row.username.ifBlank { "Member" } }
+                            WorkshopAttendeeItem(
+                                userId = row.userId,
+                                name = fullName,
+                                username = row.username,
+                                occupation = row.occupation,
+                                avatarUrl = row.avatarUrl,
+                                status = row.status,
+                                waitlistPosition = row.waitlistPosition,
+                                updatedAt = row.updatedAt.orEmpty()
+                            )
+                        }
+                    )
+                    isLoadingWorkshopAttendees = false
+                }
+                .onFailure { err ->
+                    if (currentUserId != uid || workshopAttendeesWorkshopId != workshopId) return@onFailure
+                    workshopAttendeesError = err.message ?: "Unable to load attendees."
+                    isLoadingWorkshopAttendees = false
+                    reportBackendError("Load attendees", err)
+                }
+        }
+    }
+
+    fun clearWorkshopAttendees() {
+        workshopAttendeesWorkshopId = null
+        workshopAttendees.clear()
+        workshopAttendeesError = null
+        isLoadingWorkshopAttendees = false
     }
 
     private fun persistNotificationsRead(ids: Collection<String>) {
@@ -6667,9 +6866,14 @@ class SkillCircleStore {
         location: String,
         totalSeats: Int,
         creditCost: Int = 1,
-        communityId: String? = null
+        communityId: String? = null,
+        onCreated: (() -> Unit)? = null
     ) {
         val uid = requireSignedInUser() ?: return
+        if (isCatalogReadOnly) {
+            showToast("Offline catalog is read-only. Reconnect to create workshops.")
+            return
+        }
         val cleanTitle = title.trim()
         if (cleanTitle.length < 3) {
             showToast("Workshop title must be at least 3 characters.")
@@ -6677,6 +6881,14 @@ class SkillCircleStore {
         }
         validateTextLength(cleanTitle, "Workshop title", MAX_WORKSHOP_TITLE_LENGTH, required = true)?.let {
             showToast(it)
+            return
+        }
+        if (totalSeats !in 1..500) {
+            showToast("Seats must be between 1 and 500.")
+            return
+        }
+        if (creditCost !in 0..5) {
+            showToast("Credit cost must be between 0 and 5.")
             return
         }
         val cleanLocation = location.trim().ifBlank { "Online" }
@@ -6688,18 +6900,20 @@ class SkillCircleStore {
             id = nextRemoteId("ws", uid),
             title = cleanTitle,
             hostId = uid,
-            hostName = userProfile.fullName,
+            hostName = "by ${userProfile.fullName.ifBlank { "Host" }}",
             communityId = communityId,
             dateTimeLabel = dateTimeLabel.trim().ifBlank { "TBD" },
             location = cleanLocation,
             filledSeats = 0,
-            totalSeats = totalSeats.coerceIn(1, 500),
-            creditCost = creditCost.coerceIn(0, 5),
+            totalSeats = totalSeats,
+            waitlistCount = 0,
+            creditCost = creditCost,
             toneIndex = workshops.size % 3
         )
         backendScope.launch {
             supabase.createWorkshop(row)
                 .onSuccess {
+                    if (currentUserId != uid) return@onSuccess
                     workshops.add(
                         0,
                         WorkshopItem(
@@ -6712,12 +6926,15 @@ class SkillCircleStore {
                             totalSeats = row.totalSeats,
                             toneIndex = row.toneIndex,
                             joined = false,
+                            waitlisted = false,
+                            waitlistCount = 0,
                             creditCost = row.creditCost,
                             hostId = uid,
                             communityId = communityId
                         )
                     )
                     communityId?.takeIf { it.isNotBlank() }?.let { refreshCommunityPreview(it) }
+                    onCreated?.invoke()
                     showToast("Workshop created!")
                 }
                 .onFailure { reportBackendError("Create workshop", it) }

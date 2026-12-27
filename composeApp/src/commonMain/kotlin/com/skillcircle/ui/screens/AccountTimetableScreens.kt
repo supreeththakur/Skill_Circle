@@ -1413,7 +1413,7 @@ fun NotificationsScreen(
                 store.navigate(AppRoute.Swap(targetTab))
             }
             "clock" -> store.navigate(AppRoute.TimeTable)
-            "community" -> store.navigate(AppRoute.Community())
+            "community", "workshop" -> store.navigate(AppRoute.Community())
             "wallet" -> store.navigate(AppRoute.Wallet)
             else -> store.navigate(AppRoute.History)
         }
@@ -1536,7 +1536,7 @@ private fun NotificationGlassCard(
                     "accept" -> CheckIcon(tint = tint, size = 18.dp)
                     "clock" -> ClockHistoryIcon(tint = tint, size = 18.dp)
                     "star" -> SingleStarIcon(filled = false, tint = tint, size = 18.dp)
-                    "community" -> UsersGroupIcon(tint = tint, size = 18.dp)
+                    "community", "workshop" -> UsersGroupIcon(tint = tint, size = 18.dp)
                     else -> WalletCardIcon(tint = tint, size = 18.dp)
                 }
             }

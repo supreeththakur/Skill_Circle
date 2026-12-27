@@ -114,6 +114,8 @@ data class RemoteSnapshot(
     val historyLogs: List<HistoryLogRow> = emptyList(),
     val creditLedger: List<CreditLedgerRow> = emptyList(),
     val joinedWorkshopIds: Set<String> = emptySet(),
+    val waitlistedWorkshopIds: Set<String> = emptySet(),
+    val workshops: List<WorkshopRow> = emptyList(),
     val members: List<MemberDirectoryRow> = emptyList(),
     val availability: List<AvailabilityRow> = emptyList(),
     val skillTaxonomy: List<SkillTaxonomyRow> = emptyList(),
@@ -559,12 +561,16 @@ class SupabaseBackend {
         val skillTaxonomy = deduplicateCatalogItems(
             runCatching { fetchSkillTaxonomy() }.getOrDefault(emptyList())
         ) { it.id }
+        val workshops = deduplicateCatalogItems(
+            runCatching { fetchWorkshops() }.getOrDefault(emptyList())
+        ) { it.id }
 
         val snapshot = if (userId == null) {
             RemoteSnapshot(
                 mentors = mentors,
                 courses = courses,
                 communities = communities,
+                workshops = workshops,
                 members = members,
                 skillTaxonomy = skillTaxonomy
             )
@@ -593,6 +599,7 @@ class SupabaseBackend {
             val history = fetchHistoryLogs(userId)
             val creditLedger = runCatching { fetchCreditLedger(userId) }.getOrDefault(emptyList())
             val joinedWorkshops = runCatching { fetchJoinedWorkshopIds(userId) }.getOrDefault(emptySet())
+            val waitlistedWorkshops = runCatching { fetchWaitlistedWorkshopIds(userId) }.getOrDefault(emptySet())
             val availability = runCatching { fetchAvailability(userId) }.getOrDefault(emptyList())
             val userSkillsResult = fetchUserSkillsResult(userId)
             val userSkills = userSkillsResult.getOrDefault(emptyList())
@@ -615,6 +622,8 @@ class SupabaseBackend {
                 historyLogs = history,
                 creditLedger = creditLedger,
                 joinedWorkshopIds = joinedWorkshops,
+                waitlistedWorkshopIds = waitlistedWorkshops,
+                workshops = workshops,
                 members = members,
                 availability = availability,
                 skillTaxonomy = skillTaxonomy,
@@ -1559,6 +1568,41 @@ class SupabaseBackend {
             }
         }.decodeList<WorkshopRegistrationRow>()
             .mapTo(mutableSetOf()) { it.workshopId }
+    }
+
+    suspend fun fetchWaitlistedWorkshopIds(userId: String): Set<String> {
+        val c = ensureClient()
+        return c.postgrest["workshop_attendees"].select {
+            filter {
+                eq("user_id", userId)
+                eq("status", "WAITLISTED")
+            }
+        }.decodeList<WorkshopAttendeeRow>()
+            .mapTo(mutableSetOf()) { it.workshopId }
+    }
+
+    suspend fun joinWorkshopWaitlist(workshopId: String): Result<WorkshopWaitlistRpcResult> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "join_workshop_waitlist",
+            buildJsonObject { put("p_workshop_id", workshopId.trim()) }
+        ).decodeAs<WorkshopWaitlistRpcResult>()
+    }
+
+    suspend fun leaveWorkshopWaitlist(workshopId: String): Result<WorkshopWaitlistRpcResult> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "leave_workshop_waitlist",
+            buildJsonObject { put("p_workshop_id", workshopId.trim()) }
+        ).decodeAs<WorkshopWaitlistRpcResult>()
+    }
+
+    suspend fun fetchWorkshopAttendees(workshopId: String): Result<List<WorkshopAttendeeDetailRow>> = runCatching {
+        val c = ensureClient()
+        c.postgrest.rpc(
+            "get_workshop_attendees",
+            buildJsonObject { put("p_workshop_id", workshopId.trim()) }
+        ).decodeList<WorkshopAttendeeDetailRow>()
     }
 
     suspend fun insertHistoryLog(row: HistoryLogRow): Result<Unit> = runCatching {

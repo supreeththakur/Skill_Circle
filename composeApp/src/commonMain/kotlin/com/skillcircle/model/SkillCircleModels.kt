@@ -488,7 +488,7 @@ data class UiNotification(
     val timeLabel: String,
     val isToday: Boolean,
     val unread: Boolean,
-    val kind: String, // "swap", "accept", "clock", "star", "community", "wallet", "message"
+    val kind: String, // "swap", "accept", "clock", "star", "community", "workshop", "wallet", "message"
     val threadId: String? = null,
     val swapTab: SwapTab? = null,
     val relatedId: String? = null,
@@ -506,9 +506,21 @@ data class WorkshopItem(
     val toneIndex: Int = 0,
     val joined: Boolean = false,
     val waitlisted: Boolean = false,
+    val waitlistCount: Int = 0,
     val creditCost: Int = 1,
     val hostId: String? = null,
     val communityId: String? = null
+)
+
+data class WorkshopAttendeeItem(
+    val userId: String,
+    val name: String,
+    val username: String = "",
+    val occupation: String = "",
+    val avatarUrl: String = "",
+    val status: String = "JOINED", // "JOINED" or "WAITLISTED"
+    val waitlistPosition: Int? = null,
+    val updatedAt: String = ""
 )
 
 const val ROLE_USER = "user"

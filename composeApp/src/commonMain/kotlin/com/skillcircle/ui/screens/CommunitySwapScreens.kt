@@ -59,6 +59,8 @@ import com.skillcircle.model.MAX_WORKSHOP_TITLE_LENGTH
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
+import com.skillcircle.model.WorkshopAction
+import com.skillcircle.model.WorkshopAttendeeItem
 import com.skillcircle.model.WorkshopItem
 import com.skillcircle.model.WorkshopJoinGuard
 import com.skillcircle.model.canAcceptOrDeclineSwap
@@ -73,9 +75,11 @@ import com.skillcircle.model.formatLocalSlotLabel
 import com.skillcircle.model.formatMemberCountSummary
 import com.skillcircle.model.formatNotificationTimestamp
 import com.skillcircle.model.formatSwapExpiryLabel
+import com.skillcircle.model.formatWorkshopCostLabel
 import com.skillcircle.model.linkableWorkshopsForCommunity
 import com.skillcircle.model.resolveEffectiveSwapStatus
 import com.skillcircle.model.resolveSwapDisplayTime
+import com.skillcircle.model.resolveWorkshopAction
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateFutureDateTime
 import com.skillcircle.model.workshopsForCommunity
@@ -118,6 +122,8 @@ fun CommunityScreen(
 ) {
     var segmentIdx by remember { mutableStateOf(if (initialCategory.isNotBlank()) 1 else 0) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showCreateWorkshopDialog by remember { mutableStateOf(false) }
+    var attendeesTarget by remember { mutableStateOf<WorkshopItem?>(null) }
 
     LazyColumn(
         state = store.listStateFor("community"),
@@ -141,7 +147,12 @@ fun CommunityScreen(
                     color = SkillCircleColors.Ink,
                     letterSpacing = (-0.6).sp
                 )
-                GlassIconButton(onClick = { showCreateDialog = true }) {
+                GlassIconButton(
+                    onClick = {
+                        if (segmentIdx == 0) showCreateWorkshopDialog = true
+                        else showCreateDialog = true
+                    }
+                ) {
                     PlusIcon(tint = SkillCircleColors.Ink, size = 19.dp)
                 }
             }
@@ -171,19 +182,54 @@ fun CommunityScreen(
         }
 
         if (segmentIdx == 0) {
-            items(store.workshops, key = { it.id }) { workshop ->
-                val linkedGroup = workshop.communityId?.let { cid ->
-                    store.communities.firstOrNull { it.id == cid }
+            if (store.workshops.isEmpty()) {
+                item {
+                    GlassCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "No workshops yet",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Ink
+                            )
+                            Text(
+                                text = "Host a peer workshop to share skills with the community.",
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                            PrimaryButton(
+                                text = "Create workshop",
+                                height = 42.dp,
+                                onClick = { showCreateWorkshopDialog = true },
+                                modifier = Modifier.width(180.dp)
+                            )
+                        }
+                    }
                 }
-                WorkshopGlassCard(
-                    workshop = workshop,
-                    availableCredits = store.timeCredits,
-                    linkedCommunityName = linkedGroup?.name,
-                    onOpenCommunity = linkedGroup?.let { grp ->
-                        { store.navigate(AppRoute.CommunityDetail(grp.id)) }
-                    },
-                    onToggleJoin = { store.toggleJoinWorkshop(workshop.id) }
-                )
+            } else {
+                items(store.workshops, key = { it.id }) { workshop ->
+                    val linkedGroup = workshop.communityId?.let { cid ->
+                        store.communities.firstOrNull { it.id == cid }
+                    }
+                    WorkshopGlassCard(
+                        workshop = workshop,
+                        availableCredits = store.timeCredits,
+                        currentUserId = store.currentUserId,
+                        linkedCommunityName = linkedGroup?.name,
+                        onOpenCommunity = linkedGroup?.let { grp ->
+                            { store.navigate(AppRoute.CommunityDetail(grp.id)) }
+                        },
+                        onViewAttendees = {
+                            attendeesTarget = workshop
+                            store.loadWorkshopAttendees(workshop.id)
+                        },
+                        onToggleJoin = { store.toggleJoinWorkshop(workshop.id) }
+                    )
+                }
             }
         } else if (store.communities.isEmpty() && store.backendStatus == BackendStatus.ERROR) {
             item {
@@ -236,6 +282,42 @@ fun CommunityScreen(
             onDismiss = { showCreateDialog = false }
         )
     }
+
+    if (showCreateWorkshopDialog) {
+        CreateGroupWorkshopDialog(
+            groupName = null,
+            onCreate = { title, dateTimeLabel, location, totalSeats, creditCost ->
+                store.createWorkshop(
+                    title = title,
+                    dateTimeLabel = dateTimeLabel,
+                    location = location,
+                    totalSeats = totalSeats,
+                    creditCost = creditCost,
+                    communityId = null,
+                    onCreated = {
+                        segmentIdx = 0
+                        showCreateWorkshopDialog = false
+                    }
+                )
+            },
+            onDismiss = { showCreateWorkshopDialog = false }
+        )
+    }
+
+    attendeesTarget?.let { targetWs ->
+        val latestWs = store.workshops.firstOrNull { it.id == targetWs.id } ?: targetWs
+        WorkshopAttendeesDialog(
+            workshop = latestWs,
+            attendees = store.workshopAttendees.toList(),
+            isLoading = store.isLoadingWorkshopAttendees,
+            errorMessage = store.workshopAttendeesError,
+            onRetry = { store.loadWorkshopAttendees(latestWs.id) },
+            onDismiss = {
+                attendeesTarget = null
+                store.clearWorkshopAttendees()
+            }
+        )
+    }
 }
 
 @Composable
@@ -243,10 +325,14 @@ private fun WorkshopGlassCard(
     workshop: WorkshopItem,
     availableCredits: Int,
     onToggleJoin: () -> Unit,
+    currentUserId: String? = null,
     linkedCommunityName: String? = null,
     onOpenCommunity: (() -> Unit)? = null,
-    onUnlinkCommunity: (() -> Unit)? = null
+    onUnlinkCommunity: (() -> Unit)? = null,
+    onViewAttendees: (() -> Unit)? = null
 ) {
+    val isHost = !currentUserId.isNullOrBlank() && workshop.hostId == currentUserId
+    val action = resolveWorkshopAction(workshop, availableCredits, currentUserId)
     val boxColor = when (workshop.toneIndex % 3) {
         0 -> SkillCircleColors.TagPeachBg
         1 -> SkillCircleColors.TagBlueBg
@@ -258,7 +344,10 @@ private fun WorkshopGlassCard(
     GlassCard(
         cornerRadius = 24.dp,
         contentPadding = PaddingValues(18.dp),
-        onClick = onToggleJoin
+        onClick = {
+            if (isHost && onViewAttendees != null) onViewAttendees()
+            else onToggleJoin()
+        }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(
@@ -287,14 +376,21 @@ private fun WorkshopGlassCard(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = workshop.host,
+                        text = "${workshop.host} · ${formatWorkshopCostLabel(workshop.creditCost)}",
                         fontSize = 13.sp,
                         color = SkillCircleColors.Secondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!linkedCommunityName.isNullOrBlank()) {
+                if (isHost) {
+                    Spacer(Modifier.width(8.dp))
+                    GlassTag(
+                        text = "Hosting",
+                        backgroundColor = SkillCircleColors.TagPeachBg,
+                        textColor = SkillCircleColors.TagPeachText
+                    )
+                } else if (!linkedCommunityName.isNullOrBlank()) {
                     Spacer(Modifier.width(8.dp))
                     GlassTag(
                         text = linkedCommunityName,
@@ -308,18 +404,34 @@ private fun WorkshopGlassCard(
                 }
             }
 
-            if (onUnlinkCommunity != null) {
+            if (onUnlinkCommunity != null || (isHost && !linkedCommunityName.isNullOrBlank())) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Unlink from group",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SkillCircleColors.Secondary,
-                        modifier = Modifier.clickable(onClick = onUnlinkCommunity)
-                    )
+                    if (!linkedCommunityName.isNullOrBlank()) {
+                        GlassTag(
+                            text = linkedCommunityName,
+                            backgroundColor = SkillCircleColors.TagBlueBg,
+                            textColor = SkillCircleColors.TagBlueText,
+                            modifier = Modifier.then(
+                                if (onOpenCommunity != null) Modifier.clickable(onClick = onOpenCommunity)
+                                else Modifier
+                            )
+                        )
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+                    if (onUnlinkCommunity != null) {
+                        Text(
+                            text = "Unlink from group",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Secondary,
+                            modifier = Modifier.clickable(onClick = onUnlinkCommunity)
+                        )
+                    }
                 }
             }
 
@@ -361,7 +473,11 @@ private fun WorkshopGlassCard(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "${workshop.filledSeats} of ${workshop.totalSeats} seats",
+                        text = if (workshop.waitlistCount > 0) {
+                            "${workshop.filledSeats} of ${workshop.totalSeats} seats · ${workshop.waitlistCount} waitlisted"
+                        } else {
+                            "${workshop.filledSeats} of ${workshop.totalSeats} seats"
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = SkillCircleColors.Secondary
@@ -383,34 +499,37 @@ private fun WorkshopGlassCard(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    val joinGuard = evaluateWorkshopJoinGuard(
-                        workshop = workshop,
-                        availableCredits = availableCredits,
-                        creditCost = workshop.creditCost
-                    )
-                    val isFull = joinGuard == WorkshopJoinGuard.ALREADY_FULL
-                    val needsCredits = joinGuard == WorkshopJoinGuard.INSUFFICIENT_CREDITS
+                    val buttonText = when (action) {
+                        WorkshopAction.HOST_MANAGE -> "Attendees"
+                        WorkshopAction.LEAVE -> "Joined"
+                        WorkshopAction.LEAVE_WAITLIST -> "Waitlisted"
+                        WorkshopAction.JOIN_WAITLIST -> "Join waitlist"
+                        WorkshopAction.INSUFFICIENT_CREDITS -> if (workshop.waitlisted) "Claim seat" else "Join"
+                        WorkshopAction.JOIN -> if (workshop.waitlisted) "Claim seat" else "Join"
+                    }
+                    val buttonColor = when (action) {
+                        WorkshopAction.HOST_MANAGE -> SkillCircleColors.Ink
+                        WorkshopAction.LEAVE -> SkillCircleColors.Success
+                        WorkshopAction.JOIN_WAITLIST -> SkillCircleColors.Accent
+                        WorkshopAction.LEAVE_WAITLIST, WorkshopAction.INSUFFICIENT_CREDITS -> SkillCircleColors.Secondary
+                        WorkshopAction.JOIN -> SkillCircleColors.Ink
+                    }
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(
-                                when {
-                                    workshop.joined -> SkillCircleColors.Success
-                                    isFull || needsCredits -> SkillCircleColors.Secondary
-                                    else -> SkillCircleColors.Ink
+                            .background(buttonColor)
+                            .clickable {
+                                if (action == WorkshopAction.HOST_MANAGE && onViewAttendees != null) {
+                                    onViewAttendees()
+                                } else {
+                                    onToggleJoin()
                                 }
-                            )
-                            .clickable(onClick = onToggleJoin)
-                            .padding(horizontal = 22.dp, vertical = 9.dp),
+                            }
+                            .padding(horizontal = 20.dp, vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = when {
-                                workshop.joined -> "Joined"
-                                workshop.waitlisted -> "Waitlisted"
-                                isFull -> "Full"
-                                else -> "Join"
-                            },
+                            text = buttonText,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
@@ -559,6 +678,7 @@ fun CommunityDetailScreen(
     val linkableWorkshops = remember(store.workshops.toList(), currentUserId, communityId) {
         linkableWorkshopsForCommunity(store.workshops, currentUserId, communityId)
     }
+    var groupAttendeesTarget by remember { mutableStateOf<WorkshopItem?>(null) }
 
     if (group == null) {
         Column(
@@ -842,6 +962,11 @@ fun CommunityDetailScreen(
                     WorkshopGlassCard(
                         workshop = workshop,
                         availableCredits = store.timeCredits,
+                        currentUserId = currentUserId,
+                        onViewAttendees = {
+                            groupAttendeesTarget = workshop
+                            store.loadWorkshopAttendees(workshop.id)
+                        },
                         onToggleJoin = { store.toggleJoinWorkshop(workshop.id) }
                     )
                 }
@@ -1044,6 +1169,11 @@ fun CommunityDetailScreen(
                             WorkshopGlassCard(
                                 workshop = workshop,
                                 availableCredits = store.timeCredits,
+                                currentUserId = currentUserId,
+                                onViewAttendees = {
+                                    groupAttendeesTarget = workshop
+                                    store.loadWorkshopAttendees(workshop.id)
+                                },
                                 onToggleJoin = { store.toggleJoinWorkshop(workshop.id) },
                                 onUnlinkCommunity = if (!currentUserId.isNullOrBlank() && workshop.hostId == currentUserId) {
                                     { store.linkWorkshopToCommunity(workshop.id, null) }
@@ -1068,11 +1198,26 @@ fun CommunityDetailScreen(
                     location = location,
                     totalSeats = totalSeats,
                     creditCost = creditCost,
-                    communityId = group.id
+                    communityId = group.id,
+                    onCreated = { showCreateEventDialog = false }
                 )
-                showCreateEventDialog = false
             },
             onDismiss = { showCreateEventDialog = false }
+        )
+    }
+
+    groupAttendeesTarget?.let { targetWs ->
+        val latestWs = store.workshops.firstOrNull { it.id == targetWs.id } ?: targetWs
+        WorkshopAttendeesDialog(
+            workshop = latestWs,
+            attendees = store.workshopAttendees.toList(),
+            isLoading = store.isLoadingWorkshopAttendees,
+            errorMessage = store.workshopAttendeesError,
+            onRetry = { store.loadWorkshopAttendees(latestWs.id) },
+            onDismiss = {
+                groupAttendeesTarget = null
+                store.clearWorkshopAttendees()
+            }
         )
     }
 
@@ -1381,7 +1526,7 @@ private fun CommunityMemberCard(
 
 @Composable
 private fun CreateGroupWorkshopDialog(
-    groupName: String,
+    groupName: String?,
     onCreate: (title: String, dateTimeLabel: String, location: String, totalSeats: Int, creditCost: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1409,7 +1554,7 @@ private fun CreateGroupWorkshopDialog(
         shape = RoundedCornerShape(26.dp),
         title = {
             Text(
-                text = "Create event for $groupName",
+                text = if (!groupName.isNullOrBlank()) "Create event for $groupName" else "Create workshop",
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
                 color = SkillCircleColors.Ink
@@ -1459,7 +1604,7 @@ private fun CreateGroupWorkshopDialog(
                         modifier = Modifier.weight(1f)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0, 1, 2).forEach { cost ->
+                        listOf(0, 1, 2, 3).forEach { cost ->
                             GlassChip(
                                 label = if (cost == 0) "Free" else "${cost}cr",
                                 selected = creditCost == cost,
@@ -1511,6 +1656,197 @@ private fun CreateGroupWorkshopDialog(
             onDismiss = { showDatePicker = false }
         )
     }
+}
+
+@Composable
+private fun WorkshopAttendeesDialog(
+    workshop: WorkshopItem,
+    attendees: List<WorkshopAttendeeItem>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val joinedAttendees = attendees.filter { it.status == "JOINED" }
+    val waitlistedAttendees = attendees
+        .filter { it.status == "WAITLISTED" }
+        .sortedBy { it.waitlistPosition ?: Int.MAX_VALUE }
+
+    PlatformBackHandler(enabled = true) { onDismiss() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Attendees",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = SkillCircleColors.Ink
+                )
+                Text(
+                    text = "${workshop.title} · ${workshop.filledSeats}/${workshop.totalSeats} seats",
+                    fontSize = 13.sp,
+                    color = SkillCircleColors.Secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when {
+                    isLoading -> {
+                        Text(
+                            text = "Loading attendee list...",
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                    !errorMessage.isNullOrBlank() -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = errorMessage,
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Accent
+                            )
+                            SecondaryButton(
+                                text = "Retry",
+                                height = 38.dp,
+                                onClick = onRetry,
+                                modifier = Modifier.width(120.dp)
+                            )
+                        }
+                    }
+                    joinedAttendees.isEmpty() && waitlistedAttendees.isEmpty() -> {
+                        Text(
+                            text = "No attendees have joined or waitlisted yet.",
+                            fontSize = 13.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                    else -> {
+                        if (joinedAttendees.isNotEmpty()) {
+                            Text(
+                                text = "Joined (${joinedAttendees.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Secondary
+                            )
+                            joinedAttendees.forEachIndexed { idx, att ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White.copy(alpha = 0.72f))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    GlassAvatar(
+                                        initials = initialsFromName(att.name),
+                                        size = 34.dp,
+                                        toneSeed = att.userId
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = att.name,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SkillCircleColors.Ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val detail = att.occupation.ifBlank {
+                                            att.username.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
+                                        }
+                                        if (detail.isNotBlank()) {
+                                            Text(
+                                                text = detail,
+                                                fontSize = 12.sp,
+                                                color = SkillCircleColors.Secondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    GlassTag(
+                                        text = "Joined",
+                                        backgroundColor = SkillCircleColors.TagMintBg,
+                                        textColor = SkillCircleColors.Success
+                                    )
+                                }
+                            }
+                        }
+                        if (waitlistedAttendees.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Waitlist (${waitlistedAttendees.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Secondary
+                            )
+                            waitlistedAttendees.forEachIndexed { idx, att ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White.copy(alpha = 0.72f))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    GlassAvatar(
+                                        initials = initialsFromName(att.name),
+                                        size = 34.dp,
+                                        toneSeed = att.userId
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = att.name,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SkillCircleColors.Ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val detail = att.occupation.ifBlank {
+                                            att.username.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
+                                        }
+                                        if (detail.isNotBlank()) {
+                                            Text(
+                                                text = detail,
+                                                fontSize = 12.sp,
+                                                color = SkillCircleColors.Secondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    GlassTag(
+                                        text = "#${att.waitlistPosition ?: (idx + 1)}",
+                                        backgroundColor = SkillCircleColors.TagPeachBg,
+                                        textColor = SkillCircleColors.TagPeachText
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = "Done",
+                height = 40.dp,
+                fontSize = 14,
+                onClick = onDismiss,
+                modifier = Modifier.width(100.dp)
+            )
+        }
+    )
 }
 
 @Composable
