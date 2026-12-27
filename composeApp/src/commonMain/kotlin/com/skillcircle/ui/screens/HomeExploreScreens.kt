@@ -1548,10 +1548,21 @@ fun MentorProfileScreen(
         }
         return
     }
-    LaunchedEffect(mentor.id) {
+    val isSelfProfile = store.isSelfProfile(mentor.id)
+    val hasAcceptedSwap = store.hasAcceptedSwapWith(mentor.id)
+    LaunchedEffect(mentor.id, hasAcceptedSwap, store.currentUserId) {
         store.loadReviewsFor(mentor.id)
         store.loadAvailabilityFor(mentor.id)
+        if (!isSelfProfile) {
+            store.loadContactFor(mentor.id, force = true)
+        }
     }
+    @Suppress("UNUSED_VARIABLE")
+    val contactRev = store.contactRevision
+    val unlockedContact = store.contactFor(mentor.id)
+    val contactLoaded = store.hasLoadedContact(mentor.id)
+    val contactLoading = store.isContactLoading(mentor.id)
+    val contactError = store.hasContactLoadError(mentor.id)
     val isBookmarked = store.isMentorBookmarked(mentor.id)
     var showMenu by remember { mutableStateOf(false) }
 
@@ -1768,6 +1779,122 @@ fun MentorProfileScreen(
             }
 
             GlassCard(cornerRadius = 24.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Contact details",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkillCircleColors.Secondary
+                    )
+                    when {
+                        isSelfProfile -> {
+                            Text(
+                                text = "Visibility: ${store.contactVisibility.label}",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkillCircleColors.Ink
+                            )
+                            Text(
+                                text = store.contactVisibility.description,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                            TextButton(
+                                onClick = { store.navigate(AppRoute.Settings) },
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text(
+                                    text = "Manage in Account settings",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SkillCircleColors.Accent
+                                )
+                            }
+                        }
+                        store.currentUserId == null || !store.isLoggedIn -> {
+                            Text(
+                                text = "Sign in and accept a swap to view phone and email.",
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                        }
+                        contactLoading && !contactLoaded -> {
+                            Text(
+                                text = "Checking contact visibility...",
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                        }
+                        contactError -> {
+                            Text(
+                                text = "Could not load contact details right now.",
+                                fontSize = 13.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                        }
+                        unlockedContact != null -> {
+                            val phone = unlockedContact.phone.trim()
+                            val email = unlockedContact.email.trim()
+                            if (phone.isEmpty() && email.isEmpty()) {
+                                Text(
+                                    text = "No phone or email added yet.",
+                                    fontSize = 13.sp,
+                                    color = SkillCircleColors.Secondary
+                                )
+                            } else {
+                                if (phone.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Phone", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                        Text(
+                                            text = phone,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SkillCircleColors.Ink
+                                        )
+                                    }
+                                }
+                                if (email.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Email", fontSize = 13.sp, color = SkillCircleColors.Secondary)
+                                        Text(
+                                            text = email,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SkillCircleColors.Ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            Text(
+                                text = if (hasAcceptedSwap) {
+                                    "This member has chosen to keep their phone and email hidden."
+                                } else {
+                                    "Phone and email are visible only after a swap is accepted, or if this member enables sharing in Account settings."
+                                },
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            GlassCard(cornerRadius = 24.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1849,7 +1976,6 @@ fun MentorProfileScreen(
         }
 
         // Bottom fixed buttons: Message + Request swap
-        val isSelfProfile = store.isSelfProfile(mentor.id)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

@@ -90,6 +90,9 @@ import com.skillcircle.model.validateCommunityCommentBody
 import com.skillcircle.model.validateCommunityPostBody
 import com.skillcircle.model.workshopsForCommunity
 import com.skillcircle.model.ContactVisibility
+import com.skillcircle.model.canDisplayPeerContact
+import com.skillcircle.model.validateEmailChange
+import com.skillcircle.model.validatePasswordChange
 import com.skillcircle.model.PENDING_AUTH_EMAIL_STORAGE_KEY
 import com.skillcircle.model.PUSH_TOKEN_STORAGE_KEY
 import com.skillcircle.model.PUSH_TOKEN_USER_STORAGE_KEY
@@ -2768,5 +2771,37 @@ class SkillCircleFeaturesTest {
         )
         assertTrue(progressRow.enrolled)
         assertEquals(listOf(0, 2), progressRow.completedLessons)
+    }
+
+    @Test
+    fun accountSettingsEmailPasswordAndContactVisibilityRulesWork() {
+        // Every ContactVisibility option has a non-blank label & description
+        ContactVisibility.entries.forEach { option ->
+            assertTrue(option.label.isNotBlank())
+            assertTrue(option.description.isNotBlank())
+            assertEquals(option, ContactVisibility.fromWire(option.wireValue))
+        }
+
+        // Peer contact visibility mirrors server-side get_mentor_contact() rules
+        assertTrue(canDisplayPeerContact(ContactVisibility.NOBODY, hasAcceptedSwap = false, isSelf = true, isBlocked = false))
+        assertFalse(canDisplayPeerContact(ContactVisibility.EVERYONE, hasAcceptedSwap = true, isSelf = false, isBlocked = true))
+        assertFalse(canDisplayPeerContact(ContactVisibility.ACCEPTED_SWAPS, hasAcceptedSwap = false, isSelf = false, isBlocked = false))
+        assertTrue(canDisplayPeerContact(ContactVisibility.ACCEPTED_SWAPS, hasAcceptedSwap = true, isSelf = false, isBlocked = false))
+        assertFalse(canDisplayPeerContact(ContactVisibility.NOBODY, hasAcceptedSwap = true, isSelf = false, isBlocked = false))
+        assertTrue(canDisplayPeerContact(ContactVisibility.EVERYONE, hasAcceptedSwap = false, isSelf = false, isBlocked = false))
+
+        // Email change validation with confirmation
+        assertNotNull(validateEmailChange("old@example.com", "bad-email", "bad-email"))
+        assertNotNull(validateEmailChange("old@example.com", "new@example.com", ""))
+        assertNotNull(validateEmailChange("old@example.com", "new@example.com", "other@example.com"))
+        assertNotNull(validateEmailChange("old@example.com", "OLD@example.com", "old@example.com"))
+        assertNull(validateEmailChange("old@example.com", "new@example.com", "NEW@example.com"))
+
+        // Password change validation with confirmation
+        assertNotNull(validatePasswordChange("short1", "short1"))
+        assertNotNull(validatePasswordChange("NoDigitsHere", "NoDigitsHere"))
+        assertNotNull(validatePasswordChange("StrongPass1", ""))
+        assertNotNull(validatePasswordChange("StrongPass1", "StrongPass2"))
+        assertNull(validatePasswordChange("StrongPass1", "StrongPass1"))
     }
 }

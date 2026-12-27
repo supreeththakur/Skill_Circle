@@ -7080,3 +7080,107 @@ $$;
 
 revoke execute on function public.search_members(text, int, int) from public, anon;
 grant execute on function public.search_members(text, int, int) to authenticated;
+
+-- 13o. Peer contact visibility enforcement via get_mentor_contact() (#69)
+-- Extends get_mentor_contact() to enforce public.profiles.contact_visibility
+-- ('accepted_swaps', 'nobody', 'everyone') and blocking for peer user UUIDs,
+-- while preserving catalog mentor contact privacy rules (#25, #42).
+create or replace function public.get_mentor_contact(p_mentor_id text)
+returns table (
+    mentor_id text,
+    phone text,
+    email text
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_target_id text := btrim(coalesce(p_mentor_id, ''));
+    v_target_uuid uuid;
+begin
+    if v_uid is null or v_target_id = '' then
+        return;
+    end if;
+
+    -- 1. Catalog mentor lookup (preserves existing privacy guarantees #25, #42)
+    return query
+    select
+        mc.mentor_id,
+        mc.phone,
+        mc.email
+    from public.mentor_contacts mc
+    where lower(mc.mentor_id) = lower(v_target_id)
+      and (
+          mc.allow_contact_share = true
+          or exists (
+              select 1
+              from public.swap_requests sr
+              where sr.status = 'ACCEPTED'
+                and (
+                    (
+                        (sr.sender_id = v_uid or sr.user_id = v_uid)
+                        and (
+                            (sr.recipient_id is null and lower(btrim(sr.mentor_id)) = lower(mc.mentor_id))
+                            or (sr.recipient_id is not null and lower(sr.recipient_id::text) = lower(mc.mentor_id))
+                        )
+                    )
+                    or (
+                        sr.recipient_id = v_uid
+                        and lower(coalesce(sr.sender_id, sr.user_id)::text) = lower(mc.mentor_id)
+                    )
+                )
+          )
+      )
+    limit 1;
+
+    if found then
+        return;
+    end if;
+
+    -- 2. Peer user lookup enforcing profiles.contact_visibility and blocks (#69)
+    if v_target_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        return;
+    end if;
+    v_target_uuid := v_target_id::uuid;
+
+    return query
+    select
+        p.id::text as mentor_id,
+        p.phone,
+        p.email
+    from public.profiles p
+    where p.id = v_target_uuid
+      and (
+          p.id = v_uid
+          or (
+              not exists (
+                  select 1
+                  from public.blocks b
+                  where (b.blocker_id = p.id and b.blocked_user_id = v_uid)
+                     or (b.blocker_id = v_uid and b.blocked_user_id = p.id)
+              )
+              and (
+                  p.contact_visibility = 'everyone'
+                  or (
+                      p.contact_visibility = 'accepted_swaps'
+                      and exists (
+                          select 1
+                          from public.swap_requests sr
+                          where sr.status = 'ACCEPTED'
+                            and (
+                                (coalesce(sr.sender_id, sr.user_id) = v_uid and sr.recipient_id = p.id)
+                                or (sr.recipient_id = v_uid and coalesce(sr.sender_id, sr.user_id) = p.id)
+                            )
+                      )
+                  )
+              )
+          )
+      )
+    limit 1;
+end;
+$$;
+
+revoke execute on function public.get_mentor_contact(text) from public, anon;
+grant execute on function public.get_mentor_contact(text) to authenticated;

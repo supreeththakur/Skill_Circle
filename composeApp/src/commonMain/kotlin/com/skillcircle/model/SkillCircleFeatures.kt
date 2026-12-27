@@ -1802,10 +1802,26 @@ fun filterBlockedCommunityComments(
 
 // ==================== CONTACT VISIBILITY (#69, #55) ====================
 
-enum class ContactVisibility(val wireValue: String, val label: String) {
-    ACCEPTED_SWAPS("accepted_swaps", "Only after accepted swap"),
-    NOBODY("nobody", "Nobody (hidden)"),
-    EVERYONE("everyone", "Everyone signed in");
+enum class ContactVisibility(
+    val wireValue: String,
+    val label: String,
+    val description: String
+) {
+    ACCEPTED_SWAPS(
+        "accepted_swaps",
+        "Only after accepted swap",
+        "Share your phone and email only with members who have an accepted swap with you."
+    ),
+    NOBODY(
+        "nobody",
+        "Nobody (hidden)",
+        "Keep your phone and email hidden from all other members, even after a swap."
+    ),
+    EVERYONE(
+        "everyone",
+        "Everyone signed in",
+        "Allow any non-blocked signed-in member to view your phone and email."
+    );
 
     companion object {
         fun fromWire(raw: String?): ContactVisibility =
@@ -1815,6 +1831,59 @@ enum class ContactVisibility(val wireValue: String, val label: String) {
                 else -> ACCEPTED_SWAPS
             }
     }
+}
+
+/**
+ * Mirrors server-side `get_mentor_contact()` visibility rules for peer profiles.
+ */
+fun canDisplayPeerContact(
+    contactVisibility: ContactVisibility,
+    hasAcceptedSwap: Boolean,
+    isSelf: Boolean,
+    isBlocked: Boolean
+): Boolean {
+    if (isSelf) return true
+    if (isBlocked) return false
+    return when (contactVisibility) {
+        ContactVisibility.EVERYONE -> true
+        ContactVisibility.ACCEPTED_SWAPS -> hasAcceptedSwap
+        ContactVisibility.NOBODY -> false
+    }
+}
+
+/**
+ * Validates an email change submission with confirmation matching.
+ */
+fun validateEmailChange(
+    currentEmail: String,
+    newEmail: String,
+    confirmEmail: String
+): String? {
+    val cleanNew = newEmail.trim()
+    val cleanConfirm = confirmEmail.trim()
+    validateEmail(cleanNew)?.let { return it }
+    if (cleanConfirm.isEmpty()) return "Please confirm your new email address."
+    if (!cleanNew.equals(cleanConfirm, ignoreCase = true)) {
+        return "Email addresses do not match."
+    }
+    val cleanCurrent = currentEmail.trim()
+    if (cleanCurrent.isNotEmpty() && cleanNew.equals(cleanCurrent, ignoreCase = true)) {
+        return "Enter a different email address than your current one."
+    }
+    return null
+}
+
+/**
+ * Validates a password change submission with strength and confirmation matching.
+ */
+fun validatePasswordChange(
+    newPassword: String,
+    confirmPassword: String
+): String? {
+    validatePasswordStrength(newPassword)?.let { return it }
+    if (confirmPassword.isEmpty()) return "Please confirm your new password."
+    if (newPassword != confirmPassword) return "Passwords do not match."
+    return null
 }
 
 // ==================== AUTH DEEP LINK PARSING (#44) ====================

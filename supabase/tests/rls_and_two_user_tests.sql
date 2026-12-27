@@ -3495,4 +3495,107 @@ begin
     raise notice 'PASS: Courses/articles admin CMS RLS, draft isolation, course progress normalization, and aggregate count RPC verified';
 end $$;
 
+-- 31. Verify peer contact visibility enforcement via get_mentor_contact() (#69)
+reset role;
+insert into auth.users (id, email)
+values
+    ('f6900000-0000-0000-0000-000000000001', 'alice69@skillcircle.test'),
+    ('f6900000-0000-0000-0000-000000000002', 'bob69@skillcircle.test'),
+    ('f6900000-0000-0000-0000-000000000003', 'charlie69@skillcircle.test')
+on conflict (id) do nothing;
+
+insert into public.profiles (id, username, first_name, last_name, phone, email, contact_visibility)
+values
+    ('f6900000-0000-0000-0000-000000000001', 'alice_69', 'Alice', 'SixtyNine', '+15550006901', 'alice69@skillcircle.test', 'accepted_swaps'),
+    ('f6900000-0000-0000-0000-000000000002', 'bob_69', 'Bob', 'SixtyNine', '+15550006902', 'bob69@skillcircle.test', 'accepted_swaps'),
+    ('f6900000-0000-0000-0000-000000000003', 'charlie_69', 'Charlie', 'SixtyNine', '+15550006903', 'charlie69@skillcircle.test', 'everyone')
+on conflict (id) do update
+set phone = excluded.phone,
+    email = excluded.email,
+    contact_visibility = excluded.contact_visibility;
+
+insert into public.swap_requests (
+    id, user_id, sender_id, recipient_id, mentor_id, sender_name, recipient_name, status
+)
+values
+    ('test_69_pending', 'f6900000-0000-0000-0000-000000000001', 'f6900000-0000-0000-0000-000000000001', 'f6900000-0000-0000-0000-000000000002', 'f6900000-0000-0000-0000-000000000002', 'Alice', 'Bob', 'PENDING')
+on conflict (id) do nothing;
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"f6900000-0000-0000-0000-000000000001","role":"authenticated"}';
+do $$
+declare
+    v_alice text := 'f6900000-0000-0000-0000-000000000001';
+    v_bob text := 'f6900000-0000-0000-0000-000000000002';
+    v_charlie text := 'f6900000-0000-0000-0000-000000000003';
+    v_count int;
+    v_phone text;
+    v_email text;
+begin
+    -- Own contact is always readable
+    select count(*) into v_count from public.get_mentor_contact(v_alice);
+    if v_count <> 1 then
+        raise exception 'FAIL: User could not read own contact via get_mentor_contact';
+    end if;
+
+    -- PENDING swap must NOT unlock Bob's contact (default accepted_swaps)
+    select count(*) into v_count from public.get_mentor_contact(v_bob);
+    if v_count <> 0 then
+        raise exception 'FAIL: PENDING swap unlocked peer contact under accepted_swaps';
+    end if;
+
+    -- Charlie set contact_visibility = 'everyone', so Alice can read without a swap
+    select phone, email into v_phone, v_email from public.get_mentor_contact(v_charlie);
+    if v_phone <> '+15550006903' or v_email <> 'charlie69@skillcircle.test' then
+        raise exception 'FAIL: everyone visibility did not return contact details (phone=%, email=%)', v_phone, v_email;
+    end if;
+
+    -- Bob cannot directly select Alice's profile row
+    perform set_config('request.jwt.claims', '{"sub":"f6900000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    select count(*) into v_count from public.profiles where id = v_alice::uuid;
+    if v_count <> 0 then
+        raise exception 'FAIL: Peer directly selected another user profile row';
+    end if;
+
+    -- Bob accepts Alice's swap -> both sides can read each other's contact
+    update public.swap_requests set status = 'ACCEPTED' where id = 'test_69_pending';
+    select phone, email into v_phone, v_email from public.get_mentor_contact(v_alice);
+    if v_phone <> '+15550006901' or v_email <> 'alice69@skillcircle.test' then
+        raise exception 'FAIL: ACCEPTED swap did not unlock Alice contact for Bob';
+    end if;
+
+    perform set_config('request.jwt.claims', '{"sub":"f6900000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+    select phone, email into v_phone, v_email from public.get_mentor_contact(v_bob);
+    if v_phone <> '+15550006902' or v_email <> 'bob69@skillcircle.test' then
+        raise exception 'FAIL: ACCEPTED swap did not unlock Bob contact for Alice';
+    end if;
+
+    -- Charlie without an accepted swap still cannot read Bob's contact
+    perform set_config('request.jwt.claims', '{"sub":"f6900000-0000-0000-0000-000000000003","role":"authenticated"}', true);
+    select count(*) into v_count from public.get_mentor_contact(v_bob);
+    if v_count <> 0 then
+        raise exception 'FAIL: Unrelated user read Bob contact under accepted_swaps';
+    end if;
+
+    -- Bob switches contact_visibility to 'nobody' -> hidden even with accepted swap
+    perform set_config('request.jwt.claims', '{"sub":"f6900000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+    update public.profiles set contact_visibility = 'nobody' where id = v_bob::uuid;
+    perform set_config('request.jwt.claims', '{"sub":"f6900000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+    select count(*) into v_count from public.get_mentor_contact(v_bob);
+    if v_count <> 0 then
+        raise exception 'FAIL: nobody visibility still exposed contact after accepted swap';
+    end if;
+
+    -- Blocking hides contact even when visibility is 'everyone'
+    perform set_config('request.jwt.claims', '{"sub":"f6900000-0000-0000-0000-000000000003","role":"authenticated"}', true);
+    insert into public.blocks (blocker_id, blocked_user_id) values (v_charlie::uuid, v_alice::uuid);
+    perform set_config('request.jwt.claims', '{"sub":"f6900000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+    select count(*) into v_count from public.get_mentor_contact(v_charlie);
+    if v_count <> 0 then
+        raise exception 'FAIL: Block did not hide contact under everyone visibility';
+    end if;
+
+    raise notice 'PASS: Peer contact visibility (accepted_swaps, nobody, everyone, and blocks) enforced via get_mentor_contact()';
+end $$;
+
 rollback;

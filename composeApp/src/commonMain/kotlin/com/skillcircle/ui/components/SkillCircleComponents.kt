@@ -365,6 +365,7 @@ fun SecondaryButton(
     modifier: Modifier = Modifier,
     height: Dp = 52.dp,
     fontSize: Int = 15,
+    enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null
 ) {
     val shape = CircleShape
@@ -374,12 +375,19 @@ fun SecondaryButton(
     Box(
         modifier = modifier
             .height(height)
-            .then(pressMod)
-            .glassElevation(elevation = 5.dp, shape = shape, ambientAlpha = 0.10f, spotAlpha = 0.12f)
+            .then(if (enabled) pressMod else Modifier)
+            .then(
+                if (enabled) {
+                    Modifier.glassElevation(elevation = 5.dp, shape = shape, ambientAlpha = 0.10f, spotAlpha = 0.12f)
+                } else {
+                    Modifier
+                }
+            )
             .clip(shape)
             .background(fillBrush, shape)
             .border(1.dp, SkillCircleColors.GlassRim, shape)
             .clickable(
+                enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
                 onClick = {
@@ -400,7 +408,7 @@ fun SecondaryButton(
             }
             Text(
                 text = text,
-                color = SkillCircleColors.Ink,
+                color = if (enabled) SkillCircleColors.Ink else SkillCircleColors.Secondary,
                 fontSize = fontSize.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,

@@ -21,6 +21,7 @@ import com.skillcircle.backend.CourseRow
 import com.skillcircle.backend.CreditLedgerRow
 import com.skillcircle.backend.HistoryLogRow
 import com.skillcircle.backend.MemberDirectoryRow
+import com.skillcircle.backend.MentorContactRow
 import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.NotificationRow
 import com.skillcircle.backend.ProfileRow
@@ -187,6 +188,8 @@ import com.skillcircle.model.resolveWorkshopAfterWaitlistToggle
 import com.skillcircle.model.rollbackNotificationReadState
 import com.skillcircle.model.validateCommunityName
 import com.skillcircle.model.validateEmail
+import com.skillcircle.model.validateEmailChange
+import com.skillcircle.model.validatePasswordChange
 import com.skillcircle.model.validateFutureScheduleProposal
 import com.skillcircle.model.resolveCompletenessSetupRoute
 import com.skillcircle.model.resolveOnboardingStepRoute
@@ -498,6 +501,12 @@ class SkillCircleStore {
     var showPasswordResetModal by mutableStateOf(false)
     var showDeleteAccountConfirm by mutableStateOf(false)
     var isDeletingAccount by mutableStateOf(false)
+    var isUpdatingEmail by mutableStateOf(false)
+    var isUpdatingPassword by mutableStateOf(false)
+    var contactRevision by mutableStateOf(0)
+    private val contactCache = mutableMapOf<String, MentorContactRow?>()
+    private val contactLoadingIds = mutableSetOf<String>()
+    private val contactFailedIds = mutableSetOf<String>()
     private val consumedAuthLinkFingerprints = mutableSetOf<String>()
 
     // Blocked users, reviews, posts, taxonomy, course progress (#60, #61, #63, #65, #67)
@@ -1266,6 +1275,12 @@ class SkillCircleStore {
         showPasswordResetModal = false
         showDeleteAccountConfirm = false
         isDeletingAccount = false
+        isUpdatingEmail = false
+        isUpdatingPassword = false
+        contactCache.clear()
+        contactLoadingIds.clear()
+        contactFailedIds.clear()
+        contactRevision += 1
         adminReports.clear()
         isLoadingAdminReports = false
         adminReportsError = null
@@ -2650,6 +2665,7 @@ class SkillCircleStore {
         previousLanguage: String = selectedLanguage,
         previousAvatarUrl: String = remoteAvatarUrl,
         previousSecondaryAvatarUrl: String = remoteSecondaryAvatarUrl,
+        previousContactVisibility: ContactVisibility = contactVisibility,
         usernameToCommit: String? = null,
         seq: Long = ++profileMutationSeq,
         successMessage: String? = null,
@@ -2685,6 +2701,7 @@ class SkillCircleStore {
                             selectedLanguage = previousLanguage
                             remoteAvatarUrl = previousAvatarUrl
                             remoteSecondaryAvatarUrl = previousSecondaryAvatarUrl
+                            contactVisibility = previousContactVisibility
                         }
                         reportBackendError("Profile sync", err)
                         onFailure?.invoke(err)
@@ -7496,52 +7513,158 @@ class SkillCircleStore {
         }
     }
 
-    fun updateContactVisibility(visibility: ContactVisibility) {
-        contactVisibility = visibility
+    fun hasAcceptedSwapWith(mentorId: String): Boolean {
+        val cleaned = mentorId.trim()
+        if (cleaned.isEmpty()) return false
+        return swaps.any { swap ->
+            swap.status == SwapStatus.ACCEPTED &&
+                (swap.mentorId.equals(cleaned, ignoreCase = true) ||
+                    swap.senderId?.equals(cleaned, ignoreCase = true) == true ||
+                    swap.recipientId?.equals(cleaned, ignoreCase = true) == true)
+        }
+    }
+
+    fun contactFor(mentorId: String): MentorContactRow? {
+        val cleaned = mentorId.trim()
+        if (cleaned.isEmpty()) return null
+        if (currentUserId != null && currentUserId == cleaned) {
+            return MentorContactRow(
+                mentorId = cleaned,
+                phone = userProfile.phone,
+                email = userProfile.email
+            )
+        }
+        return contactCache[cleaned]
+    }
+
+    fun hasLoadedContact(mentorId: String): Boolean {
+        val cleaned = mentorId.trim()
+        if (cleaned.isEmpty()) return false
+        if (currentUserId != null && currentUserId == cleaned) return true
+        return cleaned in contactCache
+    }
+
+    fun isContactLoading(mentorId: String): Boolean =
+        mentorId.trim() in contactLoadingIds
+
+    fun hasContactLoadError(mentorId: String): Boolean =
+        mentorId.trim() in contactFailedIds
+
+    fun loadContactFor(mentorId: String, force: Boolean = false) {
+        val cleaned = mentorId.trim()
+        if (cleaned.isEmpty()) return
         val uid = currentUserId ?: return
+        if (!isLoggedIn || isUserBlocked(cleaned) || uid == cleaned) return
+        if (!force && cleaned in contactCache) return
+        if (cleaned in contactLoadingIds) return
+        contactLoadingIds.add(cleaned)
+        contactFailedIds.remove(cleaned)
+        contactRevision += 1
+        backendScope.launch {
+            try {
+                val result = supabase.fetchAcceptedMentorContact(cleaned)
+                if (currentUserId != uid) return@launch
+                result
+                    .onSuccess { row ->
+                        contactCache[cleaned] = row
+                        contactFailedIds.remove(cleaned)
+                    }
+                    .onFailure {
+                        contactCache.remove(cleaned)
+                        contactFailedIds.add(cleaned)
+                    }
+            } finally {
+                contactLoadingIds.remove(cleaned)
+                if (currentUserId == uid) {
+                    contactRevision += 1
+                }
+            }
+        }
+    }
+
+    fun updateContactVisibility(visibility: ContactVisibility) {
+        val previous = contactVisibility
+        if (previous == visibility) return
+        if (currentUserId == null || !isLoggedIn) {
+            showToast("Sign in to update contact visibility.")
+            return
+        }
+        contactVisibility = visibility
         syncProfileToBackend(
             previousProfile = userProfile,
             previousLanguage = selectedLanguage,
-            successMessage = "Contact visibility updated"
+            previousContactVisibility = previous,
+            successMessage = "Contact visibility updated: ${visibility.label}"
         )
     }
 
-    fun changeAccountEmail(newEmail: String, onDone: (Boolean) -> Unit = {}) {
-        validateEmail(newEmail)?.let {
+    fun changeAccountEmail(
+        newEmail: String,
+        confirmEmail: String = newEmail,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        if (isUpdatingEmail) return
+        validateEmailChange(userProfile.email, newEmail, confirmEmail)?.let {
             showToast(it)
             onDone(false)
             return
         }
+        val uid = requireSignedInUser() ?: run {
+            onDone(false)
+            return
+        }
+        val cleanedEmail = newEmail.trim()
+        isUpdatingEmail = true
         backendScope.launch {
-            supabase.updateAccountEmail(newEmail)
-                .onSuccess {
-                    showToast("Confirmation email sent to ${newEmail.trim()}.")
-                    onDone(true)
-                }
-                .onFailure {
-                    reportBackendError("Change email", it)
-                    onDone(false)
-                }
+            try {
+                supabase.updateAccountEmail(cleanedEmail)
+                    .onSuccess {
+                        if (currentUserId == uid) {
+                            showToast("Confirmation email sent to $cleanedEmail. Open the link to confirm.")
+                        }
+                        onDone(true)
+                    }
+                    .onFailure {
+                        reportBackendError("Change email", it)
+                        onDone(false)
+                    }
+            } finally {
+                isUpdatingEmail = false
+            }
         }
     }
 
-    fun changeAccountPassword(newPassword: String, onDone: (Boolean) -> Unit = {}) {
-        validatePasswordStrength(newPassword)?.let {
+    fun changeAccountPassword(
+        newPassword: String,
+        confirmPassword: String = newPassword,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        if (isUpdatingPassword) return
+        validatePasswordChange(newPassword, confirmPassword)?.let {
             showToast(it)
             onDone(false)
             return
         }
+        requireSignedInUser() ?: run {
+            onDone(false)
+            return
+        }
+        isUpdatingPassword = true
         backendScope.launch {
-            supabase.updateAccountPassword(newPassword)
-                .onSuccess {
-                    showPasswordResetModal = false
-                    showToast("Password updated successfully.")
-                    onDone(true)
-                }
-                .onFailure {
-                    reportBackendError("Change password", it)
-                    onDone(false)
-                }
+            try {
+                supabase.updateAccountPassword(newPassword)
+                    .onSuccess {
+                        showPasswordResetModal = false
+                        showToast("Password updated successfully.")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        reportBackendError("Change password", it)
+                        onDone(false)
+                    }
+            } finally {
+                isUpdatingPassword = false
+            }
         }
     }
 

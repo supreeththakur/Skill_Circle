@@ -35,6 +35,7 @@ import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
 import com.skillcircle.model.calculateAvatarSampleSize
 import com.skillcircle.model.calculateAvatarTargetDimensions
 import com.skillcircle.model.isAllowedAvatarSourceMimeType
+import com.skillcircle.model.isAllowedExternalWebUrl
 import com.skillcircle.model.isAuthCallbackDeepLink
 import com.skillcircle.model.validateAvatarSourceSize
 import com.skillcircle.model.validateAvatarUploadBytes
@@ -734,9 +735,11 @@ object AndroidPushTokenBridge {
 }
 
 actual fun openExternalUrl(url: String): Boolean {
+    val cleanUrl = url.trim()
+    if (!isAllowedExternalWebUrl(cleanUrl)) return false
     val context = AndroidContextHolder.contextOrNull() ?: return false
     return runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         context.startActivity(intent)

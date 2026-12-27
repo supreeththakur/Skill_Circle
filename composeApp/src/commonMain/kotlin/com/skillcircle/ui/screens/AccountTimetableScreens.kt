@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.skillcircle.backend.BackendStatus
 import com.skillcircle.data.SeedData
 import com.skillcircle.model.AdminReportItem
 import com.skillcircle.model.AppLinks
@@ -112,7 +113,9 @@ import com.skillcircle.model.parseStartTimeMinutes
 import com.skillcircle.model.resolveCompletenessSetupRoute
 import com.skillcircle.model.resolveScheduledClassDate
 import com.skillcircle.model.resolveSessionReasonSummary
+import com.skillcircle.model.validateEmailChange
 import com.skillcircle.model.validateFutureScheduleProposal
+import com.skillcircle.model.validatePasswordChange
 import com.skillcircle.model.validateTextLength
 import com.skillcircle.model.validateUsernameFull
 import com.skillcircle.model.validateWorkLink
@@ -146,7 +149,9 @@ import com.skillcircle.ui.icons.CheckIcon
 import com.skillcircle.ui.icons.ChevronRightIcon
 import com.skillcircle.ui.icons.ClockHistoryIcon
 import com.skillcircle.ui.icons.HelpCircleIcon
+import com.skillcircle.ui.icons.LockIcon
 import com.skillcircle.ui.icons.LogOutIcon
+import com.skillcircle.ui.icons.MailIcon
 import com.skillcircle.ui.icons.MoreDotsIcon
 import com.skillcircle.ui.icons.PersonNavIcon
 import com.skillcircle.ui.icons.PlusIcon
@@ -1631,7 +1636,7 @@ fun AccountScreen(
                     color = SkillCircleColors.Ink,
                     letterSpacing = (-0.6).sp
                 )
-                GlassIconButton(onClick = { store.showSettingsDialog = true }) {
+                GlassIconButton(onClick = { store.navigate(AppRoute.Settings) }) {
                     SettingsSunIcon(tint = SkillCircleColors.Ink, size = 19.dp)
                 }
             }
@@ -3686,8 +3691,14 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     var newEmail by remember { mutableStateOf("") }
+    var confirmEmail by remember { mutableStateOf("") }
+    var emailError by remember { mutableStateOf<String?>(null) }
+    var showEmailConfirmDialog by remember { mutableStateOf(false) }
+
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var passwordError by remember { mutableStateOf<String?>(null) }
+    var showPasswordConfirmDialog by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
         GlassTopBar(title = "Account settings", onBack = { store.navigateBack() })
@@ -3708,6 +3719,50 @@ fun SettingsScreen(
                 }
             )
 
+            // Notifications & Account Sync (#69)
+            GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Preferences & sync",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkillCircleColors.Ink
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Chat & swap notifications", fontSize = 14.sp, color = SkillCircleColors.Ink)
+                        Switch(
+                            checked = store.notificationsEnabled,
+                            onCheckedChange = { store.updateNotificationsEnabled(it) },
+                            colors = SwitchDefaults.colors(checkedTrackColor = SkillCircleColors.Ink)
+                        )
+                    }
+                    HorizontalDivider(color = SkillCircleColors.Hairline)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { store.refreshAccountSync() },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Account sync", fontSize = 14.sp, color = SkillCircleColors.Ink)
+                        Text(
+                            text = store.backendStatus.label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = when (store.backendStatus) {
+                                BackendStatus.CONNECTED -> SkillCircleColors.Success
+                                BackendStatus.ERROR -> SkillCircleColors.Accent
+                                else -> SkillCircleColors.Secondary
+                            }
+                        )
+                    }
+                }
+            }
+
             // Contact Visibility (#69)
             GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3718,17 +3773,47 @@ fun SettingsScreen(
                         color = SkillCircleColors.Ink
                     )
                     Text(
-                        text = "Choose who can see your phone and email.",
+                        text = "Control who can view your phone number and email address.",
                         fontSize = 13.sp,
                         color = SkillCircleColors.Secondary
                     )
                     ContactVisibility.entries.forEach { option ->
                         val selected = store.contactVisibility == option
-                        GlassChip(
-                            label = option.label,
-                            selected = selected,
-                            onClick = { store.updateContactVisibility(option) }
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (selected) SkillCircleColors.Ink else Color.White.copy(alpha = 0.72f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) SkillCircleColors.Ink else SkillCircleColors.Hairline,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { store.updateContactVisibility(option) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = option.label,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) Color.White else SkillCircleColors.Ink
+                                )
+                                Text(
+                                    text = option.description,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    color = if (selected) Color.White.copy(alpha = 0.8f) else SkillCircleColors.Secondary
+                                )
+                            }
+                            if (selected) {
+                                Spacer(Modifier.width(10.dp))
+                                CheckIcon(tint = Color.White, size = 16.dp)
+                            }
+                        }
                     }
                 }
             }
@@ -3736,18 +3821,60 @@ fun SettingsScreen(
             // Change Email (#69)
             GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Change email", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MailIcon(tint = SkillCircleColors.Ink, size = 18.dp)
+                        Text("Change email", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                    }
+                    if (store.userProfile.email.isNotBlank()) {
+                        Text(
+                            text = "Current: ${store.userProfile.email}",
+                            fontSize = 12.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
                     GlassTextField(
                         value = newEmail,
-                        onValueChange = { if (it.length <= MAX_EMAIL_LENGTH) newEmail = it },
+                        onValueChange = {
+                            if (it.length <= MAX_EMAIL_LENGTH) {
+                                newEmail = it
+                                emailError = null
+                            }
+                        },
                         placeholder = "New email address",
                         height = 48.dp
                     )
+                    GlassTextField(
+                        value = confirmEmail,
+                        onValueChange = {
+                            if (it.length <= MAX_EMAIL_LENGTH) {
+                                confirmEmail = it
+                                emailError = null
+                            }
+                        },
+                        placeholder = "Confirm new email address",
+                        height = 48.dp
+                    )
+                    if (!emailError.isNullOrBlank()) {
+                        Text(
+                            text = emailError.orEmpty(),
+                            fontSize = 12.sp,
+                            color = SkillCircleColors.Accent
+                        )
+                    }
                     SecondaryButton(
-                        text = "Update email",
+                        text = if (store.isUpdatingEmail) "Sending confirmation..." else "Update email",
                         height = 44.dp,
+                        enabled = !store.isUpdatingEmail,
                         onClick = {
-                            store.changeAccountEmail(newEmail) { ok -> if (ok) newEmail = "" }
+                            val err = validateEmailChange(store.userProfile.email, newEmail, confirmEmail)
+                            if (err != null) {
+                                emailError = err
+                            } else {
+                                showEmailConfirmDialog = true
+                            }
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -3757,34 +3884,54 @@ fun SettingsScreen(
             // Change Password (#69)
             GlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(18.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Change password", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LockIcon(tint = SkillCircleColors.Ink, size = 18.dp)
+                        Text("Change password", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+                    }
                     GlassTextField(
                         value = newPassword,
-                        onValueChange = { if (it.length <= MAX_PASSWORD_LENGTH) newPassword = it },
+                        onValueChange = {
+                            if (it.length <= MAX_PASSWORD_LENGTH) {
+                                newPassword = it
+                                passwordError = null
+                            }
+                        },
                         placeholder = "New password (8+ chars, letter & number)",
                         isPassword = true,
                         height = 48.dp
                     )
                     GlassTextField(
                         value = confirmPassword,
-                        onValueChange = { if (it.length <= MAX_PASSWORD_LENGTH) confirmPassword = it },
+                        onValueChange = {
+                            if (it.length <= MAX_PASSWORD_LENGTH) {
+                                confirmPassword = it
+                                passwordError = null
+                            }
+                        },
                         placeholder = "Confirm new password",
                         isPassword = true,
                         height = 48.dp
                     )
+                    if (!passwordError.isNullOrBlank()) {
+                        Text(
+                            text = passwordError.orEmpty(),
+                            fontSize = 12.sp,
+                            color = SkillCircleColors.Accent
+                        )
+                    }
                     SecondaryButton(
-                        text = "Update password",
+                        text = if (store.isUpdatingPassword) "Updating password..." else "Update password",
                         height = 44.dp,
+                        enabled = !store.isUpdatingPassword,
                         onClick = {
-                            if (newPassword != confirmPassword) {
-                                store.showToast("Passwords do not match.")
+                            val err = validatePasswordChange(newPassword, confirmPassword)
+                            if (err != null) {
+                                passwordError = err
                             } else {
-                                store.changeAccountPassword(newPassword) { ok ->
-                                    if (ok) {
-                                        newPassword = ""
-                                        confirmPassword = ""
-                                    }
-                                }
+                                showPasswordConfirmDialog = true
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -3908,5 +4055,96 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showEmailConfirmDialog) {
+        val pendingEmail = newEmail.trim()
+        AlertDialog(
+            onDismissRequest = { if (!store.isUpdatingEmail) showEmailConfirmDialog = false },
+            containerColor = SkillCircleColors.Base,
+            shape = RoundedCornerShape(26.dp),
+            title = {
+                Text("Confirm email change", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+            },
+            text = {
+                Text(
+                    text = "We will send a confirmation link to $pendingEmail. Your sign-in email updates after you open that link.",
+                    fontSize = 14.sp,
+                    color = SkillCircleColors.Secondary
+                )
+            },
+            confirmButton = {
+                PrimaryButton(
+                    text = if (store.isUpdatingEmail) "Sending..." else "Send link",
+                    height = 42.dp,
+                    fontSize = 14,
+                    enabled = !store.isUpdatingEmail,
+                    onClick = {
+                        store.changeAccountEmail(newEmail, confirmEmail) { ok ->
+                            if (ok) {
+                                newEmail = ""
+                                confirmEmail = ""
+                                emailError = null
+                            }
+                            showEmailConfirmDialog = false
+                        }
+                    },
+                    modifier = Modifier.width(132.dp)
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !store.isUpdatingEmail,
+                    onClick = { showEmailConfirmDialog = false }
+                ) {
+                    Text("Cancel", color = SkillCircleColors.Secondary)
+                }
+            }
+        )
+    }
+
+    if (showPasswordConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!store.isUpdatingPassword) showPasswordConfirmDialog = false },
+            containerColor = SkillCircleColors.Base,
+            shape = RoundedCornerShape(26.dp),
+            title = {
+                Text("Confirm password change", fontWeight = FontWeight.Bold, color = SkillCircleColors.Ink)
+            },
+            text = {
+                Text(
+                    text = "Your account password will be updated immediately for future sign-ins.",
+                    fontSize = 14.sp,
+                    color = SkillCircleColors.Secondary
+                )
+            },
+            confirmButton = {
+                PrimaryButton(
+                    text = if (store.isUpdatingPassword) "Updating..." else "Update",
+                    height = 42.dp,
+                    fontSize = 14,
+                    enabled = !store.isUpdatingPassword,
+                    onClick = {
+                        store.changeAccountPassword(newPassword, confirmPassword) { ok ->
+                            if (ok) {
+                                newPassword = ""
+                                confirmPassword = ""
+                                passwordError = null
+                            }
+                            showPasswordConfirmDialog = false
+                        }
+                    },
+                    modifier = Modifier.width(124.dp)
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !store.isUpdatingPassword,
+                    onClick = { showPasswordConfirmDialog = false }
+                ) {
+                    Text("Cancel", color = SkillCircleColors.Secondary)
+                }
+            }
+        )
     }
 }

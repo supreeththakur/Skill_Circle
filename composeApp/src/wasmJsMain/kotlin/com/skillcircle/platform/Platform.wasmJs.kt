@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.skillcircle.model.CalendarDate
 import com.skillcircle.model.MAX_AVATAR_UPLOAD_BYTES
+import com.skillcircle.model.isAllowedExternalWebUrl
 import com.skillcircle.model.parseIsoLocalDate
 import com.skillcircle.model.validateAvatarUploadBytes
 import kotlinx.browser.window
@@ -286,8 +287,11 @@ private fun jsTimezoneName(): String = js(
     })()"""
 )
 
-actual fun openExternalUrl(url: String): Boolean =
-    runCatching { jsOpenUrl(url); true }.getOrDefault(false)
+actual fun openExternalUrl(url: String): Boolean {
+    val cleanUrl = url.trim()
+    if (!isAllowedExternalWebUrl(cleanUrl)) return false
+    return runCatching { jsOpenUrl(cleanUrl); true }.getOrDefault(false)
+}
 
 actual fun saveSecureToken(key: String, value: String) {
     AppStorage.putString(key, value)
