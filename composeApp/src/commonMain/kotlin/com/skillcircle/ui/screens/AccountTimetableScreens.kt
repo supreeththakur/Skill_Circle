@@ -15,6 +15,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -87,6 +89,7 @@ import com.skillcircle.model.datesWithTimetableClassesInWeek
 import com.skillcircle.model.daysInGregorianMonth
 import com.skillcircle.model.filterClassesForTimetableDate
 import com.skillcircle.model.formatCompletionTimeoutLabel
+import com.skillcircle.model.formatReviewCountLabel
 import com.skillcircle.model.formatStartTimeDisplay
 import com.skillcircle.model.formatTimeRange12
 import com.skillcircle.model.formatWeekHeader
@@ -138,6 +141,7 @@ import com.skillcircle.ui.icons.SettingsSunIcon
 import com.skillcircle.ui.icons.ShieldCheckIcon
 import com.skillcircle.ui.icons.SingleStarIcon
 import com.skillcircle.ui.icons.SkillCircleLogoMark
+import com.skillcircle.ui.icons.StarRatingRow
 import com.skillcircle.ui.icons.SwapArrowsIcon
 import com.skillcircle.ui.icons.TrendingUpIcon
 import com.skillcircle.ui.icons.UsersGroupIcon
@@ -1570,11 +1574,24 @@ private fun NotificationGlassCard(
 
 // ==================== 16_ACCOUNT ====================
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountScreen(
     store: SkillCircleStore,
     modifier: Modifier = Modifier
 ) {
+    val uid = store.currentUserId
+    LaunchedEffect(uid) {
+        if (uid != null) {
+            store.loadReviewsFor(uid)
+        }
+    }
+    val myReviews = remember(uid, store.reviewsRevision) {
+        if (uid != null) store.reviewsFor(uid) else emptyList()
+    }
+    val myDisplayedRating = remember(uid, store.reviewsRevision, store.profileRating) {
+        if (uid != null) store.realRatingFor(uid, store.profileRating) else 0f
+    }
     val skillsSummary = store.parsedTeachSkills()
         .joinToString(" · ") { it.name }
         .ifBlank { store.userProfile.skillOwned.ifBlank { "Add your skills" } }
@@ -1738,11 +1755,100 @@ fun AccountScreen(
                     modifier = Modifier.weight(1f)
                 )
                 AccountStatGlassCard(
-                    value = if (store.profileRating > 0f) "${store.profileRating}" else "—",
-                    label = "Rating",
+                    value = if (myDisplayedRating > 0f) "$myDisplayedRating" else "—",
+                    label = if (myReviews.isNotEmpty()) "Rating (${myReviews.size})" else "Rating",
                     onClick = { store.navigate(AppRoute.History) },
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        // Recent real reviews card (#60)
+        item(key = "account_reviews_card") {
+            GlassCard(
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(18.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Reviews",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkillCircleColors.Ink
+                        )
+                        Text(
+                            text = formatReviewCountLabel(myReviews.size),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SkillCircleColors.Secondary
+                        )
+                    }
+                    if (myReviews.isEmpty()) {
+                        Text(
+                            text = "No reviews yet. Reviews from your completed sessions will appear here.",
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            color = SkillCircleColors.Secondary
+                        )
+                    } else {
+                        if (myDisplayedRating > 0f) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                StarRatingRow(rating = myDisplayedRating, starSize = 14.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "$myDisplayedRating average",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SkillCircleColors.Ink
+                                )
+                            }
+                        }
+                        myReviews.take(3).forEach { rev ->
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    GlassAvatar(
+                                        initials = initialsFromName(rev.reviewerName),
+                                        size = 32.dp,
+                                        toneSeed = rev.reviewerId
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = rev.reviewerName,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SkillCircleColors.Ink
+                                        )
+                                        StarRatingRow(rating = rev.stars.toFloat(), starSize = 12.dp)
+                                    }
+                                }
+                                if (rev.tags.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        rev.tags.forEach { tag ->
+                                            GlassTag(text = tag, dark = false)
+                                        }
+                                    }
+                                }
+                                if (rev.reviewText.isNotBlank()) {
+                                    Text(
+                                        text = rev.reviewText,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                        color = SkillCircleColors.Secondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

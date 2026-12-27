@@ -4,6 +4,7 @@ import com.skillcircle.backend.AppStorageSessionManager
 import com.skillcircle.backend.MemberDirectoryRow
 import com.skillcircle.backend.MentorRow
 import com.skillcircle.backend.ProfileRow
+import com.skillcircle.backend.ReviewRow
 import com.skillcircle.backend.SupabaseBackend
 import com.skillcircle.model.AppLinks
 import com.skillcircle.model.AvailabilitySlot
@@ -83,6 +84,7 @@ import com.skillcircle.model.DEFAULT_SKILL_LEVELS
 import com.skillcircle.model.Mentor
 import com.skillcircle.model.computeAverageRating
 import com.skillcircle.model.computeReciprocalMatch
+import com.skillcircle.model.formatReviewCountLabel
 import com.skillcircle.model.parseDeclaredTeachSkillLevels
 import com.skillcircle.model.parseTeachSkillEntries
 import com.skillcircle.model.parseWantSkillList
@@ -475,6 +477,16 @@ class SkillCircleFeaturesTest {
         )
         assertEquals(4.5f, computeAverageRating(reviews))
         assertEquals(0f, computeAverageRating(emptyList()))
+        // Matches Postgres round(avg(stars)::numeric, 1) (5 + 5 + 4) / 3 = 4.666... -> 4.7
+        val roundedReviews = listOf(
+            UserReview("r1", "s1", "u1", "u2", "Alice", stars = 5),
+            UserReview("r2", "s2", "u3", "u2", "Bob", stars = 5),
+            UserReview("r3", "s3", "u4", "u2", "Cara", stars = 4)
+        )
+        assertEquals(4.7f, computeAverageRating(roundedReviews))
+        assertEquals("No reviews yet", formatReviewCountLabel(0))
+        assertEquals("1 review", formatReviewCountLabel(1))
+        assertEquals("3 reviews", formatReviewCountLabel(3))
 
         // Once reviews are loaded for a user, empty reviews must return 0f (never a stale fallback)
         assertEquals(4.5f, resolveDisplayedRating(loadedReviews = reviews, fallbackRating = 4.9f))
@@ -759,13 +771,17 @@ class SkillCircleFeaturesTest {
               "achievements": "Guitar",
               "language": "Hindi",
               "preferred_swap_mode": "Online",
-              "free_days": [0, 2, 4]
+              "free_days": [0, 2, 4],
+              "rating": 4.7,
+              "reviews_count": 3
             }
             """.trimIndent()
         )
         assertEquals("Hindi", fullRow.language)
         assertEquals("Online", fullRow.preferredSwapMode)
         assertEquals(listOf(0, 2, 4), fullRow.freeDays)
+        assertEquals(4.7f, fullRow.rating)
+        assertEquals(3, fullRow.reviewsCount)
 
         val legacyRow = json.decodeFromString<MemberDirectoryRow>(
             """{"id":"u_legacy","username":"legacy_user","skill_owned":"Guitar","achievements":"Python"}"""
@@ -773,6 +789,29 @@ class SkillCircleFeaturesTest {
         assertEquals("", legacyRow.language)
         assertEquals("", legacyRow.preferredSwapMode)
         assertTrue(legacyRow.freeDays.isEmpty())
+        assertEquals(0f, legacyRow.rating)
+        assertEquals(0, legacyRow.reviewsCount)
+
+        val longReview = "a".repeat(600)
+        val reviewRow = json.decodeFromString<ReviewRow>(
+            """
+            {
+              "id": "rev_1",
+              "session_id": "cls_1",
+              "reviewer_id": "u1",
+              "reviewee_id": "u2",
+              "reviewer_name": "Alice",
+              "stars": 5,
+              "tags": ["Patient", "Clear"],
+              "review_text": "$longReview",
+              "created_at": "2026-12-27T10:00:00Z"
+            }
+            """.trimIndent()
+        )
+        assertEquals("cls_1", reviewRow.sessionId)
+        assertEquals(5, reviewRow.stars)
+        assertEquals(listOf("Patient", "Clear"), reviewRow.tags)
+        assertEquals(600, reviewRow.reviewText.length)
     }
 
     @Test

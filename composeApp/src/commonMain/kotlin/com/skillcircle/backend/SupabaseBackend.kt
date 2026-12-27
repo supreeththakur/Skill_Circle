@@ -1795,7 +1795,7 @@ class SupabaseBackend {
 
     suspend fun submitReview(row: ReviewRow): Result<Unit> = runCatching {
         val c = ensureClient()
-        c.postgrest["reviews"].upsert(row)
+        c.postgrest["reviews"].insert(row)
     }
 
     // ==================== REPORTS & BLOCKS (#61) ====================

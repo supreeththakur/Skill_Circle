@@ -130,7 +130,9 @@ data class MemberDirectoryRow(
     @SerialName("likes_count") val likesCount: Int = 0,
     val language: String = "",
     @SerialName("preferred_swap_mode") val preferredSwapMode: String = "",
-    @SerialName("free_days") val freeDays: List<Int> = emptyList()
+    @SerialName("free_days") val freeDays: List<Int> = emptyList(),
+    val rating: Float = 0f,
+    @SerialName("reviews_count") val reviewsCount: Int = 0
 )
 
 val PUBLIC_MENTOR_COLUMNS: List<String> = listOf(

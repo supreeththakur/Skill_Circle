@@ -2944,7 +2944,9 @@ class SkillCircleStore {
                         likesCount = likesCount,
                         language = selectedLanguage,
                         preferredSwapMode = preferredSwapMode,
-                        freeDays = freeDays.toList()
+                        freeDays = freeDays.toList(),
+                        rating = realRatingFor(uid, profileRating),
+                        reviewsCount = reviewsFor(uid).size
                     )
                 )
             )
@@ -2974,11 +2976,11 @@ class SkillCircleStore {
             id = m.id,
             name = fullName,
             role = m.occupation.ifBlank { skills.firstOrNull() ?: "SkillCircle Member" },
-            rating = 0f,
+            rating = m.rating.coerceIn(0f, 5f),
             experienceYears = m.experienceYears.coerceAtLeast(0),
             likesLabel = m.likesCount.toString(),
             swapsLabel = "${m.swapsCount}",
-            reviewsCount = 0,
+            reviewsCount = m.reviewsCount.coerceAtLeast(0),
             avatar = drawableForKey(avatarKey),
             phone = "",
             email = "",
@@ -5139,6 +5141,7 @@ class SkillCircleStore {
                                 )
                             }
                             refreshNotifications(uid)
+                            scheduledClass.partnerId?.let { loadReviewsFor(it) }
                             showToast(
                                 if (result.duplicate) {
                                     "Waiting for your partner to confirm (auto-confirms after 48h)."
@@ -5156,12 +5159,17 @@ class SkillCircleStore {
                             completedClassIds.add(scheduledClass.id)
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
                             refreshProfileStats(uid)
+                            loadReviewsFor(uid)
+                            scheduledClass.partnerId?.let { loadReviewsFor(it) }
                             refreshNotifications(uid)
                             showToast("Thanks for rating! +${result.amountAdded} credit added.")
                         }
                         else -> {
                             if (serverStatus == ScheduledClassStatus.COMPLETED.wireValue) {
                                 completedClassIds.add(scheduledClass.id)
+                                refreshProfileStats(uid)
+                                loadReviewsFor(uid)
+                                scheduledClass.partnerId?.let { loadReviewsFor(it) }
                             }
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
                             showToast("Thanks for rating!")

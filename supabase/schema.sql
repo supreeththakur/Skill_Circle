@@ -215,6 +215,7 @@ create trigger trg_profiles_trusted_fields
 
 -- Public member search by username/name without exposing private email/phone columns.
 -- Escapes SQL LIKE wildcards (\\, %, _) and supports limit/offset pagination (#39).
+-- Extended in section 13e (after public.reviews is created) to include real rating & reviews_count.
 create or replace function public.escape_like_pattern(raw_text text)
 returns text
 language sql
@@ -2501,6 +2502,7 @@ declare
     v_timeout_at timestamptz;
     v_other uuid;
     v_tag_summary text;
+    v_reviewer_name text;
     v_caller_rows int := 0;
     v_caller_credited boolean := false;
 begin
@@ -2550,11 +2552,38 @@ begin
         v_other,
         p_stars,
         coalesce(p_tags, '{}'),
-        left(btrim(coalesce(p_review, '')), 500),
+        left(btrim(coalesce(p_review, '')), 600),
         v_key
     )
     on conflict (class_id, user_id) do nothing
     returning class_id into v_inserted_class;
+
+    -- Persist review row for peer sessions so the reviewee sees real rating, tags, and review text (#60)
+    if v_inserted_class is not null and v_other is not null and v_other <> v_uid then
+        select coalesce(
+            nullif(btrim(p.first_name || ' ' || p.last_name), ''),
+            nullif(btrim(p.username), ''),
+            'SkillCircle Member'
+        )
+          into v_reviewer_name
+        from public.profiles p
+        where p.id = v_uid;
+
+        insert into public.reviews (
+            id, session_id, reviewer_id, reviewee_id, reviewer_name, stars, tags, review_text
+        )
+        values (
+            'rev_' || v_class.id || '_' || left(v_uid::text, 8),
+            v_class.id,
+            v_uid,
+            v_other,
+            coalesce(v_reviewer_name, 'SkillCircle Member'),
+            p_stars,
+            to_jsonb(coalesce(p_tags, '{}'::text[])),
+            left(btrim(coalesce(p_review, '')), 600)
+        )
+        on conflict (session_id, reviewer_id) do nothing;
+    end if;
 
     if v_inserted_class is null then
         if v_class.partner_id is not null and v_class.status in ('scheduled', 'rescheduled') then
@@ -2998,10 +3027,10 @@ begin
       and b.item_id = p_user_id::text
       and b.user_id <> p_user_id;
 
-    select coalesce(round(avg(cc.stars)::numeric, 2)::double precision, 0)
+    select coalesce(round(avg(r.stars)::numeric, 1)::double precision, 0)
       into v_avg_rating
-    from public.class_completions cc
-    where cc.partner_user_id = p_user_id;
+    from public.reviews r
+    where r.reviewee_id = p_user_id;
 
     update public.profiles
     set
@@ -3192,10 +3221,8 @@ $$;
 
 revoke execute on function public.sync_profile_rating_from_class_completions() from public, anon, authenticated;
 
+-- Superseded by trg_reviews_sync_rating on public.reviews (#60)
 drop trigger if exists trg_class_completions_sync_profile_rating on public.class_completions;
-create trigger trg_class_completions_sync_profile_rating
-    after insert or update of stars, partner_user_id or delete on public.class_completions
-    for each row execute procedure public.sync_profile_rating_from_class_completions();
 
 -- 10. STORAGE BUCKET FOR PROFILE AVATARS
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
@@ -4256,8 +4283,9 @@ begin
     where id = p_class_id
     returning * into v_cls;
 
-    -- Clear any stale pre-reschedule completion confirmation so the new session requires fresh confirmation
+    -- Clear any stale pre-reschedule completion confirmation and review so the new session requires fresh feedback
     delete from public.class_completions where class_id = v_cls.id;
+    delete from public.reviews where session_id = v_cls.id;
 
     v_body := p_day_of_month::text || ' ' || p_month_name || ' · ' || v_timing;
     if v_reason <> '' then
@@ -4353,8 +4381,9 @@ begin
         );
     end if;
 
-    -- Ensure no pending confirmation can later release credit for a no-show session
+    -- Ensure no pending confirmation or review can linger for a no-show session
     delete from public.class_completions where class_id = v_cls.id;
+    delete from public.reviews where session_id = v_cls.id;
 
     v_body := v_cls.day_of_month::text || ' ' || v_cls.month_name || ' · ' || v_cls.timing_label;
     if v_reason <> '' then
@@ -4446,6 +4475,10 @@ create table if not exists public.reviews (
 create index if not exists idx_reviews_reviewee_id on public.reviews (reviewee_id, created_at desc);
 
 alter table public.reviews enable row level security;
+revoke all on table public.reviews from public, anon;
+revoke update, delete, truncate on table public.reviews from authenticated;
+grant select, insert on table public.reviews to authenticated;
+
 drop policy if exists "Reviews readable by authenticated users" on public.reviews;
 create policy "Reviews readable by authenticated users"
     on public.reviews for select
@@ -4461,6 +4494,7 @@ create policy "Session participants can insert own review"
         and exists (
             select 1 from public.scheduled_classes sc
             where sc.id = session_id
+              and sc.status not in ('cancelled', 'no_show')
               and ((sc.user_id = reviewer_id and sc.partner_id = reviewee_id)
                 or (sc.partner_id = reviewer_id and sc.user_id = reviewee_id))
         )
@@ -4473,7 +4507,7 @@ security definer
 set search_path = ''
 as $$
 declare
-    v_target uuid := coalesce(new.reviewee_id, old.reviewee_id);
+    v_target uuid := case when tg_op = 'DELETE' then old.reviewee_id else new.reviewee_id end;
     v_avg double precision;
 begin
     select coalesce(round(avg(stars)::numeric, 1)::double precision, 0)
@@ -4485,14 +4519,110 @@ begin
     set rating = least(5, greatest(0, v_avg)),
         updated_at = now()
     where id = v_target;
-    return coalesce(new, old);
+    return case when tg_op = 'DELETE' then old else new end;
 end;
 $$;
+
+revoke execute on function public.sync_profile_rating_from_reviews() from public, anon, authenticated;
 
 drop trigger if exists trg_reviews_sync_rating on public.reviews;
 create trigger trg_reviews_sync_rating
     after insert or update or delete on public.reviews
     for each row execute procedure public.sync_profile_rating_from_reviews();
+
+-- Extend search_members to expose real average rating and review count from public.reviews (#60)
+drop function if exists public.search_members(text, int, int);
+create or replace function public.search_members(
+    search_query text default '',
+    page_limit int default 25,
+    page_offset int default 0
+)
+returns table (
+    id uuid,
+    username text,
+    first_name text,
+    last_name text,
+    occupation text,
+    skill_owned text,
+    experience_years int,
+    location text,
+    work_link text,
+    description text,
+    achievements text,
+    avatar_url text,
+    swaps_count int,
+    likes_count int,
+    language text,
+    preferred_swap_mode text,
+    free_days int[],
+    rating double precision,
+    reviews_count int
+)
+language sql
+security definer
+set search_path = ''
+as $$
+    select
+        p.id,
+        p.username,
+        p.first_name,
+        p.last_name,
+        p.occupation,
+        p.skill_owned,
+        p.experience_years,
+        p.location,
+        p.work_link,
+        p.description,
+        p.achievements,
+        p.avatar_url,
+        p.swaps_count,
+        p.likes_count,
+        p.language,
+        p.preferred_swap_mode,
+        p.free_days,
+        coalesce(rv.avg_rating, 0)::double precision as rating,
+        coalesce(rv.review_count, 0)::int as reviews_count
+    from public.profiles p
+    left join lateral (
+        select
+            round(avg(r.stars)::numeric, 1)::double precision as avg_rating,
+            count(*)::int as review_count
+        from public.reviews r
+        where r.reviewee_id = p.id
+    ) rv on true
+    where (
+        btrim(coalesce(search_query, '')) = ''
+        or (
+            ltrim(btrim(search_query), '@') <> ''
+            and lower(p.username) like '%' || public.escape_like_pattern(lower(ltrim(btrim(search_query), '@'))) || '%' escape '\'
+        )
+        or lower(trim(p.first_name || ' ' || p.last_name)) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+        or lower(p.occupation) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+        or lower(p.skill_owned) like '%' || public.escape_like_pattern(lower(btrim(search_query))) || '%' escape '\'
+    )
+    and (btrim(p.username) <> '' or btrim(p.first_name) <> '')
+    and (
+        p.id is distinct from (select auth.uid())
+        or (
+            btrim(p.username) <> ''
+            and lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@'))
+        )
+    )
+    order by
+        case
+            when ltrim(btrim(coalesce(search_query, '')), '@') <> ''
+                 and lower(p.username) = lower(ltrim(btrim(coalesce(search_query, '')), '@'))
+            then 0
+            else 1
+        end,
+        p.updated_at desc,
+        p.id asc
+    limit least(greatest(coalesce(page_limit, 25), 1), 50)
+    offset greatest(coalesce(page_offset, 0), 0);
+$$;
+
+revoke execute on function public.search_members(text, int, int) from public, anon;
+grant execute on function public.search_members(text, int, int) to authenticated;
 
 -- 13f. Reports & Blocks Moderation Queue (#61)
 create table if not exists public.reports (

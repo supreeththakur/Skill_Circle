@@ -66,6 +66,7 @@ import com.skillcircle.model.findBookedSwapConflict
 import com.skillcircle.model.formatAvailabilitySummary
 import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatLocalSlotLabel
+import com.skillcircle.model.formatReviewCountLabel
 import com.skillcircle.model.generateProposedSwapSlots
 import com.skillcircle.model.isExactUsernameQuery
 import com.skillcircle.model.resolveScheduledClassDate
@@ -1230,18 +1231,23 @@ private fun ExplorePersonGlassCard(
                             size = 14.dp
                         )
                         Spacer(Modifier.width(5.dp))
+                        val ratingLabel = if (mentor.reviewsCount > 0) {
+                            "${mentor.rating} (${mentor.reviewsCount})"
+                        } else {
+                            "${mentor.rating}"
+                        }
                         Text(
-                            text = "${mentor.rating}",
+                            text = ratingLabel,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = SkillCircleColors.Ink
                         )
                     } else {
                         Text(
-                            text = "New",
+                            text = "No reviews yet",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = SkillCircleColors.Ink
+                            color = SkillCircleColors.Secondary
                         )
                     }
                     Text(
@@ -1525,7 +1531,7 @@ fun MentorProfileScreen(
                             color = SkillCircleColors.Ink
                         )
                         Text(
-                            text = if (profileReviews.isNotEmpty()) "${profileReviews.size} total" else "0 reviews",
+                            text = formatReviewCountLabel(profileReviews.size),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = SkillCircleColors.Secondary
@@ -1540,7 +1546,7 @@ fun MentorProfileScreen(
                         )
                     } else {
                         profileReviews.take(5).forEach { rev ->
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     GlassAvatar(
                                         initials = initialsFromName(rev.reviewerName),
@@ -1556,6 +1562,16 @@ fun MentorProfileScreen(
                                             color = SkillCircleColors.Ink
                                         )
                                         StarRatingRow(rating = rev.stars.toFloat(), starSize = 13.dp)
+                                    }
+                                }
+                                if (rev.tags.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        rev.tags.forEach { tag ->
+                                            GlassTag(text = tag, dark = false)
+                                        }
                                     }
                                 }
                                 if (rev.reviewText.isNotBlank()) {

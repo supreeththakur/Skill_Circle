@@ -1,5 +1,7 @@
 package com.skillcircle.model
 
+import kotlin.math.roundToInt
+
 // Shared constants, URLs, validation, reciprocal matching, search escaping,
 // availability, swap expiry/counter-proposal, session lifecycle, reviews,
 // moderation, skill taxonomy, onboarding completeness, notifications, and
@@ -1141,7 +1143,13 @@ fun computeAverageRating(reviews: List<UserReview>): Float {
     if (reviews.isEmpty()) return 0f
     val sum = reviews.sumOf { it.stars.coerceIn(1, 5) }
     val raw = sum.toFloat() / reviews.size.toFloat()
-    return ((raw * 10f).toInt() / 10f)
+    return ((raw * 10f).roundToInt() / 10f)
+}
+
+fun formatReviewCountLabel(count: Int): String = when {
+    count <= 0 -> "No reviews yet"
+    count == 1 -> "1 review"
+    else -> "$count reviews"
 }
 
 /**

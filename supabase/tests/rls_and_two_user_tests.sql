@@ -2294,3 +2294,182 @@ begin
 end $$;
 
 rollback;
+
+-- 19. Real reviews table, RLS, class-completion persistence, and directory rating aggregation (#60)
+begin;
+
+insert into auth.users (id, email) values
+    ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'rev_alice@example.com'),
+    ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'rev_bob@example.com'),
+    ('cccccccc-cccc-cccc-cccc-cccccccccccc', 'rev_charlie@example.com')
+on conflict (id) do nothing;
+
+insert into public.profiles (id, username, first_name, last_name, occupation, skill_owned) values
+    ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'rev_alice', 'Alice', 'Tester', 'Guitarist', 'Guitar (Intermediate)'),
+    ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'rev_bob', 'Bob', 'Tester', 'Coder', 'Python (Intermediate)'),
+    ('cccccccc-cccc-cccc-cccc-cccccccccccc', 'rev_charlie', 'Charlie', 'Tester', 'Designer', 'Figma (Beginner)')
+on conflict (id) do update
+    set username = excluded.username,
+        first_name = excluded.first_name,
+        last_name = excluded.last_name,
+        rating = 0;
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_alice uuid := 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    v_bob uuid := 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    v_charlie uuid := 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    v_long_review text := repeat('r', 600);
+    v_rating double precision;
+    v_rev_count int;
+    v_row public.reviews%rowtype;
+begin
+    -- Unrated user shows 0 rating and 0 reviews_count in search_members
+    select sm.rating, sm.reviews_count
+      into v_rating, v_rev_count
+    from public.search_members('rev_bob', 10, 0) sm
+    where sm.id = v_bob;
+
+    if v_rating is distinct from 0 or v_rev_count is distinct from 0 then
+        raise exception 'FAIL: Expected unrated Bob to have 0 rating / 0 reviews, got % / %', v_rating, v_rev_count;
+    end if;
+
+    -- Create peer classes (active, cancelled, reschedule-check, no-show-check)
+    insert into public.scheduled_classes (
+        id, user_id, partner_id, month_name, day_of_month, year, timing_label, partner_name, topic, status
+    ) values
+        ('test_rev_cls_1', v_alice, v_bob, to_char(current_date + 20, 'FMMonth'), extract(day from current_date + 20)::int, extract(year from current_date + 20)::int, '5:00 - 6:00 pm', 'Bob Tester', 'Python Basics', 'scheduled'),
+        ('test_rev_cls_cancel', v_alice, v_bob, to_char(current_date + 21, 'FMMonth'), extract(day from current_date + 21)::int, extract(year from current_date + 21)::int, '5:00 - 6:00 pm', 'Bob Tester', 'Cancelled Topic', 'scheduled'),
+        ('test_rev_cls_resched', v_alice, v_bob, to_char(current_date + 22, 'FMMonth'), extract(day from current_date + 22)::int, extract(year from current_date + 22)::int, '5:00 - 6:00 pm', 'Bob Tester', 'Reschedule Review Topic', 'scheduled'),
+        ('test_rev_cls_noshow', v_alice, v_bob, to_char(current_date + 23, 'FMMonth'), extract(day from current_date + 23)::int, extract(year from current_date + 23)::int, '5:00 - 6:00 pm', 'Bob Tester', 'NoShow Review Topic', 'scheduled');
+
+    perform public.cancel_scheduled_class('test_rev_cls_cancel', 'Cancelled for review test');
+
+    -- Self-review must be blocked
+    begin
+        insert into public.reviews (id, session_id, reviewer_id, reviewee_id, reviewer_name, stars, review_text)
+        values ('test_rev_self', 'test_rev_cls_1', v_alice, v_alice, 'Alice Tester', 5, 'Self');
+        raise exception 'FAIL: Self-review was allowed';
+    exception when others then null;
+    end;
+
+    -- Review for cancelled class must be blocked
+    begin
+        insert into public.reviews (id, session_id, reviewer_id, reviewee_id, reviewer_name, stars, review_text)
+        values ('test_rev_cancel', 'test_rev_cls_cancel', v_alice, v_bob, 'Alice Tester', 5, 'Cancelled');
+        raise exception 'FAIL: Cancelled class review was allowed';
+    exception when others then null;
+    end;
+
+    -- Non-participant Charlie cannot insert a review for Alice/Bob session
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    begin
+        insert into public.reviews (id, session_id, reviewer_id, reviewee_id, reviewer_name, stars, review_text)
+        values ('test_rev_charlie', 'test_rev_cls_1', v_charlie, v_bob, 'Charlie Tester', 5, 'Spoof');
+        raise exception 'FAIL: Non-participant review insert was allowed';
+    exception when others then null;
+    end;
+
+    -- Alice confirms & rates test_rev_cls_1 with 4 stars, tags, and a 600-char review
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    perform public.confirm_class_completion('test_rev_cls_1', 4, array['Patient', 'Clear'], v_long_review);
+
+    -- Bob can see Alice's saved review and full 600-char text
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select * into v_row from public.reviews where session_id = 'test_rev_cls_1' and reviewer_id = v_alice;
+    if not found then
+        raise exception 'FAIL: Review was not saved into public.reviews on confirm_class_completion';
+    end if;
+    if v_row.reviewee_id <> v_bob
+       or v_row.stars <> 4
+       or v_row.reviewer_name <> 'Alice Tester'
+       or char_length(v_row.review_text) <> 600
+       or not (v_row.tags @> '["Patient", "Clear"]'::jsonb) then
+        raise exception 'FAIL: Unexpected saved review row: %', row_to_json(v_row);
+    end if;
+
+    -- Bob's profile rating and search_members aggregate reflect Alice's real review
+    select rating into v_rating from public.profiles where id = v_bob;
+    if v_rating is distinct from 4 then
+        raise exception 'FAIL: Expected Bob profiles.rating = 4, got %', v_rating;
+    end if;
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    select sm.rating, sm.reviews_count into v_rating, v_rev_count
+    from public.search_members('rev_bob', 10, 0) sm
+    where sm.id = v_bob;
+    if v_rating is distinct from 4 or v_rev_count is distinct from 1 then
+        raise exception 'FAIL: Expected search_members Bob rating=4 count=1, got % / %', v_rating, v_rev_count;
+    end if;
+
+    -- Duplicate review by Alice for the same session must be blocked
+    begin
+        insert into public.reviews (id, session_id, reviewer_id, reviewee_id, reviewer_name, stars, review_text)
+        values ('test_rev_dup', 'test_rev_cls_1', v_alice, v_bob, 'Alice Tester', 1, 'Second review');
+        raise exception 'FAIL: Duplicate review for same session/reviewer was allowed';
+    exception when unique_violation or insufficient_privilege then null;
+    end;
+
+    -- Authenticated users cannot UPDATE or DELETE reviews
+    begin
+        update public.reviews set stars = 1 where session_id = 'test_rev_cls_1' and reviewer_id = v_alice;
+        raise exception 'FAIL: Review UPDATE was allowed';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        delete from public.reviews where session_id = 'test_rev_cls_1' and reviewer_id = v_alice;
+        raise exception 'FAIL: Review DELETE was allowed';
+    exception when insufficient_privilege then null;
+    end;
+
+    -- Bob confirms & rates test_rev_cls_1 with 5 stars -> Alice sees Bob's review & rating=5
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    perform public.confirm_class_completion('test_rev_cls_1', 5, array['Helpful'], 'Great guitar session!');
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    select * into v_row from public.reviews where session_id = 'test_rev_cls_1' and reviewer_id = v_bob;
+    if not found or v_row.reviewee_id <> v_alice or v_row.stars <> 5 or v_row.review_text <> 'Great guitar session!' then
+        raise exception 'FAIL: Alice could not see Bob review after mutual completion';
+    end if;
+    select rating into v_rating from public.profiles where id = v_alice;
+    if v_rating is distinct from 5 then
+        raise exception 'FAIL: Expected Alice profiles.rating = 5, got %', v_rating;
+    end if;
+
+    -- Early review on rescheduled class is cleared when rescheduled
+    perform public.confirm_class_completion('test_rev_cls_resched', 2, array[]::text[], 'Early');
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    perform public.request_reschedule_class(
+        'test_rev_cls_resched',
+        to_char(current_date + 25, 'FMMonth'),
+        extract(day from current_date + 25)::int,
+        extract(year from current_date + 25)::int,
+        '6:00 - 7:00 pm',
+        'Moving session'
+    );
+    select count(*) into v_rev_count from public.reviews where session_id = 'test_rev_cls_resched';
+    if v_rev_count <> 0 then
+        raise exception 'FAIL: Stale review survived reschedule (count=%)', v_rev_count;
+    end if;
+
+    -- Early review on no-show class is cleared when no-show is reported
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    perform public.confirm_class_completion('test_rev_cls_noshow', 3, array[]::text[], 'Waiting');
+    perform public.report_no_show_class('test_rev_cls_noshow', 'Did not show');
+    select count(*) into v_rev_count from public.reviews where session_id = 'test_rev_cls_noshow';
+    if v_rev_count <> 0 then
+        raise exception 'FAIL: Stale review survived no-show (count=%)', v_rev_count;
+    end if;
+
+    -- Bob rating remains 4.0 after both stale reviews were cleared
+    select sm.rating, sm.reviews_count into v_rating, v_rev_count
+    from public.search_members('rev_bob', 10, 0) sm
+    where sm.id = v_bob;
+    if v_rating is distinct from 4 or v_rev_count is distinct from 1 then
+        raise exception 'FAIL: Expected Bob rating=4 count=1 after cleanup, got % / %', v_rating, v_rev_count;
+    end if;
+
+    raise notice 'PASS: Real reviews table, RLS, class completion persistence, directory aggregates, and cleanup verified';
+end $$;
+
+rollback;
