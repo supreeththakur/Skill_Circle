@@ -323,7 +323,11 @@ data class ScheduledClassRow(
     @SerialName("source_invite_message_id") val sourceInviteMessageId: String? = null,
     @SerialName("class_date") val classDate: String? = null,
     @SerialName("reschedule_reason") val rescheduleReason: String = "",
-    @SerialName("cancel_reason") val cancelReason: String = ""
+    @SerialName("cancel_reason") val cancelReason: String = "",
+    @SerialName("rescheduled_by") val rescheduledBy: String? = null,
+    @SerialName("cancelled_by") val cancelledBy: String? = null,
+    @SerialName("no_show_reason") val noShowReason: String = "",
+    @SerialName("no_show_reported_by") val noShowReportedBy: String? = null
 )
 
 @Serializable
@@ -381,14 +385,25 @@ data class WorkshopRegistrationRow(
 @Serializable
 data class ClassCompletionRow(
     @SerialName("class_id") val classId: String,
-    @SerialName("user_id") val userId: String
+    @SerialName("user_id") val userId: String,
+    @SerialName("partner_user_id") val partnerUserId: String? = null,
+    @SerialName("confirmed_at") val confirmedAt: String? = null
 )
 
 @Serializable
 data class CancelClassRpcResult(
     val id: String = "",
     val status: String = "cancelled",
-    val changed: Boolean = false
+    val changed: Boolean = false,
+    @SerialName("cancel_reason") val cancelReason: String = ""
+)
+
+@Serializable
+data class NoShowClassRpcResult(
+    val id: String = "",
+    val status: String = "no_show",
+    val changed: Boolean = false,
+    @SerialName("no_show_reason") val noShowReason: String = ""
 )
 
 @Serializable
@@ -416,6 +431,7 @@ data class CreditRpcResult(
     @SerialName("week_start") val weekStart: String? = null,
     @SerialName("next_refill_at") val nextRefillAt: String? = null,
     @SerialName("class_status") val classStatus: String? = null,
+    @SerialName("confirmation_timeout_at") val confirmationTimeoutAt: String? = null,
     @SerialName("filled_seats") val filledSeats: Int? = null,
     @SerialName("total_seats") val totalSeats: Int? = null
 )

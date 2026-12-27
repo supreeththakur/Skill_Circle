@@ -358,12 +358,12 @@ data class ChatThread(
     val updatedAt: String? = null
 )
 
-enum class ScheduledClassStatus(val wireValue: String) {
-    SCHEDULED("scheduled"),
-    RESCHEDULED("rescheduled"),
-    COMPLETED("completed"),
-    CANCELLED("cancelled"),
-    NO_SHOW("no_show");
+enum class ScheduledClassStatus(val wireValue: String, val label: String) {
+    SCHEDULED("scheduled", "Scheduled"),
+    RESCHEDULED("rescheduled", "Rescheduled"),
+    COMPLETED("completed", "Completed"),
+    CANCELLED("cancelled", "Cancelled"),
+    NO_SHOW("no_show", "No-show");
 
     companion object {
         fun fromWire(raw: String?): ScheduledClassStatus =
@@ -395,7 +395,14 @@ data class ScheduledClass(
     val completedAt: String? = null,
     val classDate: String? = null,
     val rescheduleReason: String = "",
-    val cancelReason: String = ""
+    val cancelReason: String = "",
+    val noShowReason: String = "",
+    val rescheduledBy: String? = null,
+    val cancelledBy: String? = null,
+    val noShowReportedBy: String? = null,
+    val userConfirmedCompletion: Boolean = false,
+    val partnerConfirmedCompletion: Boolean = false,
+    val firstConfirmedAt: String? = null
 )
 
 data class HistoryItem(
@@ -1198,6 +1205,9 @@ fun classCompletionIdempotencyKey(classId: String, userId: String): String =
 fun weeklyRefillIdempotencyKey(weekStartDate: String, userId: String): String =
     "weekly_refill:${weekStartDate.trim()}:${userId.trim().lowercase()}"
 
+const val SESSION_COMPLETION_TIMEOUT_HOURS = 48L
+const val SESSION_COMPLETION_TIMEOUT_MILLIS = SESSION_COMPLETION_TIMEOUT_HOURS * 60L * 60L * 1000L
+
 fun resolveScheduledClassStatus(rawStatus: String?, completedAt: String?): ScheduledClassStatus =
     if (!completedAt.isNullOrBlank()) {
         ScheduledClassStatus.COMPLETED
@@ -1209,6 +1219,56 @@ fun isActiveScheduledClass(cls: ScheduledClass): Boolean =
     (cls.status == ScheduledClassStatus.SCHEDULED || cls.status == ScheduledClassStatus.RESCHEDULED) &&
         cls.completedAt.isNullOrBlank()
 
+fun isTerminalScheduledClass(cls: ScheduledClass): Boolean = !isActiveScheduledClass(cls)
+
+fun canRescheduleScheduledClass(cls: ScheduledClass): Boolean = isActiveScheduledClass(cls)
+
+fun canCancelScheduledClass(cls: ScheduledClass): Boolean = isActiveScheduledClass(cls)
+
+fun canReportNoShowClass(cls: ScheduledClass): Boolean =
+    !cls.partnerId.isNullOrBlank() && isActiveScheduledClass(cls)
+
+fun isClassCompletionTimedOut(
+    firstConfirmedAtIso: String?,
+    nowEpochMillis: Long,
+    timeoutMillis: Long = SESSION_COMPLETION_TIMEOUT_MILLIS
+): Boolean {
+    val confirmedMs = parseIsoInstantToEpochMillis(firstConfirmedAtIso) ?: return false
+    return (nowEpochMillis - confirmedMs) >= timeoutMillis
+}
+
+fun formatCompletionTimeoutLabel(
+    firstConfirmedAtIso: String?,
+    nowEpochMillis: Long,
+    timeoutMillis: Long = SESSION_COMPLETION_TIMEOUT_MILLIS
+): String? {
+    val confirmedMs = parseIsoInstantToEpochMillis(firstConfirmedAtIso) ?: return null
+    val remainingMs = (confirmedMs + timeoutMillis) - nowEpochMillis
+    if (remainingMs <= 0L) return "Ready to auto-confirm"
+    val totalMinutes = remainingMs / 60_000L
+    val hours = totalMinutes / 60L
+    val minutes = totalMinutes % 60L
+    return when {
+        hours >= 24L -> {
+            val days = hours / 24L
+            val remHours = hours % 24L
+            "${days}d ${remHours}h"
+        }
+        hours > 0L -> "${hours}h ${minutes}m"
+        else -> "${maxOf(1L, minutes)}m"
+    }
+}
+
+fun resolveSessionReasonSummary(cls: ScheduledClass): String? = when (cls.status) {
+    ScheduledClassStatus.RESCHEDULED ->
+        cls.rescheduleReason.trim().takeIf { it.isNotEmpty() }?.let { "Reschedule reason: $it" }
+    ScheduledClassStatus.CANCELLED ->
+        cls.cancelReason.trim().takeIf { it.isNotEmpty() }?.let { "Cancel reason: $it" }
+    ScheduledClassStatus.NO_SHOW ->
+        cls.noShowReason.trim().takeIf { it.isNotEmpty() }?.let { "No-show reason: $it" }
+    else -> null
+}
+
 fun extractCreditedClassIds(ledgerEntries: List<CreditLedgerEntry>): Set<String> =
     ledgerEntries
         .filter { it.entryType == CreditEntryType.CLASS_COMPLETED && it.referenceId.isNotBlank() }
@@ -1218,12 +1278,45 @@ fun filterActiveScheduledClasses(
     syncedClasses: List<ScheduledClass>,
     creditedClassIds: Set<String> = emptySet(),
     completedClassIds: Set<String> = emptySet(),
-    cancelledClassIds: Set<String> = emptySet()
+    cancelledClassIds: Set<String> = emptySet(),
+    noShowClassIds: Set<String> = emptySet()
 ): List<ScheduledClass> = syncedClasses.filter { cls ->
     isActiveScheduledClass(cls) &&
         cls.id !in creditedClassIds &&
         cls.id !in completedClassIds &&
-        cls.id !in cancelledClassIds
+        cls.id !in cancelledClassIds &&
+        cls.id !in noShowClassIds
+}
+
+fun filterClassesForTimetableDate(
+    classes: List<ScheduledClass>,
+    selectedDate: CalendarDate,
+    statusFilter: ScheduledClassStatus? = null
+): List<ScheduledClass> = classes
+    .filter { cls ->
+        val clsDate = resolveScheduledClassDate(cls) ?: return@filter false
+        if (clsDate != selectedDate) return@filter false
+        if (statusFilter != null && cls.status != statusFilter) return@filter false
+        true
+    }
+    .sortedWith(
+        compareBy<ScheduledClass> { parseStartTimeMinutes(it.timingLabel) }
+            .thenBy { it.topic.lowercase() }
+            .thenBy { it.id }
+    )
+
+fun datesWithTimetableClassesInWeek(
+    classes: List<ScheduledClass>,
+    weekDates: List<CalendarDate>,
+    statusFilter: ScheduledClassStatus? = null
+): Set<CalendarDate> {
+    if (weekDates.isEmpty()) return emptySet()
+    val weekSet = weekDates.toSet()
+    return classes
+        .filter { cls -> statusFilter == null || cls.status == statusFilter }
+        .mapNotNull { resolveScheduledClassDate(it) }
+        .filter { it in weekSet }
+        .toSet()
 }
 
 enum class ClassCompletionGuard {
@@ -1231,6 +1324,7 @@ enum class ClassCompletionGuard {
     IN_FLIGHT,
     ALREADY_COMPLETED,
     CANCELLED,
+    NO_SHOW,
     AWAITING_PARTNER
 }
 
@@ -1240,16 +1334,27 @@ fun evaluateClassCompletionGuard(
     cancelledClassIds: Set<String>,
     creditedClassIds: Set<String>,
     userConfirmedClassIds: Set<String>,
-    inFlightClassIds: Set<String>
+    inFlightClassIds: Set<String>,
+    noShowClassIds: Set<String> = emptySet(),
+    firstConfirmedAtIso: String? = scheduledClass.firstConfirmedAt,
+    nowEpochMillis: Long? = null
 ): ClassCompletionGuard = when {
     scheduledClass.id in inFlightClassIds -> ClassCompletionGuard.IN_FLIGHT
     scheduledClass.status == ScheduledClassStatus.CANCELLED ||
         scheduledClass.id in cancelledClassIds -> ClassCompletionGuard.CANCELLED
+    scheduledClass.status == ScheduledClassStatus.NO_SHOW ||
+        scheduledClass.id in noShowClassIds -> ClassCompletionGuard.NO_SHOW
     !isActiveScheduledClass(scheduledClass) ||
         scheduledClass.id in completedClassIds ||
         scheduledClass.id in creditedClassIds -> ClassCompletionGuard.ALREADY_COMPLETED
     scheduledClass.partnerId != null &&
-        scheduledClass.id in userConfirmedClassIds -> ClassCompletionGuard.AWAITING_PARTNER
+        scheduledClass.id in userConfirmedClassIds -> {
+        if (nowEpochMillis != null && isClassCompletionTimedOut(firstConfirmedAtIso, nowEpochMillis)) {
+            ClassCompletionGuard.ALLOW
+        } else {
+            ClassCompletionGuard.AWAITING_PARTNER
+        }
+    }
     else -> ClassCompletionGuard.ALLOW
 }
 

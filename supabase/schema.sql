@@ -1513,7 +1513,7 @@ begin
     ) then
         alter table public.scheduled_classes
             add constraint scheduled_classes_status_check
-            check (status in ('scheduled', 'completed', 'cancelled'));
+            check (status in ('scheduled', 'rescheduled', 'completed', 'cancelled', 'no_show'));
     end if;
 
     if not exists (
@@ -2319,6 +2319,163 @@ $$;
 revoke execute on function public.claim_weekly_credit_refill() from public, anon;
 grant execute on function public.claim_weekly_credit_refill() to authenticated;
 
+-- Internal helper: atomically finalize a peer class completion and credit both participants once.
+create or replace function public.finalize_peer_class_completion_internal(
+    p_class_id text,
+    p_caller_id uuid,
+    p_is_timeout boolean default false,
+    p_stars int default 5,
+    p_tags text[] default '{}'
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_class public.scheduled_classes%rowtype;
+    v_other uuid;
+    v_first_lock text;
+    v_second_lock text;
+    v_tag_summary text;
+    v_caller_rows int := 0;
+    v_subtitle text;
+begin
+    select *
+      into v_class
+    from public.scheduled_classes
+    where id = p_class_id
+    for update;
+
+    if not found or v_class.partner_id is null then
+        return false;
+    end if;
+    if v_class.status not in ('scheduled', 'rescheduled') or v_class.completed_at is not null then
+        return false;
+    end if;
+
+    v_first_lock := least(v_class.user_id::text, v_class.partner_id::text);
+    v_second_lock := greatest(v_class.user_id::text, v_class.partner_id::text);
+    perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_first_lock));
+    perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_second_lock));
+
+    update public.scheduled_classes
+    set status = 'completed',
+        completed_at = coalesce(completed_at, now())
+    where id = v_class.id
+      and status in ('scheduled', 'rescheduled');
+
+    if not found then
+        return false;
+    end if;
+
+    perform public.ensure_starter_credits_internal(v_class.user_id);
+    perform public.ensure_starter_credits_internal(v_class.partner_id);
+
+    v_subtitle := case
+        when p_is_timeout then 'Auto-confirmed after 48h timeout'
+        else 'Mutual confirmation'
+    end;
+    v_tag_summary := case
+        when p_is_timeout then 'Auto-confirmed after 48h'
+        when coalesce(array_length(p_tags, 1), 0) = 0 then p_stars::text || '★'
+        else p_stars::text || '★ · ' || array_to_string(p_tags, ', ')
+    end;
+
+    insert into public.credit_ledger (
+        id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+    )
+    values (
+        'cls_' || v_class.id || '_' || left(v_class.user_id::text, 8),
+        v_class.user_id,
+        'CLASS_COMPLETED',
+        1,
+        'class_complete:' || v_class.id || ':' || v_class.user_id::text,
+        v_class.id,
+        'Completed: ' || v_class.topic,
+        v_class.partner_name || ' · ' || v_subtitle,
+        'Just now'
+    )
+    on conflict do nothing;
+
+    if p_caller_id = v_class.user_id then
+        get diagnostics v_caller_rows = row_count;
+    end if;
+
+    insert into public.credit_ledger (
+        id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
+    )
+    values (
+        'cls_' || v_class.id || '_' || left(v_class.partner_id::text, 8),
+        v_class.partner_id,
+        'CLASS_COMPLETED',
+        1,
+        'class_complete:' || v_class.id || ':' || v_class.partner_id::text,
+        v_class.id,
+        'Completed: ' || v_class.topic,
+        v_subtitle,
+        'Just now'
+    )
+    on conflict do nothing;
+
+    if p_caller_id = v_class.partner_id then
+        get diagnostics v_caller_rows = row_count;
+    end if;
+
+    insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
+    values
+        (
+            'hist_cls_' || v_class.id || '_' || left(v_class.user_id::text, 8),
+            v_class.user_id,
+            'Completed: ' || v_class.topic,
+            v_class.partner_name || ' · ' || v_tag_summary,
+            'Just now',
+            'Earned'
+        ),
+        (
+            'hist_cls_' || v_class.id || '_' || left(v_class.partner_id::text, 8),
+            v_class.partner_id,
+            'Completed: ' || v_class.topic,
+            case when p_is_timeout then 'Auto-confirmed after 48h' else 'Confirmed session' end,
+            'Just now',
+            'Earned'
+        )
+    on conflict (id) do nothing;
+
+    if p_is_timeout then
+        perform public.create_notification_internal(
+            v_class.user_id,
+            'clock',
+            'Class auto-completed: ' || coalesce(nullif(btrim(v_class.topic), ''), 'Session'),
+            '48h confirmation window ended · +1 credit added',
+            v_class.id
+        );
+        perform public.create_notification_internal(
+            v_class.partner_id,
+            'clock',
+            'Class auto-completed: ' || coalesce(nullif(btrim(v_class.topic), ''), 'Session'),
+            '48h confirmation window ended · +1 credit added',
+            v_class.id
+        );
+    else
+        v_other := case when p_caller_id = v_class.user_id then v_class.partner_id else v_class.user_id end;
+        if v_other is not null and v_other <> p_caller_id then
+            perform public.create_notification_internal(
+                v_other,
+                'star',
+                'Class completed: ' || coalesce(nullif(btrim(v_class.topic), ''), 'Session'),
+                'Both sides confirmed · +1 credit added',
+                v_class.id
+            );
+        end if;
+    end if;
+
+    return (v_caller_rows > 0) or p_is_timeout;
+end;
+$$;
+
+revoke execute on function public.finalize_peer_class_completion_internal(text, uuid, boolean, int, text[]) from public, anon, authenticated;
+
 -- Trusted RPC: Confirm class completion and mint credit atomically in the same transaction
 -- as updating scheduled_classes.status = 'completed' (idempotent per (class_id, user_id))
 create or replace function public.confirm_class_completion(
@@ -2340,9 +2497,10 @@ declare
     v_key text;
     v_inserted_class text;
     v_partner_confirmed boolean := false;
+    v_first_confirmed_at timestamptz;
+    v_timeout_at timestamptz;
+    v_other uuid;
     v_tag_summary text;
-    v_first_lock text;
-    v_second_lock text;
     v_caller_rows int := 0;
     v_caller_credited boolean := false;
 begin
@@ -2371,12 +2529,17 @@ begin
         raise exception 'Cancelled classes cannot be completed';
     end if;
 
+    if v_class.status = 'no_show' then
+        raise exception 'No-show classes cannot be completed';
+    end if;
+
     if v_class.status = 'completed' or v_class.completed_at is not null then
         return public.wallet_summary_json_internal(v_uid, false, true, 0, false)
             || jsonb_build_object('class_status', 'completed');
     end if;
 
     v_key := 'class_complete:' || v_class.id || ':' || v_uid::text;
+    v_other := case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end;
 
     insert into public.class_completions (
         class_id, user_id, partner_user_id, stars, tags, review, idempotency_key
@@ -2384,7 +2547,7 @@ begin
     values (
         v_class.id,
         v_uid,
-        case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end,
+        v_other,
         p_stars,
         coalesce(p_tags, '{}'),
         left(btrim(coalesce(p_review, '')), 500),
@@ -2394,107 +2557,67 @@ begin
     returning class_id into v_inserted_class;
 
     if v_inserted_class is null then
-        return public.wallet_summary_json_internal(
-            v_uid,
-            false,
-            true,
-            0,
-            (v_class.partner_id is not null and v_class.status = 'scheduled')
-        ) || jsonb_build_object('class_status', v_class.status);
+        if v_class.partner_id is not null and v_class.status in ('scheduled', 'rescheduled') then
+            select min(cc.confirmed_at)
+              into v_first_confirmed_at
+            from public.class_completions cc
+            where cc.class_id = v_class.id;
+
+            if v_first_confirmed_at is not null and v_first_confirmed_at <= now() - interval '48 hours' then
+                v_caller_credited := public.finalize_peer_class_completion_internal(
+                    v_class.id, v_uid, true, p_stars, coalesce(p_tags, '{}')
+                );
+                return public.wallet_summary_json_internal(
+                    v_uid,
+                    v_caller_credited,
+                    not v_caller_credited,
+                    case when v_caller_credited then 1 else 0 end,
+                    false
+                ) || jsonb_build_object('class_status', 'completed');
+            end if;
+
+            v_timeout_at := coalesce(v_first_confirmed_at, now()) + interval '48 hours';
+            return public.wallet_summary_json_internal(v_uid, false, true, 0, true)
+                || jsonb_build_object(
+                    'class_status', v_class.status,
+                    'confirmation_timeout_at', to_char(v_timeout_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                );
+        end if;
+
+        return public.wallet_summary_json_internal(v_uid, false, true, 0, false)
+            || jsonb_build_object('class_status', v_class.status);
     end if;
 
-    -- Peer-to-peer scheduled classes require confirmation from BOTH participants
+    -- Peer-to-peer scheduled classes require confirmation from BOTH participants (or 48h timeout)
     if v_class.partner_id is not null then
         select exists (
             select 1
             from public.class_completions cc
             where cc.class_id = v_class.id
-              and cc.user_id = case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end
+              and cc.user_id = v_other
         ) into v_partner_confirmed;
 
         if not v_partner_confirmed then
+            v_timeout_at := now() + interval '48 hours';
+            if v_other is not null and v_other <> v_uid then
+                perform public.create_notification_internal(
+                    v_other,
+                    'clock',
+                    'Completion pending: ' || coalesce(nullif(btrim(v_class.topic), ''), 'Session'),
+                    'Your partner confirmed completion. Confirm within 48h or report a no-show.',
+                    v_class.id
+                );
+            end if;
             return public.wallet_summary_json_internal(v_uid, false, false, 0, true)
-                || jsonb_build_object('class_status', v_class.status);
+                || jsonb_build_object(
+                    'class_status', v_class.status,
+                    'confirmation_timeout_at', to_char(v_timeout_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                );
         end if;
 
-        v_first_lock := least(v_class.user_id::text, v_class.partner_id::text);
-        v_second_lock := greatest(v_class.user_id::text, v_class.partner_id::text);
-        perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_first_lock));
-        perform pg_advisory_xact_lock(hashtext('credit_wallet:' || v_second_lock));
-
-        update public.scheduled_classes
-        set status = 'completed',
-            completed_at = coalesce(completed_at, now())
-        where id = v_class.id
-          and status = 'scheduled';
-
-        if not found then
-            return public.wallet_summary_json_internal(v_uid, false, true, 0, false)
-                || jsonb_build_object('class_status', 'completed');
-        end if;
-
-        perform public.ensure_starter_credits_internal(v_class.user_id);
-        perform public.ensure_starter_credits_internal(v_class.partner_id);
-
-        v_tag_summary := case
-            when coalesce(array_length(p_tags, 1), 0) = 0 then p_stars::text || '★'
-            else p_stars::text || '★ · ' || array_to_string(p_tags, ', ')
-        end;
-
-        insert into public.credit_ledger (
-            id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
-        )
-        values (
-            'cls_' || v_class.id || '_' || left(v_uid::text, 8),
-            v_uid,
-            'CLASS_COMPLETED',
-            1,
-            'class_complete:' || v_class.id || ':' || v_uid::text,
-            v_class.id,
-            'Completed: ' || v_class.topic,
-            case when v_uid = v_class.user_id then v_class.partner_name || ' · Mutual confirmation' else 'Mutual confirmation' end,
-            'Just now'
-        )
-        on conflict do nothing;
-
-        get diagnostics v_caller_rows = row_count;
-        v_caller_credited := (v_caller_rows > 0);
-
-        insert into public.credit_ledger (
-            id, user_id, entry_type, amount, idempotency_key, reference_id, title, subtitle, date_label
-        )
-        values (
-            'cls_' || v_class.id || '_' || left((case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end)::text, 8),
-            case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end,
-            'CLASS_COMPLETED',
-            1,
-            'class_complete:' || v_class.id || ':' || (case when v_uid = v_class.user_id then v_class.partner_id else v_class.user_id end)::text,
-            v_class.id,
-            'Completed: ' || v_class.topic,
-            case when v_uid = v_class.partner_id then v_class.partner_name || ' · Mutual confirmation' else 'Mutual confirmation' end,
-            'Just now'
-        )
-        on conflict do nothing;
-
-        insert into public.history_logs (id, user_id, title, subtitle, date_label, status_label)
-        values
-            (
-                'hist_cls_' || v_class.id || '_' || left(v_class.user_id::text, 8),
-                v_class.user_id,
-                'Completed: ' || v_class.topic,
-                v_class.partner_name || ' · ' || v_tag_summary,
-                'Just now',
-                'Earned'
-            ),
-            (
-                'hist_cls_' || v_class.id || '_' || left(v_class.partner_id::text, 8),
-                v_class.partner_id,
-                'Completed: ' || v_class.topic,
-                'Confirmed session',
-                'Just now',
-                'Earned'
-            )
-        on conflict (id) do nothing;
+        v_caller_credited := public.finalize_peer_class_completion_internal(
+            v_class.id, v_uid, false, p_stars, coalesce(p_tags, '{}')
+        );
 
         return public.wallet_summary_json_internal(
             v_uid,
@@ -2512,7 +2635,7 @@ begin
     set status = 'completed',
         completed_at = coalesce(completed_at, now())
     where id = v_class.id
-      and status = 'scheduled';
+      and status in ('scheduled', 'rescheduled');
 
     if not found then
         return public.wallet_summary_json_internal(v_uid, false, true, 0, false)
@@ -2569,9 +2692,11 @@ $$;
 revoke execute on function public.confirm_class_completion(text, int, text[], text, text) from public, anon;
 grant execute on function public.confirm_class_completion(text, int, text[], text, text) to authenticated;
 
--- Trusted RPC: Cancel a scheduled class (completed classes cannot be cancelled)
+-- Trusted RPC: Cancel a scheduled class with optional reason (completed/no-show classes cannot be cancelled)
+drop function if exists public.cancel_scheduled_class(text);
 create or replace function public.cancel_scheduled_class(
-    p_class_id text
+    p_class_id text,
+    p_reason text default ''
 )
 returns jsonb
 language plpgsql
@@ -2581,8 +2706,10 @@ as $$
 declare
     v_uid uuid := (select auth.uid());
     v_clean_class_id text := btrim(coalesce(p_class_id, ''));
+    v_reason text := left(btrim(coalesce(p_reason, '')), 300);
     v_class public.scheduled_classes%rowtype;
     v_other uuid;
+    v_body text;
 begin
     if v_uid is null then
         raise exception 'Authentication required';
@@ -2606,16 +2733,23 @@ begin
         raise exception 'Completed classes cannot be cancelled';
     end if;
 
+    if v_class.status = 'no_show' then
+        raise exception 'No-show classes cannot be cancelled';
+    end if;
+
     if v_class.status = 'cancelled' then
         return jsonb_build_object(
             'id', v_class.id,
             'status', 'cancelled',
-            'changed', false
+            'changed', false,
+            'cancel_reason', coalesce(v_class.cancel_reason, '')
         );
     end if;
 
     update public.scheduled_classes
-    set status = 'cancelled'
+    set status = 'cancelled',
+        cancel_reason = v_reason,
+        cancelled_by = v_uid
     where id = v_class.id
       and status in ('scheduled', 'rescheduled');
 
@@ -2623,8 +2757,16 @@ begin
         return jsonb_build_object(
             'id', v_class.id,
             'status', v_class.status,
-            'changed', false
+            'changed', false,
+            'cancel_reason', coalesce(v_class.cancel_reason, '')
         );
+    end if;
+
+    delete from public.class_completions where class_id = v_class.id;
+
+    v_body := v_class.day_of_month::text || ' ' || v_class.month_name || ' · ' || v_class.timing_label;
+    if v_reason <> '' then
+        v_body := v_body || ' · Reason: ' || v_reason;
     end if;
 
     v_other := case when v_class.user_id = v_uid then v_class.partner_id else v_class.user_id end;
@@ -2633,7 +2775,7 @@ begin
             v_other,
             'clock',
             'Class cancelled: ' || coalesce(nullif(btrim(v_class.topic), ''), 'Session'),
-            v_class.day_of_month::text || ' ' || v_class.month_name || ' · ' || v_class.timing_label,
+            v_body,
             v_class.id
         );
     end if;
@@ -2641,13 +2783,14 @@ begin
     return jsonb_build_object(
         'id', v_class.id,
         'status', 'cancelled',
-        'changed', true
+        'changed', true,
+        'cancel_reason', v_reason
     );
 end;
 $$;
 
-revoke execute on function public.cancel_scheduled_class(text) from public, anon;
-grant execute on function public.cancel_scheduled_class(text) to authenticated;
+revoke execute on function public.cancel_scheduled_class(text, text) from public, anon;
+grant execute on function public.cancel_scheduled_class(text, text) to authenticated;
 
 -- Trusted RPC: Join a workshop (-1 time credit, atomic balance check, idempotent)
 create or replace function public.join_workshop_credit(
@@ -4038,11 +4181,13 @@ $$;
 revoke execute on function public.counter_propose_swap(text, text, timestamptz, text) from public, anon;
 grant execute on function public.counter_propose_swap(text, text, timestamptz, text) to authenticated;
 
--- 13d. Session lifecycle: reschedule, cancel with reason, no-show (#59)
+-- 13d. Session lifecycle: reschedule, cancel with reason, no-show, 48h timeout completion (#59)
 alter table public.scheduled_classes add column if not exists reschedule_reason text not null default '';
 alter table public.scheduled_classes add column if not exists cancel_reason text not null default '';
 alter table public.scheduled_classes add column if not exists rescheduled_by uuid references auth.users(id) on delete set null;
 alter table public.scheduled_classes add column if not exists cancelled_by uuid references auth.users(id) on delete set null;
+alter table public.scheduled_classes add column if not exists no_show_reason text not null default '';
+alter table public.scheduled_classes add column if not exists no_show_reported_by uuid references auth.users(id) on delete set null;
 
 do $$
 begin
@@ -4071,9 +4216,15 @@ declare
     v_cls public.scheduled_classes%rowtype;
     v_other uuid;
     v_target_date date;
+    v_reason text := left(btrim(coalesce(p_reason, '')), 300);
+    v_timing text := btrim(coalesce(p_timing_label, ''));
+    v_body text;
 begin
     if v_uid is null then
         raise exception 'Authentication required';
+    end if;
+    if v_timing = '' then
+        raise exception 'Please choose a time slot';
     end if;
     v_target_date := public.parse_scheduled_class_date(p_year, p_month_name, p_day_of_month);
     if v_target_date is null then
@@ -4089,21 +4240,29 @@ begin
     if v_cls.user_id <> v_uid and v_cls.partner_id is distinct from v_uid then
         raise exception 'Not authorized to reschedule this class';
     end if;
-    if v_cls.status in ('completed', 'cancelled') then
-        raise exception 'Completed or cancelled classes cannot be rescheduled';
+    if v_cls.status in ('completed', 'cancelled', 'no_show') or v_cls.completed_at is not null then
+        raise exception 'Completed, cancelled, or no-show classes cannot be rescheduled';
     end if;
 
     update public.scheduled_classes
     set month_name = p_month_name,
         day_of_month = p_day_of_month,
         year = p_year,
-        timing_label = p_timing_label,
+        timing_label = v_timing,
         class_date = v_target_date,
         status = 'rescheduled',
-        reschedule_reason = left(btrim(coalesce(p_reason, '')), 300),
+        reschedule_reason = v_reason,
         rescheduled_by = v_uid
     where id = p_class_id
     returning * into v_cls;
+
+    -- Clear any stale pre-reschedule completion confirmation so the new session requires fresh confirmation
+    delete from public.class_completions where class_id = v_cls.id;
+
+    v_body := p_day_of_month::text || ' ' || p_month_name || ' · ' || v_timing;
+    if v_reason <> '' then
+        v_body := v_body || ' · Reason: ' || v_reason;
+    end if;
 
     v_other := case when v_cls.user_id = v_uid then v_cls.partner_id else v_cls.user_id end;
     if v_other is not null and v_other <> v_uid then
@@ -4111,17 +4270,163 @@ begin
             v_other,
             'clock',
             'Class rescheduled: ' || coalesce(nullif(btrim(v_cls.topic), ''), 'Session'),
-            p_day_of_month::text || ' ' || p_month_name || ' · ' || p_timing_label,
+            v_body,
             v_cls.id
         );
     end if;
 
-    return jsonb_build_object('id', v_cls.id, 'status', v_cls.status);
+    return jsonb_build_object(
+        'id', v_cls.id,
+        'status', v_cls.status,
+        'reschedule_reason', v_reason
+    );
 end;
 $$;
 
 revoke execute on function public.request_reschedule_class(text, text, int, int, text, text) from public, anon;
 grant execute on function public.request_reschedule_class(text, text, int, int, text, text) to authenticated;
+
+create or replace function public.report_no_show_class(
+    p_class_id text,
+    p_reason text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_clean_class_id text := btrim(coalesce(p_class_id, ''));
+    v_reason text := left(btrim(coalesce(p_reason, '')), 300);
+    v_cls public.scheduled_classes%rowtype;
+    v_other uuid;
+    v_body text;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+    if v_clean_class_id = '' then
+        raise exception 'Class ID is required';
+    end if;
+
+    select * into v_cls
+    from public.scheduled_classes
+    where id = v_clean_class_id
+      and (user_id = v_uid or partner_id = v_uid)
+    for update;
+
+    if not found then
+        raise exception 'Scheduled class not found for user';
+    end if;
+    if v_cls.partner_id is null then
+        raise exception 'No-show can only be reported on peer sessions';
+    end if;
+    if v_cls.status = 'completed' or v_cls.completed_at is not null then
+        raise exception 'Completed classes cannot be marked as no-show';
+    end if;
+    if v_cls.status = 'cancelled' then
+        raise exception 'Cancelled classes cannot be marked as no-show';
+    end if;
+    if v_cls.status = 'no_show' then
+        return jsonb_build_object(
+            'id', v_cls.id,
+            'status', 'no_show',
+            'changed', false,
+            'no_show_reason', coalesce(v_cls.no_show_reason, '')
+        );
+    end if;
+
+    update public.scheduled_classes
+    set status = 'no_show',
+        no_show_reason = v_reason,
+        no_show_reported_by = v_uid
+    where id = v_cls.id
+      and status in ('scheduled', 'rescheduled');
+
+    if not found then
+        return jsonb_build_object(
+            'id', v_cls.id,
+            'status', v_cls.status,
+            'changed', false,
+            'no_show_reason', coalesce(v_cls.no_show_reason, '')
+        );
+    end if;
+
+    -- Ensure no pending confirmation can later release credit for a no-show session
+    delete from public.class_completions where class_id = v_cls.id;
+
+    v_body := v_cls.day_of_month::text || ' ' || v_cls.month_name || ' · ' || v_cls.timing_label;
+    if v_reason <> '' then
+        v_body := v_body || ' · Reason: ' || v_reason;
+    end if;
+
+    v_other := case when v_cls.user_id = v_uid then v_cls.partner_id else v_cls.user_id end;
+    if v_other is not null and v_other <> v_uid then
+        perform public.create_notification_internal(
+            v_other,
+            'clock',
+            'No-show reported: ' || coalesce(nullif(btrim(v_cls.topic), ''), 'Session'),
+            v_body,
+            v_cls.id
+        );
+    end if;
+
+    return jsonb_build_object(
+        'id', v_cls.id,
+        'status', 'no_show',
+        'changed', true,
+        'no_show_reason', v_reason
+    );
+end;
+$$;
+
+revoke execute on function public.report_no_show_class(text, text) from public, anon;
+grant execute on function public.report_no_show_class(text, text) to authenticated;
+
+-- Trusted RPC: Finalize caller's peer sessions whose first confirmation passed the 48h timeout rule
+create or replace function public.finalize_timed_out_class_completions()
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_class_id text;
+    v_count int := 0;
+begin
+    if v_uid is null then
+        raise exception 'Authentication required';
+    end if;
+
+    for v_class_id in
+        select sc.id
+        from public.scheduled_classes sc
+        where (sc.user_id = v_uid or sc.partner_id = v_uid)
+          and sc.partner_id is not null
+          and sc.status in ('scheduled', 'rescheduled')
+          and sc.completed_at is null
+          and exists (
+              select 1
+              from public.class_completions cc
+              where cc.class_id = sc.id
+              having count(*) = 1
+                 and min(cc.confirmed_at) <= now() - interval '48 hours'
+          )
+        for update of sc skip locked
+    loop
+        if public.finalize_peer_class_completion_internal(v_class_id, v_uid, true, 5, '{}') then
+            v_count := v_count + 1;
+        end if;
+    end loop;
+
+    return v_count;
+end;
+$$;
+
+revoke execute on function public.finalize_timed_out_class_completions() from public, anon;
+grant execute on function public.finalize_timed_out_class_completions() to authenticated;
 
 -- 13e. Real Reviews table & rating aggregation (#60)
 create table if not exists public.reviews (

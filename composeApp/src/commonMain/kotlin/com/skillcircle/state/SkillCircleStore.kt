@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.skillcircle.backend.BackendStatus
 import com.skillcircle.backend.ChatMessageRow
 import com.skillcircle.backend.ChatThreadRow
+import com.skillcircle.backend.ClassCompletionRow
 import com.skillcircle.backend.CommunityPostRow
 import com.skillcircle.backend.CommunityRow
 import com.skillcircle.backend.CourseRow
@@ -175,6 +176,7 @@ import com.skillcircle.model.formatEpochMillisAsIsoUtc
 import com.skillcircle.model.formatSwapNote
 import com.skillcircle.model.isActiveScheduledClass
 import com.skillcircle.model.isCatalogSourceReadOnly
+import com.skillcircle.model.isClassCompletionTimedOut
 import com.skillcircle.model.isChatThreadParticipant
 import com.skillcircle.model.isDuplicateUsernameError
 import com.skillcircle.model.isExactUsernameQuery
@@ -291,7 +293,10 @@ class SkillCircleStore {
     private val pendingClassSyncJobs = mutableMapOf<String, Job>()
     private val completedClassIds = mutableSetOf<String>()
     private val cancelledClassIds = mutableSetOf<String>()
+    private val noShowClassIds = mutableSetOf<String>()
     private val userConfirmedClassIds = mutableSetOf<String>()
+    private val partnerConfirmedClassIds = mutableSetOf<String>()
+    private val firstConfirmedAtByClassId = mutableMapOf<String, String>()
     private val inFlightClassCompletionIds = mutableSetOf<String>()
     private var scheduledClassesMutationSeq = 0L
     private val pendingWorkshopIds = mutableSetOf<String>()
@@ -411,6 +416,7 @@ class SkillCircleStore {
     val swaps = mutableStateListOf<SwapEntry>()
     val threads = mutableStateListOf<ChatThread>()
     val scheduledClasses = mutableStateListOf<ScheduledClass>()
+    val allScheduledClasses = mutableStateListOf<ScheduledClass>()
     val historyItems = mutableStateListOf<HistoryItem>()
 
     val bookmarkedMentorIds = mutableStateListOf<String>()
@@ -581,11 +587,33 @@ class SkillCircleStore {
         lastRefillSundayMs = sundayStart
     }
 
+    private fun finalizeTimedOutCompletionsAndSync(uid: String) {
+        backendScope.launch {
+            val finalizedCount = supabase.finalizeTimedOutClassCompletions()
+            if (finalizedCount > 0 && currentUserId == uid) {
+                refreshScheduledClasses(uid)
+                refreshWalletFromServer(uid)
+                refreshNotifications(uid)
+            }
+        }
+    }
+
+    fun onTimeTableViewed() {
+        val uid = currentUserId ?: return
+        clockNowMs = currentEpochMillis()
+        finalizeTimedOutCompletionsAndSync(uid)
+        refreshScheduledClasses(uid)
+    }
+
     private fun refreshScheduledClasses(uid: String) {
         val startedAtSeq = scheduledClassesMutationSeq
         backendScope.launch {
             val classes = runCatching { supabase.fetchScheduledClasses(uid) }.getOrNull() ?: return@launch
-            val confirmed = runCatching { supabase.fetchUserConfirmedClassIds(uid) }.getOrDefault(userConfirmedClassIds.toSet())
+            val completions = runCatching { supabase.fetchClassCompletions(uid) }.getOrNull()
+            val confirmed = completions
+                ?.filter { it.userId == uid }
+                ?.mapTo(mutableSetOf()) { it.classId }
+                ?: userConfirmedClassIds.toSet()
             val ledger = runCatching { supabase.fetchCreditLedger(uid) }.getOrNull()
             if (currentUserId != uid || startedAtSeq != scheduledClassesMutationSeq) return@launch
             if (ledger != null) {
@@ -596,7 +624,8 @@ class SkillCircleStore {
             applyScheduledClassRows(
                 rows = classes,
                 creditedClassIds = extractCreditedClassIds(creditLedger),
-                confirmedClassIds = confirmed
+                confirmedClassIds = confirmed,
+                completionRows = completions
             )
         }
     }
@@ -604,21 +633,47 @@ class SkillCircleStore {
     private fun applyScheduledClassRows(
         rows: List<ScheduledClassRow>,
         creditedClassIds: Set<String>,
-        confirmedClassIds: Set<String>
+        confirmedClassIds: Set<String>,
+        completionRows: List<ClassCompletionRow>? = null
     ) {
         val previousPending = scheduledClasses.filter { it.id in pendingClassSyncJobs }
+        val prevPartnerConfirmed = partnerConfirmedClassIds.toSet()
+        val prevFirstConfirmed = firstConfirmedAtByClassId.toMap()
         completedClassIds.clear()
         cancelledClassIds.clear()
+        noShowClassIds.clear()
         userConfirmedClassIds.clear()
         userConfirmedClassIds.addAll(confirmedClassIds)
+        partnerConfirmedClassIds.clear()
+        firstConfirmedAtByClassId.clear()
 
         val uid = currentUserId
+        if (completionRows != null) {
+            completionRows.forEach { row ->
+                if (uid != null && row.userId != uid) {
+                    partnerConfirmedClassIds.add(row.classId)
+                }
+                val ts = row.confirmedAt?.trim().orEmpty()
+                if (ts.isNotEmpty()) {
+                    val existing = firstConfirmedAtByClassId[row.classId]
+                    if (existing == null || ts < existing) {
+                        firstConfirmedAtByClassId[row.classId] = ts
+                    }
+                }
+            }
+        } else {
+            partnerConfirmedClassIds.addAll(prevPartnerConfirmed)
+            firstConfirmedAtByClassId.putAll(prevFirstConfirmed)
+        }
+
         val mapped = rows.map { sc ->
             val resolvedStatus = resolveScheduledClassStatus(sc.status, sc.completedAt)
             if (resolvedStatus == ScheduledClassStatus.COMPLETED || sc.id in creditedClassIds) {
                 completedClassIds.add(sc.id)
             } else if (resolvedStatus == ScheduledClassStatus.CANCELLED) {
                 cancelledClassIds.add(sc.id)
+            } else if (resolvedStatus == ScheduledClassStatus.NO_SHOW) {
+                noShowClassIds.add(sc.id)
             }
             val otherUserId = when {
                 uid != null && sc.userId == uid -> sc.partnerId
@@ -659,34 +714,49 @@ class SkillCircleStore {
                 sourceInviteMessageId = sc.sourceInviteMessageId,
                 status = if (sc.id in creditedClassIds) ScheduledClassStatus.COMPLETED else resolvedStatus,
                 completedAt = sc.completedAt,
-                classDate = resolvedDate?.toIsoDateString() ?: sc.classDate
+                classDate = resolvedDate?.toIsoDateString() ?: sc.classDate,
+                rescheduleReason = sc.rescheduleReason,
+                cancelReason = sc.cancelReason,
+                noShowReason = sc.noShowReason,
+                rescheduledBy = sc.rescheduledBy,
+                cancelledBy = sc.cancelledBy,
+                noShowReportedBy = sc.noShowReportedBy,
+                userConfirmedCompletion = sc.id in userConfirmedClassIds,
+                partnerConfirmedCompletion = sc.id in partnerConfirmedClassIds,
+                firstConfirmedAt = firstConfirmedAtByClassId[sc.id]
             )
         }
         completedClassIds.addAll(creditedClassIds)
 
-        val active = filterActiveScheduledClasses(
-            syncedClasses = mapped,
-            creditedClassIds = creditedClassIds,
-            completedClassIds = completedClassIds,
-            cancelledClassIds = cancelledClassIds
-        ).toMutableList()
-        val activeIds = active.mapTo(mutableSetOf()) { it.id }
+        val allMerged = mapped.toMutableList()
+        val mappedIds = allMerged.mapTo(mutableSetOf()) { it.id }
         previousPending.forEach { pending ->
-            if (pending.id !in activeIds &&
+            if (pending.id !in mappedIds &&
                 pending.id !in completedClassIds &&
                 pending.id !in cancelledClassIds &&
+                pending.id !in noShowClassIds &&
                 pending.id !in creditedClassIds &&
                 isActiveScheduledClass(pending)
             ) {
-                active.add(0, pending)
+                allMerged.add(0, pending)
             }
         }
+        allScheduledClasses.clear()
+        allScheduledClasses.addAll(allMerged.distinctBy { it.id })
+
+        val active = filterActiveScheduledClasses(
+            syncedClasses = allMerged,
+            creditedClassIds = creditedClassIds,
+            completedClassIds = completedClassIds,
+            cancelledClassIds = cancelledClassIds,
+            noShowClassIds = noShowClassIds
+        )
 
         scheduledClasses.clear()
         scheduledClasses.addAll(active.distinctBy { it.id })
 
         rateSheetClass?.let { openCls ->
-            if (openCls.id in completedClassIds || openCls.id in cancelledClassIds) {
+            if (openCls.id in completedClassIds || openCls.id in cancelledClassIds || openCls.id in noShowClassIds) {
                 rateSheetClass = null
             }
         }
@@ -848,6 +918,7 @@ class SkillCircleStore {
                 refreshChatMessages(uid, notifyNewMessages = hasHydratedInitialChat)
                 expireLocalSwapsAndSync(uid)
                 refreshSwaps(uid, notifyChanges = hasHydratedInitialSwaps)
+                finalizeTimedOutCompletionsAndSync(uid)
                 refreshScheduledClasses(uid)
                 startRealtimeSync(uid)
                 if (notificationsEnabled) {
@@ -966,7 +1037,10 @@ class SkillCircleStore {
         pendingClassSyncJobs.clear()
         completedClassIds.clear()
         cancelledClassIds.clear()
+        noShowClassIds.clear()
         userConfirmedClassIds.clear()
+        partnerConfirmedClassIds.clear()
+        firstConfirmedAtByClassId.clear()
         inFlightClassCompletionIds.clear()
         scheduledClassesMutationSeq = 0L
         pendingWorkshopIds.clear()
@@ -1025,6 +1099,7 @@ class SkillCircleStore {
         swaps.clear()
         threads.clear()
         scheduledClasses.clear()
+        allScheduledClasses.clear()
         historyItems.clear()
         starterCredits = WEEKLY_CREDITS_ALLOWANCE
         creditLedger.clear()
@@ -1213,6 +1288,7 @@ class SkillCircleStore {
                 lastBackendError = null
                 backendStatus = if (userId != null) BackendStatus.CONNECTED else BackendStatus.DISCONNECTED
                 if (userId != null) {
+                    finalizeTimedOutCompletionsAndSync(userId)
                     startRealtimeSync(userId)
                     refreshSecondaryFeatures(userId)
                 }
@@ -2054,6 +2130,7 @@ class SkillCircleStore {
             swaps.clear()
             threads.clear()
             scheduledClasses.clear()
+            allScheduledClasses.clear()
             historyItems.clear()
             creditLedger.clear()
             hasSyncedCreditLedger = false
@@ -2172,7 +2249,8 @@ class SkillCircleStore {
         applyScheduledClassRows(
             rows = snapshot.scheduledClasses,
             creditedClassIds = extractCreditedClassIds(creditLedger),
-            confirmedClassIds = snapshot.confirmedClassIds
+            confirmedClassIds = snapshot.confirmedClassIds,
+            completionRows = snapshot.classCompletions
         )
 
         val nextMentorBookmarks = snapshot.bookmarks
@@ -4268,12 +4346,22 @@ class SkillCircleStore {
                             completedAt = row.completedAt,
                             classDate = resolvedDate?.toIsoDateString() ?: row.classDate
                         )
-                        if (isActiveScheduledClass(mappedClass) && mappedClass.id !in completedClassIds && mappedClass.id !in cancelledClassIds) {
+                        if (isActiveScheduledClass(mappedClass) &&
+                            mappedClass.id !in completedClassIds &&
+                            mappedClass.id !in cancelledClassIds &&
+                            mappedClass.id !in noShowClassIds
+                        ) {
                             val existingClassIdx = scheduledClasses.indexOfFirst { it.id == mappedClass.id }
                             if (existingClassIdx >= 0) {
                                 scheduledClasses[existingClassIdx] = mappedClass
                             } else {
                                 scheduledClasses.add(0, mappedClass)
+                            }
+                            val allIdx = allScheduledClasses.indexOfFirst { it.id == mappedClass.id }
+                            if (allIdx >= 0) {
+                                allScheduledClasses[allIdx] = mappedClass
+                            } else {
+                                allScheduledClasses.add(0, mappedClass)
                             }
                         }
                     }
@@ -4340,6 +4428,7 @@ class SkillCircleStore {
             classDate = resolvedDate?.toIsoDateString()
         )
         scheduledClasses.add(0, newClass)
+        allScheduledClasses.add(0, newClass)
         val syncJob = backendScope.launch {
             try {
                 supabase.upsertScheduledClass(
@@ -4369,6 +4458,7 @@ class SkillCircleStore {
                     val rolledBack = rollbackScheduledClass(scheduledClasses, newClass.id)
                     scheduledClasses.clear()
                     scheduledClasses.addAll(rolledBack)
+                    allScheduledClasses.removeAll { it.id == newClass.id }
                     if (isDoubleBookingError(err)) {
                         showToast(DOUBLE_BOOKING_ERROR_MESSAGE)
                     } else {
@@ -4840,10 +4930,21 @@ class SkillCircleStore {
         }
     }
 
-    fun cancelScheduledClass(scheduledClass: ScheduledClass) {
+    fun cancelScheduledClass(
+        scheduledClass: ScheduledClass,
+        reason: String = ""
+    ) {
         val uid = requireSignedInUser() ?: return
         if (scheduledClass.id in completedClassIds || scheduledClass.status == ScheduledClassStatus.COMPLETED) {
             showToast("Completed classes cannot be cancelled.")
+            return
+        }
+        if (scheduledClass.id in noShowClassIds || scheduledClass.status == ScheduledClassStatus.NO_SHOW) {
+            showToast("No-show classes cannot be cancelled.")
+            return
+        }
+        validateTextLength(reason, "Reason", MAX_REPORT_REASON_LENGTH, required = false)?.let {
+            showToast(it)
             return
         }
         if (scheduledClass.id in cancelledClassIds || scheduledClass.status == ScheduledClassStatus.CANCELLED) {
@@ -4852,19 +4953,93 @@ class SkillCircleStore {
         }
         backendScope.launch {
             pendingClassSyncJobs[scheduledClass.id]?.join()
-            supabase.cancelScheduledClass(scheduledClass.id)
-                .onSuccess {
+            supabase.cancelScheduledClass(scheduledClass.id, reason)
+                .onSuccess { result ->
                     if (currentUserId != uid) return@onSuccess
                     cancelledClassIds.add(scheduledClass.id)
+                    userConfirmedClassIds.remove(scheduledClass.id)
+                    partnerConfirmedClassIds.remove(scheduledClass.id)
+                    firstConfirmedAtByClassId.remove(scheduledClass.id)
                     scheduledClasses.removeAll { it.id == scheduledClass.id }
+                    val allIdx = allScheduledClasses.indexOfFirst { it.id == scheduledClass.id }
+                    if (allIdx >= 0) {
+                        allScheduledClasses[allIdx] = allScheduledClasses[allIdx].copy(
+                            status = ScheduledClassStatus.CANCELLED,
+                            cancelReason = result.cancelReason.ifBlank { reason.trim() },
+                            cancelledBy = uid,
+                            userConfirmedCompletion = false,
+                            partnerConfirmedCompletion = false,
+                            firstConfirmedAt = null
+                        )
+                    }
                     if (rateSheetClass?.id == scheduledClass.id) rateSheetClass = null
                     scheduledClassesMutationSeq += 1
                     refreshScheduledClasses(uid)
+                    refreshNotifications(uid)
                     showToast("Class cancelled.")
                 }
                 .onFailure { err ->
                     refreshScheduledClasses(uid)
                     reportBackendError("Cancel class", err)
+                }
+        }
+    }
+
+    fun reportNoShowClass(
+        scheduledClass: ScheduledClass,
+        reason: String = ""
+    ) {
+        val uid = requireSignedInUser() ?: return
+        if (scheduledClass.partnerId.isNullOrBlank()) {
+            showToast("No-show can only be reported on peer sessions.")
+            return
+        }
+        if (scheduledClass.id in completedClassIds || scheduledClass.status == ScheduledClassStatus.COMPLETED) {
+            showToast("Completed classes cannot be marked as no-show.")
+            return
+        }
+        if (scheduledClass.id in cancelledClassIds || scheduledClass.status == ScheduledClassStatus.CANCELLED) {
+            showToast("Cancelled classes cannot be marked as no-show.")
+            return
+        }
+        if (scheduledClass.id in noShowClassIds || scheduledClass.status == ScheduledClassStatus.NO_SHOW) {
+            scheduledClasses.removeAll { it.id == scheduledClass.id }
+            return
+        }
+        validateTextLength(reason, "Reason", MAX_REPORT_REASON_LENGTH, required = false)?.let {
+            showToast(it)
+            return
+        }
+        backendScope.launch {
+            pendingClassSyncJobs[scheduledClass.id]?.join()
+            supabase.reportNoShowClass(scheduledClass.id, reason)
+                .onSuccess { result ->
+                    if (currentUserId != uid) return@onSuccess
+                    noShowClassIds.add(scheduledClass.id)
+                    userConfirmedClassIds.remove(scheduledClass.id)
+                    partnerConfirmedClassIds.remove(scheduledClass.id)
+                    firstConfirmedAtByClassId.remove(scheduledClass.id)
+                    scheduledClasses.removeAll { it.id == scheduledClass.id }
+                    val allIdx = allScheduledClasses.indexOfFirst { it.id == scheduledClass.id }
+                    if (allIdx >= 0) {
+                        allScheduledClasses[allIdx] = allScheduledClasses[allIdx].copy(
+                            status = ScheduledClassStatus.NO_SHOW,
+                            noShowReason = result.noShowReason.ifBlank { reason.trim() },
+                            noShowReportedBy = uid,
+                            userConfirmedCompletion = false,
+                            partnerConfirmedCompletion = false,
+                            firstConfirmedAt = null
+                        )
+                    }
+                    if (rateSheetClass?.id == scheduledClass.id) rateSheetClass = null
+                    scheduledClassesMutationSeq += 1
+                    refreshScheduledClasses(uid)
+                    refreshNotifications(uid)
+                    showToast("No-show reported. No credit moved.")
+                }
+                .onFailure { err ->
+                    refreshScheduledClasses(uid)
+                    reportBackendError("Report no-show", err)
                 }
         }
     }
@@ -4880,13 +5055,19 @@ class SkillCircleStore {
             showToast(it)
             return
         }
+        val firstConfirmed = firstConfirmedAtByClassId[scheduledClass.id] ?: scheduledClass.firstConfirmedAt
+        val nowMs = currentEpochMillis()
+        clockNowMs = nowMs
         val guard = evaluateClassCompletionGuard(
             scheduledClass = scheduledClass,
             completedClassIds = completedClassIds,
             cancelledClassIds = cancelledClassIds,
             creditedClassIds = extractCreditedClassIds(creditLedger),
             userConfirmedClassIds = userConfirmedClassIds,
-            inFlightClassIds = inFlightClassCompletionIds
+            inFlightClassIds = inFlightClassCompletionIds,
+            noShowClassIds = noShowClassIds,
+            firstConfirmedAtIso = firstConfirmed,
+            nowEpochMillis = nowMs
         )
         rateSheetClass = null
         when (guard) {
@@ -4896,6 +5077,11 @@ class SkillCircleStore {
                 showToast("Cancelled classes cannot be completed.")
                 return
             }
+            ClassCompletionGuard.NO_SHOW -> {
+                scheduledClasses.removeAll { it.id == scheduledClass.id }
+                showToast("No-show classes cannot be completed.")
+                return
+            }
             ClassCompletionGuard.ALREADY_COMPLETED -> {
                 completedClassIds.add(scheduledClass.id)
                 scheduledClasses.removeAll { it.id == scheduledClass.id }
@@ -4903,7 +5089,7 @@ class SkillCircleStore {
                 return
             }
             ClassCompletionGuard.AWAITING_PARTNER -> {
-                showToast("Waiting for your partner to confirm completion.")
+                showToast("Waiting for your partner to confirm (auto-confirms after 48h).")
                 return
             }
             ClassCompletionGuard.ALLOW -> Unit
@@ -4928,13 +5114,36 @@ class SkillCircleStore {
                             scheduledClasses.removeAll { it.id == scheduledClass.id }
                             showToast("Cancelled classes cannot be completed.")
                         }
+                        serverStatus == ScheduledClassStatus.NO_SHOW.wireValue -> {
+                            noShowClassIds.add(scheduledClass.id)
+                            scheduledClasses.removeAll { it.id == scheduledClass.id }
+                            showToast("No-show classes cannot be completed.")
+                        }
                         result.awaitingPartnerConfirmation -> {
                             userConfirmedClassIds.add(scheduledClass.id)
+                            val confirmTs = firstConfirmedAtByClassId[scheduledClass.id]
+                                ?: formatEpochMillisAsIsoUtc(currentEpochMillis())
+                            firstConfirmedAtByClassId[scheduledClass.id] = confirmTs
+                            val allIdx = allScheduledClasses.indexOfFirst { it.id == scheduledClass.id }
+                            if (allIdx >= 0) {
+                                allScheduledClasses[allIdx] = allScheduledClasses[allIdx].copy(
+                                    userConfirmedCompletion = true,
+                                    firstConfirmedAt = confirmTs
+                                )
+                            }
+                            val activeIdx = scheduledClasses.indexOfFirst { it.id == scheduledClass.id }
+                            if (activeIdx >= 0) {
+                                scheduledClasses[activeIdx] = scheduledClasses[activeIdx].copy(
+                                    userConfirmedCompletion = true,
+                                    firstConfirmedAt = confirmTs
+                                )
+                            }
+                            refreshNotifications(uid)
                             showToast(
                                 if (result.duplicate) {
-                                    "Waiting for your partner to confirm completion."
+                                    "Waiting for your partner to confirm (auto-confirms after 48h)."
                                 } else {
-                                    "Rating saved! Credit unlocks once your partner confirms too."
+                                    "Rating saved! Credit unlocks once both confirm or after 48h."
                                 }
                             )
                         }
@@ -5613,6 +5822,14 @@ class SkillCircleStore {
         reason: String
     ) {
         val uid = requireSignedInUser() ?: return
+        if (!isActiveScheduledClass(scheduledClass) ||
+            scheduledClass.id in completedClassIds ||
+            scheduledClass.id in cancelledClassIds ||
+            scheduledClass.id in noShowClassIds
+        ) {
+            showToast("Completed, cancelled, or no-show classes cannot be rescheduled.")
+            return
+        }
         val targetDate = resolveScheduledClassDateFromParts(year, monthName, dayOfMonth)
         if (targetDate == null) {
             showToast("Please choose a valid date.")
@@ -5631,6 +5848,7 @@ class SkillCircleStore {
             return
         }
         backendScope.launch {
+            pendingClassSyncJobs[scheduledClass.id]?.join()
             supabase.rescheduleScheduledClass(
                 classId = scheduledClass.id,
                 monthName = monthName,
@@ -5639,7 +5857,13 @@ class SkillCircleStore {
                 timingLabel = timingLabel,
                 reason = reason
             ).onSuccess {
+                if (currentUserId != uid) return@onSuccess
+                userConfirmedClassIds.remove(scheduledClass.id)
+                partnerConfirmedClassIds.remove(scheduledClass.id)
+                firstConfirmedAtByClassId.remove(scheduledClass.id)
+                scheduledClassesMutationSeq += 1
                 refreshScheduledClasses(uid)
+                refreshNotifications(uid)
                 showToast("Class rescheduled to $dayOfMonth $monthName.")
             }.onFailure {
                 if (isDoubleBookingError(it)) {

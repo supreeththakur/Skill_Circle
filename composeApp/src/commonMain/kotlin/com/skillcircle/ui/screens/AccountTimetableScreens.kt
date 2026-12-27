@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,31 +67,42 @@ import com.skillcircle.model.MAX_BIO_LENGTH
 import com.skillcircle.model.MAX_CLASS_TOPIC_LENGTH
 import com.skillcircle.model.MAX_EMAIL_LENGTH
 import com.skillcircle.model.MAX_PASSWORD_LENGTH
+import com.skillcircle.model.MAX_REPORT_REASON_LENGTH
 import com.skillcircle.model.MAX_REVIEW_LENGTH
 import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
 import com.skillcircle.model.MAX_WORK_LINK_LENGTH
-import com.skillcircle.model.PastClassPolicy
+import com.skillcircle.model.MONTH_NAMES
+import com.skillcircle.model.SESSION_COMPLETION_TIMEOUT_HOURS
 import com.skillcircle.model.ScheduledClass
+import com.skillcircle.model.ScheduledClassStatus
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
 import com.skillcircle.model.UiNotification
 import com.skillcircle.model.WEEKLY_CREDITS_ALLOWANCE
+import com.skillcircle.model.canCancelScheduledClass
+import com.skillcircle.model.canReportNoShowClass
+import com.skillcircle.model.canRescheduleScheduledClass
 import com.skillcircle.model.currentWeekDates
-import com.skillcircle.model.datesWithScheduledClassesInWeek
+import com.skillcircle.model.datesWithTimetableClassesInWeek
 import com.skillcircle.model.daysInGregorianMonth
-import com.skillcircle.model.filterScheduledClassesForDate
+import com.skillcircle.model.filterClassesForTimetableDate
+import com.skillcircle.model.formatCompletionTimeoutLabel
 import com.skillcircle.model.formatStartTimeDisplay
 import com.skillcircle.model.formatTimeRange12
 import com.skillcircle.model.formatWeekHeader
+import com.skillcircle.model.isActiveScheduledClass
+import com.skillcircle.model.isClassCompletionTimedOut
 import com.skillcircle.model.isCreditEarnedStatus
 import com.skillcircle.model.isCreditSpentStatus
-import com.skillcircle.model.isPastScheduledClass
 import com.skillcircle.model.parseStartTimeMinutes
+import com.skillcircle.model.resolveScheduledClassDate
+import com.skillcircle.model.resolveSessionReasonSummary
 import com.skillcircle.model.validateFutureScheduleProposal
 import com.skillcircle.model.validateTextLength
 import com.skillcircle.model.validateUsernameFull
 import com.skillcircle.model.validateWorkLink
 import com.skillcircle.platform.PlatformBackHandler
+import com.skillcircle.platform.currentEpochMillis
 import com.skillcircle.platform.currentLocalDate
 import com.skillcircle.platform.currentTimeMinutesOfDay
 import com.skillcircle.platform.currentTimezoneLabel
@@ -133,6 +145,40 @@ import com.skillcircle.ui.icons.WalletCardIcon
 
 // ==================== 11_TIMETABLE ====================
 
+private fun sessionStatusColors(status: ScheduledClassStatus): Pair<Color, Color> = when (status) {
+    ScheduledClassStatus.SCHEDULED -> SkillCircleColors.TagBlueBg to SkillCircleColors.TagBlueText
+    ScheduledClassStatus.RESCHEDULED -> SkillCircleColors.TagPeachBg to SkillCircleColors.TagPeachText
+    ScheduledClassStatus.COMPLETED -> SkillCircleColors.TagMintBg to SkillCircleColors.TagMintText
+    ScheduledClassStatus.CANCELLED -> Color(0xFFFFE5E5) to Color(0xFFB42318)
+    ScheduledClassStatus.NO_SHOW -> SkillCircleColors.Base to SkillCircleColors.Secondary
+}
+
+private fun sessionCompletionNote(cls: ScheduledClass, nowMs: Long): String? {
+    if (!isActiveScheduledClass(cls) || cls.partnerId.isNullOrBlank()) return null
+    return when {
+        cls.userConfirmedCompletion -> {
+            val timeoutLabel = formatCompletionTimeoutLabel(cls.firstConfirmedAt, nowMs)
+            when {
+                isClassCompletionTimedOut(cls.firstConfirmedAt, nowMs) ->
+                    "You confirmed · ${SESSION_COMPLETION_TIMEOUT_HOURS}h passed — tap to finalize"
+                timeoutLabel != null ->
+                    "You confirmed · Waiting on partner (auto-confirms in $timeoutLabel)"
+                else ->
+                    "You confirmed · Waiting on partner (auto-confirms after ${SESSION_COMPLETION_TIMEOUT_HOURS}h)"
+            }
+        }
+        cls.partnerConfirmedCompletion -> {
+            val timeoutLabel = formatCompletionTimeoutLabel(cls.firstConfirmedAt, nowMs)
+            if (timeoutLabel != null) {
+                "Partner confirmed · Confirm within $timeoutLabel"
+            } else {
+                "Partner confirmed · Confirm to release credit"
+            }
+        }
+        else -> null
+    }
+}
+
 @Composable
 fun TimeTableScreen(
     store: SkillCircleStore,
@@ -142,23 +188,30 @@ fun TimeTableScreen(
     val weekDates = remember(today) { currentWeekDates(today) }
     var selectedDayIdx by remember(today) { mutableIntStateOf(today.dayOfWeekMonday0()) }
     val selectedDate = weekDates.getOrElse(selectedDayIdx) { today }
+    var statusFilter by remember { mutableStateOf<ScheduledClassStatus?>(null) }
     var joinDialogClass by remember { mutableStateOf<ScheduledClass?>(null) }
+    var rescheduleDialogClass by remember { mutableStateOf<ScheduledClass?>(null) }
+    var cancelDialogClass by remember { mutableStateOf<ScheduledClass?>(null) }
+    var noShowDialogClass by remember { mutableStateOf<ScheduledClass?>(null) }
 
-    val allScheduledClasses = store.scheduledClasses.toList()
-    val weekDatesWithClasses = remember(allScheduledClasses, weekDates, today) {
-        datesWithScheduledClassesInWeek(
-            classes = allScheduledClasses,
+    LaunchedEffect(Unit) {
+        store.onTimeTableViewed()
+    }
+
+    val allClasses = store.allScheduledClasses.toList()
+    val nowMs = store.clockNowMs.takeIf { it > 0L } ?: currentEpochMillis()
+    val weekDatesWithClasses = remember(allClasses, weekDates, statusFilter) {
+        datesWithTimetableClassesInWeek(
+            classes = allClasses,
             weekDates = weekDates,
-            today = today,
-            pastPolicy = PastClassPolicy.INCLUDE_ALL
+            statusFilter = statusFilter
         )
     }
-    val dayClasses = remember(allScheduledClasses, selectedDate, today) {
-        filterScheduledClassesForDate(
-            classes = allScheduledClasses,
+    val dayClasses = remember(allClasses, selectedDate, statusFilter) {
+        filterClassesForTimetableDate(
+            classes = allClasses,
             selectedDate = selectedDate,
-            today = today,
-            pastPolicy = PastClassPolicy.INCLUDE_ALL
+            statusFilter = statusFilter
         )
     }
     val weekHeader = remember(weekDates) { formatWeekHeader(weekDates) }
@@ -256,6 +309,29 @@ fun TimeTableScreen(
             }
         }
 
+        // Lifecycle status filter strip (synced identically on both accounts)
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GlassChip(
+                    label = "All",
+                    selected = statusFilter == null,
+                    onClick = { statusFilter = null }
+                )
+                ScheduledClassStatus.entries.forEach { st ->
+                    GlassChip(
+                        label = st.label,
+                        selected = statusFilter == st,
+                        onClick = { statusFilter = st }
+                    )
+                }
+            }
+        }
+
         // Day Title
         item {
             Text(
@@ -275,14 +351,22 @@ fun TimeTableScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (isSelectedDatePast) "No classes on this day" else "No scheduled classes",
+                            text = if (statusFilter != null) {
+                                "No ${statusFilter?.label?.lowercase()} classes"
+                            } else if (isSelectedDatePast) {
+                                "No classes on this day"
+                            } else {
+                                "No scheduled classes"
+                            },
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = SkillCircleColors.Ink
                         )
                         Text(
-                            text = if (isSelectedDatePast) {
-                                "Completed and cancelled classes stay cleared after sync. There are no uncompleted classes from $fullDayTitle."
+                            text = if (statusFilter != null) {
+                                "Try selecting All to view every session on $fullDayTitle."
+                            } else if (isSelectedDatePast) {
+                                "There are no sessions recorded for $fullDayTitle."
                             } else {
                                 "You have no classes scheduled for $fullDayTitle. Tap + to schedule a new session."
                             },
@@ -293,16 +377,16 @@ fun TimeTableScreen(
                 }
             }
         }
-        itemsIndexed(dayClasses, key = { _, cls -> cls.id }) { index, cls ->
-            val isPast = isPastScheduledClass(cls, today)
-            val kind = if (isPast) "Past" else "Session"
-            val (tagBg, tagFg) = if (isPast) {
-                SkillCircleColors.Base to SkillCircleColors.Secondary
-            } else {
-                SkillCircleColors.TagBlueBg to SkillCircleColors.TagBlueText
-            }
+        itemsIndexed(dayClasses, key = { _, cls -> cls.id }) { _, cls ->
+            val active = isActiveScheduledClass(cls)
+            val (tagBg, tagFg) = sessionStatusColors(cls.status)
             val startHour = formatStartTimeDisplay(cls.timingLabel)
-            val showMarkCompleted = isPast || (selectedDate == today && index == 0)
+            val reasonText = resolveSessionReasonSummary(cls)
+            val completionNote = sessionCompletionNote(cls, nowMs)
+            val canFinalizeTimeout = active &&
+                cls.userConfirmedCompletion &&
+                isClassCompletionTimedOut(cls.firstConfirmedAt, nowMs)
+            val waitingForPartner = active && cls.userConfirmedCompletion && !canFinalizeTimeout
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -320,7 +404,7 @@ fun TimeTableScreen(
                     cornerRadius = 22.dp,
                     contentPadding = PaddingValues(16.dp),
                     onClick = {
-                        if (showMarkCompleted) store.rateSheetClass = cls else joinDialogClass = cls
+                        if (active) joinDialogClass = cls
                     }
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -330,11 +414,16 @@ fun TimeTableScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             GlassTag(
-                                text = kind,
+                                text = cls.status.label,
                                 backgroundColor = tagBg,
                                 textColor = tagFg
                             )
-                            if (showMarkCompleted) {
+                            if (active && !waitingForPartner) {
+                                val ctaLabel = when {
+                                    canFinalizeTimeout -> "Finalize"
+                                    cls.partnerConfirmedCompletion -> "Confirm done"
+                                    else -> "Complete"
+                                }
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
@@ -344,29 +433,18 @@ fun TimeTableScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "Mark completed",
+                                        text = ctaLabel,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Color.White
                                     )
                                 }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.85f))
-                                        .border(0.8.dp, Color.White, CircleShape)
-                                        .clickable { joinDialogClass = cls }
-                                        .padding(horizontal = 16.dp, vertical = 7.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Join",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = SkillCircleColors.Ink
-                                    )
-                                }
+                            } else if (waitingForPartner) {
+                                GlassTag(
+                                    text = "Pending",
+                                    backgroundColor = SkillCircleColors.Base,
+                                    textColor = SkillCircleColors.Secondary
+                                )
                             }
                         }
 
@@ -388,6 +466,49 @@ fun TimeTableScreen(
                             fontSize = 12.sp,
                             color = SkillCircleColors.Faint
                         )
+                        if (completionNote != null) {
+                            Text(
+                                text = completionNote,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SkillCircleColors.TagBlueText
+                            )
+                        }
+                        if (reasonText != null) {
+                            Text(
+                                text = reasonText,
+                                fontSize = 12.sp,
+                                color = SkillCircleColors.Secondary
+                            )
+                        }
+                        if (active) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (canRescheduleScheduledClass(cls)) {
+                                    GlassChip(
+                                        label = "Reschedule",
+                                        selected = false,
+                                        onClick = { rescheduleDialogClass = cls }
+                                    )
+                                }
+                                if (canCancelScheduledClass(cls)) {
+                                    GlassChip(
+                                        label = "Cancel",
+                                        selected = false,
+                                        onClick = { cancelDialogClass = cls }
+                                    )
+                                }
+                                if (canReportNoShowClass(cls)) {
+                                    GlassChip(
+                                        label = "No-show",
+                                        selected = false,
+                                        onClick = { noShowDialogClass = cls }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -397,13 +518,333 @@ fun TimeTableScreen(
     joinDialogClass?.let { cls ->
         JoinClassGlassDialog(
             scheduledClass = cls,
+            statusNote = sessionCompletionNote(cls, nowMs),
+            reasonNote = resolveSessionReasonSummary(cls),
             onMarkCompleted = {
                 joinDialogClass = null
                 store.rateSheetClass = cls
             },
+            onReschedule = if (canRescheduleScheduledClass(cls)) {
+                {
+                    joinDialogClass = null
+                    rescheduleDialogClass = cls
+                }
+            } else null,
+            onCancel = if (canCancelScheduledClass(cls)) {
+                {
+                    joinDialogClass = null
+                    cancelDialogClass = cls
+                }
+            } else null,
+            onReportNoShow = if (canReportNoShowClass(cls)) {
+                {
+                    joinDialogClass = null
+                    noShowDialogClass = cls
+                }
+            } else null,
             onDismiss = { joinDialogClass = null }
         )
     }
+
+    rescheduleDialogClass?.let { cls ->
+        RescheduleClassDialog(
+            scheduledClass = cls,
+            onConfirm = { monthName, dayOfMonth, year, timingLabel, reason ->
+                rescheduleDialogClass = null
+                store.rescheduleScheduledClass(
+                    scheduledClass = cls,
+                    monthName = monthName,
+                    dayOfMonth = dayOfMonth,
+                    year = year,
+                    timingLabel = timingLabel,
+                    reason = reason
+                )
+            },
+            onDismiss = { rescheduleDialogClass = null }
+        )
+    }
+
+    cancelDialogClass?.let { cls ->
+        CancelClassDialog(
+            scheduledClass = cls,
+            onConfirm = { reason ->
+                cancelDialogClass = null
+                store.cancelScheduledClass(cls, reason)
+            },
+            onDismiss = { cancelDialogClass = null }
+        )
+    }
+
+    noShowDialogClass?.let { cls ->
+        NoShowClassDialog(
+            scheduledClass = cls,
+            onConfirm = { reason ->
+                noShowDialogClass = null
+                store.reportNoShowClass(cls, reason)
+            },
+            onDismiss = { noShowDialogClass = null }
+        )
+    }
+}
+
+@Composable
+private fun RescheduleClassDialog(
+    scheduledClass: ScheduledClass,
+    onConfirm: (monthName: String, dayOfMonth: Int, year: Int, timingLabel: String, reason: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    PlatformBackHandler(enabled = true) { onDismiss() }
+    val today = remember { currentLocalDate() }
+    val initialDate = remember(scheduledClass.id) {
+        val current = resolveScheduledClassDate(scheduledClass)
+        if (current != null && current >= today) current else today.plusDays(1)
+    }
+    var monthIndex by remember(scheduledClass.id) { mutableIntStateOf(initialDate.month - 1) }
+    var year by remember(scheduledClass.id) { mutableIntStateOf(initialDate.year) }
+    var day by remember(scheduledClass.id) { mutableIntStateOf(initialDate.dayOfMonth) }
+    val initialMinutes = remember(scheduledClass.id) {
+        val parsed = parseStartTimeMinutes(scheduledClass.timingLabel)
+        if (parsed in 0..1439) parsed else 16 * 60
+    }
+    var hour24 by remember(scheduledClass.id) { mutableIntStateOf(initialMinutes / 60) }
+    var minute by remember(scheduledClass.id) { mutableIntStateOf(initialMinutes % 60) }
+    var reason by remember(scheduledClass.id) { mutableStateOf("") }
+    var errorText by remember(scheduledClass.id) { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = "Reschedule class",
+                fontWeight = FontWeight.Bold,
+                fontSize = 19.sp,
+                color = SkillCircleColors.Ink
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "${scheduledClass.topic} with ${scheduledClass.partnerName}",
+                    fontSize = 13.sp,
+                    color = SkillCircleColors.Secondary
+                )
+                SkillCircleCalendarCard(
+                    monthIndex = monthIndex,
+                    year = year,
+                    selectedDay = day,
+                    showYearInTitle = true,
+                    minDate = today,
+                    onPreviousMonth = {
+                        if (monthIndex == 0) {
+                            monthIndex = 11
+                            year -= 1
+                        } else {
+                            monthIndex -= 1
+                        }
+                        day = day.coerceAtMost(daysInGregorianMonth(year, monthIndex + 1))
+                    },
+                    onNextMonth = {
+                        if (monthIndex == 11) {
+                            monthIndex = 0
+                            year += 1
+                        } else {
+                            monthIndex += 1
+                        }
+                        day = day.coerceAtMost(daysInGregorianMonth(year, monthIndex + 1))
+                    },
+                    onDayClick = {
+                        day = it
+                        errorText = null
+                    }
+                )
+                SkillCircleTimePickerControls(
+                    hour24 = hour24,
+                    minute = minute,
+                    onTimeChange = { h, m ->
+                        hour24 = h
+                        minute = m
+                        errorText = null
+                    }
+                )
+                GlassTextField(
+                    value = reason,
+                    onValueChange = { if (it.length <= MAX_REPORT_REASON_LENGTH) reason = it },
+                    placeholder = "Reason for rescheduling (optional)",
+                    singleLine = false,
+                    height = 76.dp,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                Text(
+                    text = "Your partner will be notified. Any pending completion confirmation resets.",
+                    fontSize = 11.sp,
+                    color = SkillCircleColors.Faint
+                )
+                if (errorText != null) {
+                    Text(
+                        text = errorText.orEmpty(),
+                        fontSize = 12.sp,
+                        color = Color(0xFFB42318),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = "Save new time",
+                height = 44.dp,
+                fontSize = 14,
+                onClick = {
+                    val targetDate = CalendarDate(year, monthIndex + 1, day)
+                    val timing = formatTimeRange12(hour24, minute, durationMinutes = 60)
+                    val err = validateFutureScheduleProposal(
+                        date = targetDate,
+                        timingLabel = timing,
+                        today = currentLocalDate(),
+                        nowMinutesOfDay = currentTimeMinutesOfDay()
+                    )
+                    if (err != null) {
+                        errorText = err
+                    } else {
+                        onConfirm(MONTH_NAMES[monthIndex], day, year, timing, reason.trim())
+                    }
+                },
+                modifier = Modifier.width(156.dp)
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = SkillCircleColors.Secondary, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun CancelClassDialog(
+    scheduledClass: ScheduledClass,
+    onConfirm: (reason: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    PlatformBackHandler(enabled = true) { onDismiss() }
+    var reason by remember(scheduledClass.id) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = "Cancel class",
+                fontWeight = FontWeight.Bold,
+                fontSize = 19.sp,
+                color = SkillCircleColors.Ink
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Cancel \"${scheduledClass.topic}\" with ${scheduledClass.partnerName}?",
+                    fontSize = 14.sp,
+                    color = SkillCircleColors.Ink
+                )
+                GlassTextField(
+                    value = reason,
+                    onValueChange = { if (it.length <= MAX_REPORT_REASON_LENGTH) reason = it },
+                    placeholder = "Reason for cancelling (optional)",
+                    singleLine = false,
+                    height = 84.dp,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                Text(
+                    text = "Your partner will be notified with your reason. No credit moves.",
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Faint
+                )
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = "Cancel class",
+                height = 44.dp,
+                fontSize = 14,
+                onClick = { onConfirm(reason.trim()) },
+                modifier = Modifier.width(146.dp)
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Keep class", color = SkillCircleColors.Secondary, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun NoShowClassDialog(
+    scheduledClass: ScheduledClass,
+    onConfirm: (reason: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    PlatformBackHandler(enabled = true) { onDismiss() }
+    var reason by remember(scheduledClass.id) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkillCircleColors.Base,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = "Report no-show",
+                fontWeight = FontWeight.Bold,
+                fontSize = 19.sp,
+                color = SkillCircleColors.Ink
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Mark \"${scheduledClass.topic}\" with ${scheduledClass.partnerName} as a no-show?",
+                    fontSize = 14.sp,
+                    color = SkillCircleColors.Ink
+                )
+                GlassTextField(
+                    value = reason,
+                    onValueChange = { if (it.length <= MAX_REPORT_REASON_LENGTH) reason = it },
+                    placeholder = "Details / reason (optional)",
+                    singleLine = false,
+                    height = 84.dp,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                Text(
+                    text = "Your partner will be notified and no credit will move.",
+                    fontSize = 12.sp,
+                    color = SkillCircleColors.Faint
+                )
+            }
+        },
+        confirmButton = {
+            PrimaryButton(
+                text = "Mark no-show",
+                height = 44.dp,
+                fontSize = 14,
+                onClick = { onConfirm(reason.trim()) },
+                modifier = Modifier.width(146.dp)
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Back", color = SkillCircleColors.Secondary, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }
 
 // ==================== 12_RATE_CLASS BOTTOM SHEET ====================
@@ -491,14 +932,26 @@ fun RateClassSheet(
                     Spacer(Modifier.height(14.dp))
 
                     Text(
-                        text = "Class completed",
+                        text = if (scheduledClass.partnerId != null) {
+                            "Confirm completion"
+                        } else {
+                            "Class completed"
+                        },
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         color = SkillCircleColors.Ink
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "1 credit moved for ${scheduledClass.partnerName.substringBefore(" ")}. Balance: $balanceAfter",
+                        text = if (scheduledClass.partnerId != null) {
+                            if (scheduledClass.partnerConfirmedCompletion) {
+                                "Your partner confirmed — +1 credit unlocks on submit."
+                            } else {
+                                "1 credit moves once both confirm or after ${SESSION_COMPLETION_TIMEOUT_HOURS}h."
+                            }
+                        } else {
+                            "1 credit moved for ${scheduledClass.partnerName.substringBefore(" ")}. Balance: $balanceAfter"
+                        },
                         fontSize = 14.sp,
                         color = SkillCircleColors.Secondary
                     )

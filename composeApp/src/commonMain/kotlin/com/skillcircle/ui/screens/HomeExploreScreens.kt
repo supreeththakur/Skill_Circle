@@ -695,9 +695,21 @@ private fun BestMatchGlassCard(
 fun JoinClassGlassDialog(
     scheduledClass: ScheduledClass,
     onMarkCompleted: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onReschedule: (() -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
+    onReportNoShow: (() -> Unit)? = null,
+    statusNote: String? = null,
+    reasonNote: String? = null
 ) {
     PlatformBackHandler(enabled = true) { onDismiss() }
+
+    val isPeer = !scheduledClass.partnerId.isNullOrBlank()
+    val creditNote = if (isPeer) {
+        "1 time credit moves only after both sides confirm (or 48h after the first confirmation)."
+    } else {
+        "1 time credit transfers when the session is marked completed."
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -728,16 +740,73 @@ fun JoinClassGlassDialog(
                     fontSize = 14.sp,
                     color = SkillCircleColors.Secondary
                 )
+                if (!statusNote.isNullOrBlank()) {
+                    Text(
+                        text = statusNote,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkillCircleColors.TagBlueText
+                    )
+                }
+                if (!reasonNote.isNullOrBlank()) {
+                    Text(
+                        text = reasonNote,
+                        fontSize = 12.sp,
+                        color = SkillCircleColors.Secondary
+                    )
+                }
                 Text(
-                    text = "1 time credit transfers smoothly when the session is marked completed.",
+                    text = creditNote,
                     fontSize = 13.sp,
                     color = SkillCircleColors.Faint
                 )
+                if (onReschedule != null || onCancel != null || onReportNoShow != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onReschedule != null) {
+                            TextButton(onClick = onReschedule) {
+                                Text(
+                                    "Reschedule",
+                                    color = SkillCircleColors.Ink,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                        if (onCancel != null) {
+                            TextButton(onClick = onCancel) {
+                                Text(
+                                    "Cancel",
+                                    color = Color(0xFFB42318),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                        if (onReportNoShow != null) {
+                            TextButton(onClick = onReportNoShow) {
+                                Text(
+                                    "No-show",
+                                    color = SkillCircleColors.Secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             PrimaryButton(
-                text = "Mark completed",
+                text = if (scheduledClass.partnerConfirmedCompletion && !scheduledClass.userConfirmedCompletion) {
+                    "Confirm done"
+                } else {
+                    "Mark completed"
+                },
                 height = 44.dp,
                 fontSize = 14,
                 onClick = onMarkCompleted,

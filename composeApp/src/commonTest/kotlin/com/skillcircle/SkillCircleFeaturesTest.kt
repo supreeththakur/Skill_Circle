@@ -54,6 +54,19 @@ import com.skillcircle.model.MAX_SWAP_NOTE_LENGTH
 import com.skillcircle.model.RESERVED_USERNAMES
 import com.skillcircle.model.ScheduledClass
 import com.skillcircle.model.ScheduledClassStatus
+import com.skillcircle.model.ClassCompletionGuard
+import com.skillcircle.model.SESSION_COMPLETION_TIMEOUT_MILLIS
+import com.skillcircle.model.canCancelScheduledClass
+import com.skillcircle.model.canReportNoShowClass
+import com.skillcircle.model.canRescheduleScheduledClass
+import com.skillcircle.model.datesWithTimetableClassesInWeek
+import com.skillcircle.model.evaluateClassCompletionGuard
+import com.skillcircle.model.filterClassesForTimetableDate
+import com.skillcircle.model.formatCompletionTimeoutLabel
+import com.skillcircle.model.isActiveScheduledClass
+import com.skillcircle.model.isClassCompletionTimedOut
+import com.skillcircle.model.isTerminalScheduledClass
+import com.skillcircle.model.resolveSessionReasonSummary
 import com.skillcircle.model.SwapEntry
 import com.skillcircle.model.SwapStatus
 import com.skillcircle.model.SwapTab
@@ -1690,5 +1703,165 @@ class SkillCircleFeaturesTest {
         assertEquals(DOUBLE_BOOKING_ERROR_MESSAGE, recipientConflict)
         assertTrue(isDoubleBookingError(IllegalStateException(DOUBLE_BOOKING_ERROR_MESSAGE)))
         assertFalse(isDoubleBookingError(IllegalStateException("Network timeout")))
+    }
+
+    @Test
+    fun sessionLifecycleStatusesGuardsTimeoutAndTimetableFiltersWork() {
+        // Wire parsing and labels for all 5 statuses
+        assertEquals(ScheduledClassStatus.SCHEDULED, ScheduledClassStatus.fromWire("scheduled"))
+        assertEquals(ScheduledClassStatus.RESCHEDULED, ScheduledClassStatus.fromWire("rescheduled"))
+        assertEquals(ScheduledClassStatus.CANCELLED, ScheduledClassStatus.fromWire("cancelled"))
+        assertEquals(ScheduledClassStatus.CANCELLED, ScheduledClassStatus.fromWire("canceled"))
+        assertEquals(ScheduledClassStatus.COMPLETED, ScheduledClassStatus.fromWire("completed"))
+        assertEquals(ScheduledClassStatus.NO_SHOW, ScheduledClassStatus.fromWire("no_show"))
+        assertEquals(ScheduledClassStatus.NO_SHOW, ScheduledClassStatus.fromWire("no-show"))
+        assertEquals("No-show", ScheduledClassStatus.NO_SHOW.label)
+        assertEquals("Rescheduled", ScheduledClassStatus.RESCHEDULED.label)
+
+        val baseTimeMs = 1_798_200_000_000L
+        val firstConfirmIso = formatEpochMillisAsIsoUtc(baseTimeMs)
+        val beforeTimeoutMs = baseTimeMs + SESSION_COMPLETION_TIMEOUT_MILLIS - 30L * 60L * 1000L
+        val afterTimeoutMs = baseTimeMs + SESSION_COMPLETION_TIMEOUT_MILLIS + 1_000L
+
+        assertFalse(isClassCompletionTimedOut(firstConfirmIso, beforeTimeoutMs))
+        assertTrue(isClassCompletionTimedOut(firstConfirmIso, afterTimeoutMs))
+        assertFalse(isClassCompletionTimedOut(null, afterTimeoutMs))
+        assertEquals("Ready to auto-confirm", formatCompletionTimeoutLabel(firstConfirmIso, afterTimeoutMs))
+        assertEquals("30m", formatCompletionTimeoutLabel(firstConfirmIso, beforeTimeoutMs))
+
+        val day = CalendarDate(2026, 12, 28)
+        val otherDay = CalendarDate(2026, 12, 29)
+        val week = listOf(day, otherDay)
+
+        val scheduled = ScheduledClass(
+            id = "cls_sched",
+            monthName = "December",
+            dayOfMonth = 28,
+            year = 2026,
+            timingLabel = "10:00 - 11:00 am",
+            totalDays = 1,
+            gapDays = 0,
+            note = "",
+            partnerName = "Bob",
+            topic = "Guitar",
+            userId = "u1",
+            partnerId = "u2",
+            status = ScheduledClassStatus.SCHEDULED,
+            classDate = "2026-12-28"
+        )
+        val rescheduled = scheduled.copy(
+            id = "cls_resched",
+            timingLabel = "2:00 - 3:00 pm",
+            status = ScheduledClassStatus.RESCHEDULED,
+            rescheduleReason = "Flight delayed",
+            userConfirmedCompletion = true,
+            firstConfirmedAt = firstConfirmIso
+        )
+        val cancelled = scheduled.copy(
+            id = "cls_cancel",
+            timingLabel = "4:00 - 5:00 pm",
+            status = ScheduledClassStatus.CANCELLED,
+            cancelReason = "Sick day"
+        )
+        val noShow = scheduled.copy(
+            id = "cls_noshow",
+            timingLabel = "6:00 - 7:00 pm",
+            status = ScheduledClassStatus.NO_SHOW,
+            noShowReason = "Did not join call"
+        )
+        val completed = scheduled.copy(
+            id = "cls_done",
+            dayOfMonth = 29,
+            classDate = "2026-12-29",
+            status = ScheduledClassStatus.COMPLETED,
+            completedAt = firstConfirmIso
+        )
+        val solo = scheduled.copy(
+            id = "cls_solo",
+            partnerId = null
+        )
+
+        // Action permissions across lifecycle states
+        assertTrue(isActiveScheduledClass(scheduled))
+        assertTrue(isActiveScheduledClass(rescheduled))
+        assertTrue(isTerminalScheduledClass(cancelled))
+        assertTrue(isTerminalScheduledClass(noShow))
+        assertTrue(isTerminalScheduledClass(completed))
+        assertTrue(canRescheduleScheduledClass(scheduled))
+        assertTrue(canRescheduleScheduledClass(rescheduled))
+        assertFalse(canRescheduleScheduledClass(cancelled))
+        assertFalse(canRescheduleScheduledClass(noShow))
+        assertFalse(canRescheduleScheduledClass(completed))
+        assertTrue(canCancelScheduledClass(scheduled))
+        assertTrue(canCancelScheduledClass(rescheduled))
+        assertFalse(canCancelScheduledClass(noShow))
+        assertTrue(canReportNoShowClass(scheduled))
+        assertTrue(canReportNoShowClass(rescheduled))
+        assertFalse(canReportNoShowClass(solo))
+        assertFalse(canReportNoShowClass(completed))
+        assertFalse(canReportNoShowClass(cancelled))
+
+        // Reason summaries
+        assertEquals("Reschedule reason: Flight delayed", resolveSessionReasonSummary(rescheduled))
+        assertEquals("Cancel reason: Sick day", resolveSessionReasonSummary(cancelled))
+        assertEquals("No-show reason: Did not join call", resolveSessionReasonSummary(noShow))
+        assertNull(resolveSessionReasonSummary(scheduled))
+
+        // Completion guard: no-show blocked, waiting before timeout, allowed after timeout
+        assertEquals(
+            ClassCompletionGuard.NO_SHOW,
+            evaluateClassCompletionGuard(
+                scheduledClass = noShow,
+                completedClassIds = emptySet(),
+                cancelledClassIds = emptySet(),
+                creditedClassIds = emptySet(),
+                userConfirmedClassIds = emptySet(),
+                inFlightClassIds = emptySet(),
+                noShowClassIds = setOf(noShow.id)
+            )
+        )
+        assertEquals(
+            ClassCompletionGuard.AWAITING_PARTNER,
+            evaluateClassCompletionGuard(
+                scheduledClass = rescheduled,
+                completedClassIds = emptySet(),
+                cancelledClassIds = emptySet(),
+                creditedClassIds = emptySet(),
+                userConfirmedClassIds = setOf(rescheduled.id),
+                inFlightClassIds = emptySet(),
+                firstConfirmedAtIso = firstConfirmIso,
+                nowEpochMillis = beforeTimeoutMs
+            )
+        )
+        assertEquals(
+            ClassCompletionGuard.ALLOW,
+            evaluateClassCompletionGuard(
+                scheduledClass = rescheduled,
+                completedClassIds = emptySet(),
+                cancelledClassIds = emptySet(),
+                creditedClassIds = emptySet(),
+                userConfirmedClassIds = setOf(rescheduled.id),
+                inFlightClassIds = emptySet(),
+                firstConfirmedAtIso = firstConfirmIso,
+                nowEpochMillis = afterTimeoutMs
+            )
+        )
+
+        // Timetable filters preserve all 5 statuses chronologically for shared view
+        val all = listOf(noShow, cancelled, rescheduled, scheduled, completed)
+        assertEquals(
+            listOf("cls_sched", "cls_resched", "cls_cancel", "cls_noshow"),
+            filterClassesForTimetableDate(all, day, statusFilter = null).map { it.id }
+        )
+        assertEquals(
+            listOf("cls_resched"),
+            filterClassesForTimetableDate(all, day, statusFilter = ScheduledClassStatus.RESCHEDULED).map { it.id }
+        )
+        assertEquals(
+            listOf("cls_noshow"),
+            filterClassesForTimetableDate(all, day, statusFilter = ScheduledClassStatus.NO_SHOW).map { it.id }
+        )
+        assertEquals(setOf(day, otherDay), datesWithTimetableClassesInWeek(all, week, statusFilter = null))
+        assertEquals(setOf(otherDay), datesWithTimetableClassesInWeek(all, week, statusFilter = ScheduledClassStatus.COMPLETED))
     }
 }

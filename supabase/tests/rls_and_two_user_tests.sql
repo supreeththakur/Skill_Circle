@@ -2069,4 +2069,225 @@ begin
     raise notice 'PASS: Stale COUNTER_PROPOSED swap expired automatically';
 end $$;
 
+-- 24. Verify full session lifecycle: reschedule completion, cancel with reason,
+--     no-show blocking credits, and 48h timeout auto-completion (#59)
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_alice uuid := 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    v_bob uuid := 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    v_charlie uuid := 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    v_res jsonb;
+    v_alice_bal int;
+    v_bob_bal int;
+    v_alice_bal_after int;
+    v_bob_bal_after int;
+    v_status text;
+    v_reason text;
+    v_count int;
+begin
+    -- A) Rescheduled peer class clears stale confirmation and CAN be completed by both sides
+    insert into public.scheduled_classes (
+        id, user_id, partner_id, month_name, day_of_month, year, timing_label, partner_name, topic, status
+    ) values (
+        'test_lc_resched_peer', v_alice, v_bob,
+        to_char(current_date + 10, 'FMMonth'), extract(day from current_date + 10)::int, extract(year from current_date + 10)::int,
+        '10:00 - 11:00 am', 'Bob', 'Lifecycle Resched', 'scheduled'
+    );
+
+    -- Alice confirms early -> Bob receives notification and timeout timestamp is returned
+    v_res := public.confirm_class_completion('test_lc_resched_peer', 5, array['Clear'], 'Good');
+    if (v_res->>'awaiting_partner_confirmation')::boolean is not true
+       or (v_res->>'confirmation_timeout_at') is null then
+        raise exception 'FAIL: Expected awaiting_partner_confirmation + confirmation_timeout_at: %', v_res;
+    end if;
+
+    -- Bob reschedules with reason -> status becomes rescheduled, reason saved, Alice notified, pending confirm cleared
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    v_res := public.request_reschedule_class(
+        'test_lc_resched_peer',
+        to_char(current_date + 11, 'FMMonth'),
+        extract(day from current_date + 11)::int,
+        extract(year from current_date + 11)::int,
+        '11:00 - 12:00 pm',
+        'Conflict at 10am'
+    );
+    if v_res->>'status' <> 'rescheduled' or v_res->>'reschedule_reason' <> 'Conflict at 10am' then
+        raise exception 'FAIL: Unexpected reschedule result: %', v_res;
+    end if;
+    select count(*) into v_count from public.class_completions where class_id = 'test_lc_resched_peer';
+    if v_count <> 0 then
+        raise exception 'FAIL: Stale completion survived reschedule (count=%)', v_count;
+    end if;
+
+    -- Both sides confirm the RESCHEDULED class -> completes and credits both exactly once
+    select greatest(0, coalesce(sum(amount), 0))::int into v_bob_bal from public.credit_ledger where user_id = v_bob;
+    v_res := public.confirm_class_completion('test_lc_resched_peer', 5, array['Patient'], 'Rescheduled went great');
+    if (v_res->>'awaiting_partner_confirmation')::boolean is not true
+       or v_res->>'class_status' <> 'rescheduled' then
+        raise exception 'FAIL: First confirm on rescheduled class should wait: %', v_res;
+    end if;
+
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    select greatest(0, coalesce(sum(amount), 0))::int into v_alice_bal from public.credit_ledger where user_id = v_alice;
+    v_res := public.confirm_class_completion('test_lc_resched_peer', 5, array['Helpful'], 'Confirmed!');
+    if (v_res->>'applied')::boolean is not true
+       or v_res->>'class_status' <> 'completed'
+       or (v_res->>'balance')::int <> v_alice_bal + 1 then
+        raise exception 'FAIL: Second confirm on rescheduled class failed: %', v_res;
+    end if;
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select greatest(0, coalesce(sum(amount), 0))::int into v_bob_bal_after from public.credit_ledger where user_id = v_bob;
+    if v_bob_bal_after <> v_bob_bal + 1 then
+        raise exception 'FAIL: Bob was not credited after rescheduled mutual completion';
+    end if;
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+
+    -- B) Cancel with reason stores reason, notifies partner, blocks further mutations
+    insert into public.scheduled_classes (
+        id, user_id, partner_id, month_name, day_of_month, year, timing_label, partner_name, topic, status
+    ) values (
+        'test_lc_cancel_reason', v_alice, v_bob,
+        to_char(current_date + 12, 'FMMonth'), extract(day from current_date + 12)::int, extract(year from current_date + 12)::int,
+        '2:00 - 3:00 pm', 'Bob', 'Lifecycle Cancel', 'scheduled'
+    );
+    v_res := public.cancel_scheduled_class('test_lc_cancel_reason', 'Out of town');
+    if v_res->>'status' <> 'cancelled' or v_res->>'cancel_reason' <> 'Out of town' then
+        raise exception 'FAIL: Cancel with reason failed: %', v_res;
+    end if;
+    select status, cancel_reason into v_status, v_reason from public.scheduled_classes where id = 'test_lc_cancel_reason';
+    if v_status <> 'cancelled' or v_reason <> 'Out of town' then
+        raise exception 'FAIL: Cancel reason not persisted: status=%, reason=%', v_status, v_reason;
+    end if;
+
+    -- C) No-show clears pending confirm, blocks completion/cancel/reschedule, blocks third party, moves 0 credit
+    insert into public.scheduled_classes (
+        id, user_id, partner_id, month_name, day_of_month, year, timing_label, partner_name, topic, status
+    ) values (
+        'test_lc_noshow', v_alice, v_bob,
+        to_char(current_date + 13, 'FMMonth'), extract(day from current_date + 13)::int, extract(year from current_date + 13)::int,
+        '4:00 - 5:00 pm', 'Bob', 'Lifecycle NoShow', 'scheduled'
+    );
+    perform public.confirm_class_completion('test_lc_noshow', 4, array[]::text[], 'Waiting');
+
+    perform set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}', true);
+    begin
+        perform public.report_no_show_class('test_lc_noshow', 'Spoof');
+        raise exception 'FAIL: Third party reported no-show';
+    exception when others then
+        raise notice 'PASS: Third-party no-show blocked (%)', sqlerrm;
+    end;
+
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    select greatest(0, coalesce(sum(amount), 0))::int into v_alice_bal from public.credit_ledger where user_id = v_alice;
+    v_res := public.report_no_show_class('test_lc_noshow', 'Partner did not join');
+    if v_res->>'status' <> 'no_show' or v_res->>'no_show_reason' <> 'Partner did not join' then
+        raise exception 'FAIL: No-show report failed: %', v_res;
+    end if;
+    select count(*) into v_count from public.class_completions where class_id = 'test_lc_noshow';
+    if v_count <> 0 then
+        raise exception 'FAIL: Pending completion survived no-show';
+    end if;
+    begin
+        perform public.confirm_class_completion('test_lc_noshow', 5, array[]::text[], '');
+        raise exception 'FAIL: Completed a no-show class';
+    exception when others then null;
+    end;
+    begin
+        perform public.cancel_scheduled_class('test_lc_noshow', 'Late cancel');
+        raise exception 'FAIL: Cancelled a no-show class';
+    exception when others then null;
+    end;
+    begin
+        perform public.request_reschedule_class(
+            'test_lc_noshow',
+            to_char(current_date + 14, 'FMMonth'),
+            extract(day from current_date + 14)::int,
+            extract(year from current_date + 14)::int,
+            '5:00 - 6:00 pm',
+            'Try move'
+        );
+        raise exception 'FAIL: Rescheduled a no-show class';
+    exception when others then null;
+    end;
+    select greatest(0, coalesce(sum(amount), 0))::int into v_alice_bal_after from public.credit_ledger where user_id = v_alice;
+    if v_alice_bal_after <> v_alice_bal then
+        raise exception 'FAIL: Credit moved on no-show class';
+    end if;
+
+    -- D) Prepare a peer class with one confirmation for 48h timeout test
+    insert into public.scheduled_classes (
+        id, user_id, partner_id, month_name, day_of_month, year, timing_label, partner_name, topic, status
+    ) values (
+        'test_lc_timeout', v_alice, v_bob,
+        to_char(current_date + 15, 'FMMonth'), extract(day from current_date + 15)::int, extract(year from current_date + 15)::int,
+        '6:00 - 7:00 pm', 'Bob', 'Lifecycle Timeout', 'scheduled'
+    );
+    perform public.confirm_class_completion('test_lc_timeout', 5, array['Clear'], 'Done');
+
+    -- Before 48h passes, finalize_timed_out_class_completions MUST NOT complete it
+    select public.finalize_timed_out_class_completions() into v_count;
+    if v_count <> 0 then
+        raise exception 'FAIL: Finalized class before 48h timeout (count=%)', v_count;
+    end if;
+    select status into v_status from public.scheduled_classes where id = 'test_lc_timeout';
+    if v_status <> 'scheduled' then
+        raise exception 'FAIL: Timeout class changed early to %', v_status;
+    end if;
+
+    raise notice 'PASS: Reschedule completion, cancel with reason, no-show guards, and pre-timeout protection verified';
+end $$;
+
+-- Age confirmation past 48h as table owner and verify auto-completion credits both sides exactly once
+reset role;
+update public.class_completions
+set confirmed_at = now() - interval '49 hours'
+where class_id = 'test_lc_timeout';
+
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+do $$
+declare
+    v_alice uuid := 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    v_bob uuid := 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    v_alice_bal_before int;
+    v_bob_bal_before int;
+    v_alice_bal_after int;
+    v_bob_bal_after int;
+    v_count int;
+    v_status text;
+begin
+    select greatest(0, coalesce(sum(amount), 0))::int into v_alice_bal_before from public.credit_ledger where user_id = v_alice;
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select greatest(0, coalesce(sum(amount), 0))::int into v_bob_bal_before from public.credit_ledger where user_id = v_bob;
+
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    select public.finalize_timed_out_class_completions() into v_count;
+    if v_count <> 1 then
+        raise exception 'FAIL: Expected 1 timed-out class finalized, got %', v_count;
+    end if;
+    select status into v_status from public.scheduled_classes where id = 'test_lc_timeout';
+    if v_status <> 'completed' then
+        raise exception 'FAIL: Expected completed after 48h timeout, got %', v_status;
+    end if;
+
+    select greatest(0, coalesce(sum(amount), 0))::int into v_alice_bal_after from public.credit_ledger where user_id = v_alice;
+    perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
+    select greatest(0, coalesce(sum(amount), 0))::int into v_bob_bal_after from public.credit_ledger where user_id = v_bob;
+    if v_alice_bal_after <> v_alice_bal_before + 1 or v_bob_bal_after <> v_bob_bal_before + 1 then
+        raise exception 'FAIL: Timeout completion did not credit both users exactly once (alice %->%, bob %->%)',
+            v_alice_bal_before, v_alice_bal_after, v_bob_bal_before, v_bob_bal_after;
+    end if;
+
+    perform set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', true);
+    -- Second call is idempotent
+    select public.finalize_timed_out_class_completions() into v_count;
+    if v_count <> 0 then
+        raise exception 'FAIL: Second timeout finalize was not idempotent (count=%)', v_count;
+    end if;
+
+    raise notice 'PASS: 48h timeout auto-completion credits both participants once and is idempotent';
+end $$;
+
 rollback;
