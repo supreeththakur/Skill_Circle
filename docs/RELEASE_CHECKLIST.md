@@ -93,7 +93,8 @@ When testing a shrunk build:
 1. Copy `iosApp/Config.xcconfig.template` to `iosApp/Config.xcconfig` (gitignored) and fill in your `DEVELOPMENT_TEAM`.
 2. Open `iosApp/SkillCircle.xcodeproj`, verify Push Notifications capability matches `iosApp/iosApp/SkillCircle.entitlements`.
 3. Verify `iosApp/iosApp/PrivacyInfo.xcprivacy` is included in **Copy Bundle Resources** and passes Xcode Archive validation with zero privacy manifest warnings (check especially for any required reason API warnings surfaced from compiled Kotlin/Native, Skiko, Compose Multiplatform, or Ktor frameworks).
-4. Note: Simulator builds target **Apple Silicon (`arm64`)** only (`iosX64` is excluded).
+4. **Deployment target & architectures (#51):** `IPHONEOS_DEPLOYMENT_TARGET` is pinned to `15.0` across the project, `SkillCircle`, and `SkillCircleTests` configurations (never `RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET`). Simulator builds target **Apple Silicon (`arm64`)** only (`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`, no `iosX64` target) because Compose Multiplatform 1.11.1+ dropped `iosX64`.
+5. **Minimum iOS 15.0 smoke test (#51):** Before releasing, smoke-test on an iOS 15.0 device/simulator (where available) including the non-glass `.ultraThinMaterial` tab bar and toast fallback behind `if #available(iOS 26.0, *)` in `iosApp/iosApp/ContentView.swift` and the pre-iOS 16 badge path (`applicationIconBadgeNumber`) in `iosApp/iosApp/SkillCircleApp.swift`.
 
 ### App Store Connect Privacy Nutrition Labels (`PrivacyInfo.xcprivacy`, #48)
 Keep the App Store Connect **App Privacy** answers synchronized with `iosApp/iosApp/PrivacyInfo.xcprivacy` (`NSPrivacyTracking = false`, `NSPrivacyTrackingDomains = []`):

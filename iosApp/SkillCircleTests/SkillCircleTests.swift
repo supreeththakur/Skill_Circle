@@ -119,6 +119,14 @@ final class SkillCircleTests: XCTestCase {
         XCTAssertFalse(EdgeBackGestureLogic.shouldTrigger(translation: CGPoint(x: -90, y: 0), velocity: CGPoint(x: -500, y: 0)))
     }
 
+    func testAppBundlePinsMinimumOSVersionTo15() {
+        XCTAssertEqual(
+            Bundle.main.object(forInfoDictionaryKey: "MinimumOSVersion") as? String,
+            "15.0",
+            "SkillCircle deployment target must stay pinned to iOS 15.0"
+        )
+    }
+
     func testInfoPlistRegistersSupabaseAuthUrlScheme() {
         let urlTypes = Bundle.main.infoDictionary?["CFBundleURLTypes"] as? [[String: Any]]
         XCTAssertNotNil(urlTypes, "CFBundleURLTypes must be configured in Info.plist")

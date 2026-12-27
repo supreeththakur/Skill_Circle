@@ -17,7 +17,7 @@ Browse all releases anytime on the [Releases page](https://github.com/supreethth
 ## Development & Release Docs
 
 - **Version sync:** Android (`versionName = "2.0.0"`, `versionCode = 2`), iOS (`MARKETING_VERSION = 2.0.0`, `CURRENT_PROJECT_VERSION = 2`), and this README stay in sync.
-- **iOS setup:** Copy `iosApp/Config.xcconfig.template` to `iosApp/Config.xcconfig` and set your own `DEVELOPMENT_TEAM`. iOS simulator builds currently target **Apple Silicon (`arm64`)** only.
+- **iOS setup:** Copy `iosApp/Config.xcconfig.template` to `iosApp/Config.xcconfig` and set your own `DEVELOPMENT_TEAM`. Minimum supported version is **iOS 15.0** (`IPHONEOS_DEPLOYMENT_TARGET = 15.0` across project and targets). iOS simulator builds target **Apple Silicon (`arm64`)** only (`iosX64` is not enabled because Compose Multiplatform 1.11.1+ dropped Intel simulator support).
 - **Android signing & release:** See [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
 - **Android device checklist:** See [docs/ANDROID_DEVICE_TEST_CHECKLIST.md](docs/ANDROID_DEVICE_TEST_CHECKLIST.md).
 - **RLS & two-user tests:** Run `supabase/tests/rls_and_two_user_tests.sql` against a local/staging Postgres database (never production data):
