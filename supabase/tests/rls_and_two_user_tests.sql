@@ -1044,17 +1044,17 @@ begin
     if v_count <> 1 then
         raise exception 'FAIL: Alice could not read shared class created from her invite';
     end if;
-    insert into public.scheduled_classes (id, user_id, month_name, day_of_month, year, timing_label, topic)
+    insert into public.scheduled_classes (id, user_id, month_name, day_of_month, year, timing_label, topic, partner_name)
     values (
         'test_solo_cls_a', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
         to_char(current_date + 5, 'FMMonth'), extract(day from current_date + 5)::int,
-        extract(year from current_date + 5)::int, '4:00 - 5:00 pm', 'Solo Practice'
+        extract(year from current_date + 5)::int, '4:00 - 5:00 pm', 'Solo Practice', 'Solo'
     );
-    insert into public.scheduled_classes (id, user_id, month_name, day_of_month, year, timing_label, topic)
+    insert into public.scheduled_classes (id, user_id, month_name, day_of_month, year, timing_label, topic, partner_name)
     values (
         'test_cancel_cls_a', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
         to_char(current_date + 7, 'FMMonth'), extract(day from current_date + 7)::int,
-        extract(year from current_date + 7)::int, '3:00 - 4:00 pm', 'Cancelled Practice'
+        extract(year from current_date + 7)::int, '3:00 - 4:00 pm', 'Cancelled Practice', 'Solo'
     );
     perform set_config('request.jwt.claims', '{"sub":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","role":"authenticated"}', true);
     select count(*) into v_count from public.scheduled_classes where id = 'test_solo_cls_a';
